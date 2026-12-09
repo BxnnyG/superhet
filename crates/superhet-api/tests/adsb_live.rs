@@ -352,3 +352,92 @@ async fn range_statistics_are_served_and_reset_by_operators() {
 
     drop(api);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_update_settings_are_admin_only_and_follow_the_database() {
+    let Some(db) = TestDb::create("adsb_live_auto").await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let dir = scratch("auto");
+    let zip = dir.join("export.zip");
+    fixture_zip(&zip);
+    let (api, port) = spawn_api(&db.url, |c| {
+        c.env("SUPERHET_AIRCRAFT_DB_FILE", &zip)
+            .env("SUPERHET_AIRCRAFT_DB_DIR", dir.join("data"));
+    });
+    wait_ready(port, "api").await;
+    let admin_cookie = setup_admin(port);
+    let operator = Client {
+        port,
+        cookie: make_user(port, &admin_cookie, "olga", "operator"),
+    };
+    let admin = Client {
+        port,
+        cookie: admin_cookie.clone(),
+    };
+    let path = "/api/v1/admin/adsb/aircraft-db/auto";
+
+    assert_eq!(http(port, "GET", path, &[], "").status, 401);
+    assert_eq!(operator.send("GET", path, None).status, 403);
+    assert_eq!(
+        operator
+            .send("PUT", path, Some(json!({"mode": "off"})))
+            .status,
+        403
+    );
+
+    // Nothing downloaded: nothing to keep current, and nothing is fetched on its own.
+    let fresh = admin.send("GET", path, None).json();
+    assert_eq!(fresh["mode"], "off", "{fresh}");
+    assert_eq!(fresh["configured"], Value::Null);
+    assert_eq!(fresh["eligible"], false);
+    assert_eq!(fresh["installed"], false);
+    assert_eq!(fresh["modes"], json!(["off", "weekly", "monthly"]));
+
+    // No daily option: the source only changes once a week.
+    for bad in [
+        json!({"mode": "daily"}),
+        json!({"mode": ""}),
+        json!({}),
+        json!({"mode": "weekly", "extra": 1}),
+    ] {
+        assert_eq!(admin.send("PUT", path, Some(bad)).status, 400);
+    }
+    let saved = admin.send("PUT", path, Some(json!({"mode": "monthly"})));
+    assert_eq!(saved.status, 200, "{saved:?}");
+    assert_eq!(saved.json()["mode"], "monthly");
+    assert_eq!(saved.json()["configured"], "monthly");
+    assert_eq!(admin.send("GET", path, None).json()["mode"], "monthly");
+    let event = one(port, &admin_cookie, "adsb.aircraft_db.auto_config");
+    assert_eq!(event["target"], "monthly");
+
+    // A database imported from a file is never replaced automatically.
+    let started = admin.send(
+        "POST",
+        "/api/v1/admin/adsb/aircraft-db",
+        Some(json!({"source": "file"})),
+    );
+    assert_eq!(started.status, 202, "{started:?}");
+    let mut eligible = Value::Null;
+    for _ in 0..100 {
+        let doc = admin.send("GET", path, None).json();
+        if doc["installed"] == true {
+            eligible = doc["eligible"].clone();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        eligible,
+        json!(false),
+        "an imported file is not auto-updated"
+    );
+    assert_eq!(
+        admin.send("GET", path, None).json()["next_run_ms"],
+        Value::Null
+    );
+
+    drop(api);
+    let _ = std::fs::remove_dir_all(&dir);
+}

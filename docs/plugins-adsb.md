@@ -185,6 +185,18 @@ anything is fetched.
 - **Download** (admin button): the API fetches `https://raw.githubusercontent.com/Mictronics/aircraft-database/main/indexedDB.zip`
   (about 3.5 MB, size-capped, redirects not followed), keeps it under `SUPERHET_AIRCRAFT_DB_DIR`
   (default `/data/aircraft-db`) and imports it in the background. Press it again to update.
+- **Automatic update** (admin, ADS-B data, "Automatic update"; ADR-0035): off, weekly or monthly.
+  The Mictronics repository says "File update once per week", so there is no daily option and
+  weekly is the shortest interval. **Default: weekly, but only once you have downloaded the
+  database yourself;** a fresh install fetches nothing, and a database imported from a file is
+  never replaced automatically. Each check is a conditional request (`If-None-Match`,
+  `If-Modified-Since` with the `ETag` / `Last-Modified` the last download returned): when the
+  source has no newer file the answer is `304` and nothing is imported. The next check is the
+  interval plus up to 6 hours of random jitter; a failing source is retried after 1 h, 2 h, 4 h ...
+  up to 1 day. A failed check (network, bad archive, database error) leaves the installed database
+  and the kept archive untouched; the card shows the last result, the next check and, after
+  failures, how many in a row. Runs are in the audit log (`adsb.aircraft_db.auto_update`, actor
+  `system`). The schedule lives in the database, so restarts do not repeat or skip a check.
 - **Offline:** copy the export (the zip, or a folder holding `aircrafts.json`, `types.json`,
   `operators.json`, `dbversion.json`, `LICENSE`) to the server, set `SUPERHET_AIRCRAFT_DB_FILE` on
   `superhet-api` and press **Import from file** (without the variable, the archive of the last

@@ -26,6 +26,8 @@ pub enum ActorKind {
     User,
     /// An anonymous guest session.
     Guest,
+    /// Superhet itself (scheduled jobs).
+    System,
 }
 
 impl ActorKind {
@@ -33,6 +35,7 @@ impl ActorKind {
         match self {
             Self::User => "user",
             Self::Guest => "guest",
+            Self::System => "system",
         }
     }
 }
@@ -244,7 +247,7 @@ async fn write(
 ) {
     let settings = inner.settings.audit().await;
     let mode = match who.kind {
-        ActorKind::User => settings.ip_mode_user,
+        ActorKind::User | ActorKind::System => settings.ip_mode_user,
         ActorKind::Guest => settings.ip_mode_guest,
     };
     let mut details = details;

@@ -8,6 +8,7 @@
 mod audit_routes;
 mod backup;
 mod bans;
+mod decoder_history;
 mod device_policies;
 mod notifications;
 mod oidc_routes;
@@ -17,6 +18,8 @@ mod settings_routes;
 mod share_links;
 mod users;
 
+use std::sync::Arc;
+
 use axum::{
     Router,
     extract::DefaultBodyLimit,
@@ -25,24 +28,35 @@ use axum::{
     routing::{delete, get, post},
 };
 
+use tokio::sync::Semaphore;
+
 use crate::auth::{AuthState, error};
 use crate::devices::DevicesState;
 
 /// Request bodies are small JSON documents.
 const MAX_BODY_BYTES: usize = 16 * 1024;
+/// Decoder history exports at once.
+const MAX_EXPORTS: usize = 2;
 
 /// Shared state of the admin routes.
 #[derive(Clone)]
 pub struct AdminState {
     pub(crate) auth: AuthState,
     pub(crate) devices: DevicesState,
+    /// Decoder history exports running at once are capped (each holds a database connection
+    /// between pages and a client's attention for minutes).
+    pub(crate) exports: Arc<Semaphore>,
 }
 
 impl AdminState {
     /// Create the state from the auth layer and the device routes' state (for VFO lookups).
     #[must_use]
     pub fn new(auth: AuthState, devices: DevicesState) -> Self {
-        Self { auth, devices }
+        Self {
+            auth,
+            devices,
+            exports: Arc::new(Semaphore::new(MAX_EXPORTS)),
+        }
     }
 }
 
@@ -102,6 +116,27 @@ pub fn router(state: AdminState) -> Router {
         .route(
             "/api/v1/admin/backup/import",
             post(backup::import).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/v1/admin/decoder-history", get(decoder_history::list))
+        .route(
+            "/api/v1/admin/decoder-history/overview",
+            get(decoder_history::overview),
+        )
+        .route(
+            "/api/v1/admin/decoder-history/stats",
+            get(decoder_history::stats),
+        )
+        .route(
+            "/api/v1/admin/decoder-history/export.csv",
+            get(decoder_history::export_csv),
+        )
+        .route(
+            "/api/v1/admin/decoder-history/export.jsonl",
+            get(decoder_history::export_jsonl),
+        )
+        .route(
+            "/api/v1/admin/decoder-history/{id}",
+            get(decoder_history::detail),
         )
         .route("/api/v1/admin/audit", get(audit_routes::query))
         .route("/api/v1/admin/audit/export", get(audit_routes::export))

@@ -4,6 +4,7 @@ import type { DatabaseStatus } from "../adsb/info";
 import { describeHttpError } from "../http";
 import { Alert, Badge, Button, ConfirmDialog, toasts } from "../ui";
 import { Card, LoadState, SectionHeader } from "./common";
+import { AircraftAutoUpdateCard } from "./AircraftAutoUpdateCard";
 import { OnlineDetailsCard } from "./OnlineDetailsCard";
 import { useLoad } from "./useLoad";
 
@@ -191,6 +192,7 @@ export function AircraftDbSection({ api }: { api: AdsbApi }) {
               </p>
             </div>
           </Card>
+          <AircraftAutoUpdateCard api={api} />
           <OnlineDetailsCard api={api} />
         </div>
       )}
