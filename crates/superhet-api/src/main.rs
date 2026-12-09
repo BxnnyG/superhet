@@ -3,6 +3,7 @@
 mod access;
 mod admin;
 mod adsb;
+mod aircraft_auto;
 mod aircraft_db;
 mod audio_hub;
 mod audio_ws;
@@ -68,6 +69,8 @@ fn app(
     // Public by design (opaque-origin frames cannot send the session cookie, the files are plugin
     // code): the sandboxed panel assets, `plugin_ui` explains.
     let panel_assets = plugin_ui::router(devices.clone());
+    let adsb_state = adsb::AdsbState::new(devices.clone(), deps.db.clone());
+    aircraft_auto::spawn(adsb_state.clone(), deps.db.clone());
     let protected = Router::new()
         .merge(ws::router(ws))
         .merge(audio_ws::router(audio))
@@ -96,10 +99,7 @@ fn app(
         .merge(plugins::router(devices.clone()))
         .merge(map::router())
         .merge(online::router(online::OnlineState::new(devices.clone())))
-        .merge(adsb::router(adsb::AdsbState::new(
-            devices.clone(),
-            deps.db.clone(),
-        )))
+        .merge(adsb::router(adsb_state))
         .merge(device_list::router(devices.clone()))
         .merge(scanner::router(devices.clone(), recorder.clone()))
         .merge(recordings::router(recordings::RecordingsState::new(

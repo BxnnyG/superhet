@@ -57,6 +57,10 @@ and exported through the admin API. Not tamper-proof evidence: see "Append-only"
 | `access.banned` | a request from a banned address was refused before authentication (`outcome:"denied"`, no actor, coalesced per network) | `target` = the banned network, `path` |
 | `access.denied` | a signed-in caller was refused by the access table or a device policy (`outcome:"denied"`, coalesced) | `target` = `METHOD route-pattern`; device refusals add `device` and `need` (`view`/`control`) |
 | `audit.export` | an export was downloaded | `format`, `rows`, `filters` |
+| `decoder_history.export`, `decoder_history.export.finished` | admin decoder history export started / its stream ended (`target` = `csv` / `jsonl`; `docs/api-decoder-history.md`) | `format`, `order`, `bom`, `filters` (start); `format`, `rows`, `complete` (end, `outcome:"error"` if cut short) |
+| `adsb.aircraft_db.update`, `adsb.aircraft_db.delete` | admin downloaded / imported / removed the aircraft database | `source`, `result` / `error` |
+| `adsb.aircraft_db.auto_config` | admin chose the automatic update (`target` = `off` / `weekly` / `monthly`) | `mode` |
+| `adsb.aircraft_db.auto_update` | a scheduled check ran (actor `system`, `scheduler`) | `result` (`updated` / `unchanged` / `failed`), `summary` or `error`, `failures`, `next_run_ms` |
 | system events | published by services on `sh.v1.audit.<source>` | whatever the source sends |
 
 Refused or failed device actions (locked tuning, quota, not the owner, bus errors) are written

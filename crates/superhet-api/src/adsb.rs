@@ -8,10 +8,13 @@
 //! DELETE /api/v1/adsb/range?device=          forget the statistics of a device (operator)
 //! POST   /api/v1/admin/adsb/aircraft-db      {"source":"download"|"file"} import in the background
 //! DELETE /api/v1/admin/adsb/aircraft-db      remove the imported database
+//! GET    /api/v1/admin/adsb/aircraft-db/auto schedule and last result of the automatic update
+//! PUT    /api/v1/admin/adsb/aircraft-db/auto {"mode":"off"|"weekly"|"monthly"}
 //! ```
 //!
 //! Lookups are plain queries on the imported tables; nothing here talks to a third party except
-//! the admin's explicit "download", which fetches one fixed URL (`aircraft_db::DOWNLOAD_URL`).
+//! the admin's explicit "download" and, once one was downloaded, its scheduled update
+//! (`aircraft_auto`, ADR-0035), which fetch one fixed URL (`aircraft_db::DOWNLOAD_URL`).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,7 +33,8 @@ use superhet_bus::audit::Outcome;
 use superhet_db::{PgPool, adsb};
 
 use crate::access::Principal;
-use crate::aircraft_db::{self, LoadError};
+use crate::aircraft_auto;
+use crate::aircraft_db::{self, Fetched, LoadError};
 use crate::device_access::{self, Need, Subject};
 use crate::devices::{DevicesState, failure, guard_mutation, json};
 
@@ -83,6 +87,59 @@ impl AdsbState {
         }
     }
 
+    /// Point the download at another URL and directory (tests).
+    #[cfg(test)]
+    pub(crate) fn with_source(mut self, url: String, dir: PathBuf) -> Self {
+        self.url = url;
+        self.dir = dir;
+        self
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    pub(crate) fn pool(&self) -> Option<&PgPool> {
+        self.db.as_ref()
+    }
+
+    pub(crate) fn devices(&self) -> &DevicesState {
+        &self.devices
+    }
+
+    pub(crate) async fn audit_log(
+        &self,
+        who: &crate::audit::Who,
+        action: &str,
+        target: Option<&str>,
+        outcome: Outcome,
+        details: Value,
+    ) {
+        self.devices
+            .auth
+            .audit()
+            .log(who, action, target, outcome, details)
+            .await;
+    }
+
+    /// Claim the import slot for a job in `state`; `false` when an import is already running.
+    pub(crate) fn try_begin(&self, state: &'static str) -> bool {
+        let mut job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(job.state, "downloading" | "importing") {
+            return false;
+        }
+        *job = Job {
+            state,
+            message: String::new(),
+            finished_ms: None,
+        };
+        true
+    }
+
     fn job(&self) -> Job {
         self.job
             .lock()
@@ -90,7 +147,7 @@ impl AdsbState {
             .clone()
     }
 
-    fn set_job(&self, state: &'static str, message: &str, finished: bool) {
+    pub(crate) fn set_job(&self, state: &'static str, message: &str, finished: bool) {
         *self.job.lock().unwrap_or_else(PoisonError::into_inner) = Job {
             state,
             message: message.to_owned(),
@@ -99,7 +156,7 @@ impl AdsbState {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -115,6 +172,10 @@ pub fn router(state: AdsbState) -> Router {
         .route(
             "/api/v1/admin/adsb/aircraft-db",
             axum::routing::post(update_db).delete(remove_db),
+        )
+        .route(
+            "/api/v1/admin/adsb/aircraft-db/auto",
+            get(aircraft_auto::get_auto).put(aircraft_auto::put_auto),
         )
         .with_state(state)
 }
@@ -547,14 +608,51 @@ async fn run_import(
     pool: &PgPool,
     file: Option<PathBuf>,
 ) -> Result<String, ImportError> {
-    let (path, origin) = match file {
-        Some(path) => (path, "file"),
-        None => (
-            aircraft_db::download(&state.url, &state.dir, aircraft_db::MAX_DOWNLOAD_BYTES).await?,
-            "download",
-        ),
-    };
-    state.set_job("importing", "", false);
+    match file {
+        Some(path) => {
+            let summary = import_archive(pool, &path, "file").await?;
+            // The schedule only follows downloads; a file import ends it until the next one.
+            aircraft_auto::reset_schedule(pool, true).await;
+            Ok(summary)
+        }
+        None => {
+            let (part, validators) = match aircraft_db::fetch(
+                &state.url,
+                &state.dir,
+                aircraft_db::MAX_DOWNLOAD_BYTES,
+                None,
+            )
+            .await?
+            {
+                Fetched::Downloaded { part, validators } => (part, validators),
+                Fetched::NotModified => {
+                    return Err(ImportError::Task("unexpected 304".to_owned()));
+                }
+            };
+            state.set_job("importing", "", false);
+            let imported = import_archive(pool, &part, "download").await;
+            let summary = match imported {
+                Ok(summary) => summary,
+                Err(err) => {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    return Err(err);
+                }
+            };
+            aircraft_db::promote(&part, &state.dir).await?;
+            aircraft_auto::record_manual_download(pool, validators, &summary).await;
+            Ok(summary)
+        }
+    }
+}
+
+/// Read the archive at `path` and replace the database with it (one transaction: a bad file
+/// changes nothing). Returns the summary line.
+pub(crate) async fn import_archive(
+    pool: &PgPool,
+    path: &std::path::Path,
+    origin: &str,
+) -> Result<String, ImportError> {
+    let path = path.to_owned();
     let loaded = tokio::task::spawn_blocking(move || aircraft_db::load(&path))
         .await
         .map_err(|e| ImportError::Task(e.to_string()))??;
@@ -569,7 +667,7 @@ async fn run_import(
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ImportError {
+pub(crate) enum ImportError {
     #[error(transparent)]
     Load(#[from] LoadError),
     #[error("database error: {0}")]
@@ -595,6 +693,7 @@ async fn remove_db(
         adsb::clear_database(pool(&state)?)
             .await
             .map_err(|e| internal(&e))?;
+        aircraft_auto::reset_schedule(pool(&state)?, true).await;
         state.set_job("idle", "", false);
         state
             .devices

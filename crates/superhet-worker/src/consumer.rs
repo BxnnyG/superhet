@@ -241,6 +241,16 @@ pub async fn run(
     let mut prune = tokio::time::interval(PRUNE_EVERY);
     tokio::pin!(shutdown);
     tracing::info!(retention_days, "decoder history recorder running");
+    // The admin page shows what this worker prunes by (the value is an environment variable).
+    if let Err(err) = superhet_db::decoder_history::report_retention(
+        &me.pool,
+        retention_days,
+        decoder_events::MAX_ROWS,
+    )
+    .await
+    {
+        tracing::warn!(%err, "could not report the decoder history retention");
+    }
     loop {
         tokio::select! {
             () = &mut shutdown => break,

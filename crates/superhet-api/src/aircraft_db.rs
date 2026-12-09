@@ -316,12 +316,57 @@ pub fn source_for(loaded: &Loaded, origin: &str) -> Source {
     }
 }
 
-/// Download `url` into `dir/`[`ARCHIVE_NAME`] (through a temporary file, so a failed download
-/// never replaces a good archive) and return its path. Redirects are not followed.
+/// The cache validators a server sent with the archive. Sending them back on the next request
+/// lets the server answer "not modified" instead of the 3.5 MB file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Validators {
+    /// `ETag`.
+    pub etag: Option<String>,
+    /// `Last-Modified`.
+    pub last_modified: Option<String>,
+}
+
+impl Validators {
+    /// Whether there is anything to ask with.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.etag.is_none() && self.last_modified.is_none()
+    }
+}
+
+/// Answer of [`fetch`].
+#[derive(Debug)]
+pub enum Fetched {
+    /// The server confirmed that the copy the validators describe is current (`304`).
+    NotModified,
+    /// A new archive, in a temporary file next to the final one. Check it, then [`promote`] it.
+    Downloaded {
+        /// The temporary file.
+        part: PathBuf,
+        /// What the server sent for the next conditional request.
+        validators: Validators,
+    },
+}
+
+/// A header value we are willing to store and send back: printable ASCII, not too long.
+fn header_text(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
+    let value = response.headers().get(name)?.to_str().ok()?.trim();
+    (!value.is_empty() && value.len() <= 256 && value.bytes().all(|b| (0x20..0x7f).contains(&b)))
+        .then(|| value.to_owned())
+}
+
+/// Download `url` into a temporary file in `dir` (so a failed download never replaces a good
+/// archive). With `validators` the request is conditional (`If-None-Match`,
+/// `If-Modified-Since`). Redirects are not followed.
 ///
 /// # Errors
 /// [`LoadError::Download`] or [`LoadError::Io`].
-pub async fn download(url: &str, dir: &Path, max_bytes: u64) -> Result<PathBuf, LoadError> {
+pub async fn fetch(
+    url: &str,
+    dir: &Path,
+    max_bytes: u64,
+    validators: Option<&Validators>,
+) -> Result<Fetched, LoadError> {
     use tokio::io::AsyncWriteExt;
 
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -336,11 +381,22 @@ pub async fn download(url: &str, dir: &Path, max_bytes: u64) -> Result<PathBuf, 
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| LoadError::Download(e.to_string()))?;
-    let mut response = client
-        .get(url)
+    let mut request = client.get(url);
+    if let Some(v) = validators {
+        if let Some(etag) = &v.etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        if let Some(modified) = &v.last_modified {
+            request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
+        }
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|e| LoadError::Download(e.without_url().to_string()))?;
+    if validators.is_some() && response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(Fetched::NotModified);
+    }
     if !response.status().is_success() {
         return Err(LoadError::Download(format!(
             "the server answered {}",
@@ -350,6 +406,10 @@ pub async fn download(url: &str, dir: &Path, max_bytes: u64) -> Result<PathBuf, 
     if response.content_length().is_some_and(|n| n > max_bytes) {
         return Err(LoadError::Download("the file is too large".to_owned()));
     }
+    let received = Validators {
+        etag: header_text(&response, reqwest::header::ETAG),
+        last_modified: header_text(&response, reqwest::header::LAST_MODIFIED),
+    };
     let io = |e: std::io::Error| LoadError::Io(dir.display().to_string(), e.to_string());
     tokio::fs::create_dir_all(dir).await.map_err(io)?;
     let tmp = dir.join(format!("{ARCHIVE_NAME}.part"));
@@ -375,8 +435,21 @@ pub async fn download(url: &str, dir: &Path, max_bytes: u64) -> Result<PathBuf, 
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(err);
     }
+    Ok(Fetched::Downloaded {
+        part: tmp,
+        validators: received,
+    })
+}
+
+/// Make a fetched temporary file the archive of `dir` and return its path.
+///
+/// # Errors
+/// [`LoadError::Io`].
+pub async fn promote(part: &Path, dir: &Path) -> Result<PathBuf, LoadError> {
     let dest = dir.join(ARCHIVE_NAME);
-    tokio::fs::rename(&tmp, &dest).await.map_err(io)?;
+    tokio::fs::rename(part, &dest)
+        .await
+        .map_err(|e| LoadError::Io(dir.display().to_string(), e.to_string()))?;
     Ok(dest)
 }
 
@@ -564,6 +637,14 @@ mod tests {
         assert_eq!(source_for(&unknown, "download").licence, LICENCE);
     }
 
+    /// `fetch` + `promote` without validators.
+    async fn download(url: &str, dir: &Path, max_bytes: u64) -> Result<PathBuf, LoadError> {
+        match fetch(url, dir, max_bytes, None).await? {
+            Fetched::Downloaded { part, .. } => promote(&part, dir).await,
+            Fetched::NotModified => Err(LoadError::Download("unexpected 304".to_owned())),
+        }
+    }
+
     #[tokio::test]
     async fn downloads_from_a_local_server_and_enforces_the_size_cap() {
         use axum::{Router, http::StatusCode, routing::get};
@@ -602,6 +683,82 @@ mod tests {
         assert!(err.to_string().contains("404"), "{err}");
         assert_eq!(std::fs::read(&path).expect("read"), body);
         assert!(!dir.join(format!("{ARCHIVE_NAME}.part")).exists());
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn conditional_requests_use_the_validators() {
+        use axum::{
+            Router, http::HeaderMap, http::StatusCode, response::IntoResponse, routing::get,
+        };
+        let body = zip_bytes("# ODC Attribution License");
+        let app = Router::new().route(
+            "/db.zip",
+            get(move |headers: HeaderMap| {
+                let body = body.clone();
+                async move {
+                    if headers.get("if-none-match").is_some_and(|v| v == "\"v1\"")
+                        && headers
+                            .get("if-modified-since")
+                            .is_some_and(|v| v == "Mon, 07 Dec 2026 03:00:00 GMT")
+                    {
+                        return StatusCode::NOT_MODIFIED.into_response();
+                    }
+                    (
+                        [
+                            ("etag", "\"v1\""),
+                            ("last-modified", "Mon, 07 Dec 2026 03:00:00 GMT"),
+                        ],
+                        body,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!(
+            "http://127.0.0.1:{}/db.zip",
+            listener.local_addr().expect("addr").port()
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = scratch("conditional");
+
+        let Fetched::Downloaded { part, validators } =
+            fetch(&url, &dir, 1 << 20, None).await.expect("first")
+        else {
+            panic!("expected a download");
+        };
+        assert_eq!(validators.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(
+            validators.last_modified.as_deref(),
+            Some("Mon, 07 Dec 2026 03:00:00 GMT")
+        );
+        assert_eq!(load(&part).expect("load").dataset.aircraft.len(), 3);
+        // The same validators: not modified, and no temporary file is left behind.
+        std::fs::remove_file(&part).expect("remove");
+        assert!(matches!(
+            fetch(&url, &dir, 1 << 20, Some(&validators))
+                .await
+                .expect("second"),
+            Fetched::NotModified
+        ));
+        assert!(!part.exists());
+        // Stale validators get the file again.
+        let stale = Validators {
+            etag: Some("\"v0\"".to_owned()),
+            last_modified: None,
+        };
+        assert!(matches!(
+            fetch(&url, &dir, 1 << 20, Some(&stale))
+                .await
+                .expect("third"),
+            Fetched::Downloaded { .. }
+        ));
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
