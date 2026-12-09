@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, PlainButton, Tooltip, cn } from "../ui";
-import { chooseTabMode, scrollHints } from "./tabLayout";
+import { chooseTabMode, scrollHints, stepDown, type TabMode } from "./tabLayout";
 
 export interface TabItem<T extends string> {
   id: T;
@@ -48,7 +48,12 @@ export function TabStrip<T extends string>({
     0,
     tabs.findIndex((t) => t.id === selected),
   );
-  const mode = chooseTabMode(width, labels, selectedIndex);
+  const chosen = chooseTabMode(width, labels, selectedIndex);
+  // The width estimate is rough; when the real layout still overflows, step down one more mode.
+  const [overflow, setOverflow] = useState({ key: "", steps: 0 });
+  const key = `${width}/${selectedIndex}/${tabs.length}`;
+  const steps = overflow.key === key ? overflow.steps : 0;
+  const mode: TabMode = steps === 0 ? chosen : stepDown(chosen, steps);
 
   const measure = useCallback(() => {
     const el = listRef.current;
@@ -68,6 +73,12 @@ export function TabStrip<T extends string>({
   }, [measure]);
   // The mode (and so the content width) changes with the selection and the tab set.
   useEffect(measure, [measure, mode, selected, tabs.length]);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el && mode !== "icons" && el.scrollWidth - el.clientWidth > 1) {
+      setOverflow({ key, steps: steps + 1 });
+    }
+  }, [mode, key, steps]);
 
   // Keep the selected tab visible when the strip has to scroll.
   useEffect(() => {
@@ -122,7 +133,9 @@ export function TabStrip<T extends string>({
               onClick={() => onSelect(t.id)}
               onKeyDown={(e) => onKey(e, i)}
               className={cn(
-                "relative flex shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium",
+                "relative flex shrink-0 items-center gap-1.5 rounded-md text-xs font-medium",
+                // Icon-only tabs are a little tighter so that every tab fits the 24 rem inspector.
+                showLabel ? "px-2" : "px-1.5",
                 "transition-colors duration-150",
                 active ? "text-fg" : "text-fg-subtle hover:text-fg",
                 // Underline of the selected tab.
