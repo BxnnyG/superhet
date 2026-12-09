@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { INSPECTOR_LABEL, INSPECTOR_TABS } from "./inspector";
 import { tabIcon } from "./tabIcons";
-import { chooseTabMode, scrollHints } from "./tabLayout";
+import { chooseTabMode, scrollHints, stepDown } from "./tabLayout";
 import { TabStrip } from "./TabStrip";
 
 // The Plugins tab exists only while a plugin ships a panel, and the Scanner tab came after these thresholds were set; they are for the usual
@@ -141,5 +141,14 @@ describe("TabStrip", () => {
     strip("receiver");
     expect(screen.getByRole("button", { name: "Scroll tabs right" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Scroll tabs left" })).toBeNull();
+  });
+});
+
+describe("stepDown", () => {
+  it("moves to a poorer mode and stops at icons", () => {
+    expect(stepDown("full", 1)).toBe("compact");
+    expect(stepDown("full", 2)).toBe("icons");
+    expect(stepDown("compact", 1)).toBe("icons");
+    expect(stepDown("icons", 3)).toBe("icons");
   });
 });
