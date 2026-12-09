@@ -30,7 +30,7 @@
       "maximum": 900
     },
     "max_minutes": {
-      "description": "Longest recording; a pass is cut there (2 to 40, default 20).",
+      "description": "Longest recording; a pass is cut there (2 to 40, default 20; a pass file never exceeds 1 GiB, about 22 minutes).",
       "type": "integer",
       "minimum": 2,
       "maximum": 40

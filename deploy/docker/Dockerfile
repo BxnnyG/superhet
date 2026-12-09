@@ -230,11 +230,13 @@ RUN git init -q . \
     && cmake --install build --strip \
     && (strip --strip-unneeded /usr/local/lib/*.so /usr/local/lib/satdump/plugins/*.so 2>/dev/null || true)
 # Self-test: a second of silence goes through the exact command line of the adapter; SatDump has to
-# finish, find no frames and still write its dataset (it exits 0 and decodes nothing).
+# finish, find no frames and still write its dataset (it exits 0 and decodes nothing). It runs under
+# the same 1280 MiB address-space limit as in the plugin (DEFAULT_MEM_LIMIT_MB), so a limit that
+# is too tight for SatDump breaks the build instead of the first pass.
 RUN ldconfig \
     && head -c 768000 /dev/zero > /tmp/silence.cs16 \
-    && HOME=/tmp satdump meteor_m2-x_lrpt baseband /tmp/silence.cs16 /tmp/silence-out \
-        --samplerate 192000 --baseband_format cs16 > /dev/null \
+    && (ulimit -v 1310720 && HOME=/tmp OMP_NUM_THREADS=2 satdump meteor_m2-x_lrpt baseband \
+        /tmp/silence.cs16 /tmp/silence-out --samplerate 192000 --baseband_format cs16 > /dev/null) \
     && test -f /tmp/silence-out/dataset.json \
     && rm -rf /tmp/silence.cs16 /tmp/silence-out
 

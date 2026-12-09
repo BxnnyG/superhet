@@ -40,7 +40,17 @@ on 2026-11-23 and are recorded in `superhet-satpass::catalogue`:
    VFO on 137.900 MHz is "auto-record every pass"; nothing retunes the receiver, so the exclusive
    claim and device-policy rules cannot be violated by it. Cost: 192 kS/s `cs16` is 750 kB/s, about
    0.5 GB for a 12 minute pass while it is on disk (`max_minutes` caps it at 20 by default).
-   A pass cut off by a stop or crash stays in `<store>/.work` and is decoded at the next start.
+   A pass cut off by a stop or crash stays in `<store>/.work` and is decoded at the next start;
+   every temporary file (IQ, sidecar, SatDump output, log, staging) is removed afterwards or, if it
+   is not a decodable pass, at that start, and a neighbour's files after 2 hours.
+   **Resource limits** (a 2 GiB host runs more than this): SatDump is started through
+   `sh -c 'ulimit -v ...; exec satdump ...'` with 1280 MiB of address space and
+   `OMP_NUM_THREADS=2`; one pass file never exceeds 1 GiB (about 22 minutes, whatever
+   `max_minutes` says); a pass is only started when its maximum size plus 512 MiB are free on the
+   store's disk (`weather.failed` with `disk_full` otherwise) and is ended when less than 192 MiB
+   remain. With SatDump missing the recording is discarded rather than kept. The thread count of
+   SatDump's own pool is not configurable; the address-space limit (which includes thread stacks)
+   is what bounds it.
 3. **Images live in the recordings volume.** The plugin host mounts the `recordings` volume and the
    adapter writes `<store>/<pass id>/{pass.json, *.png, thumb-*.png}`, the store being
    `SUPERHET_WEATHER_DIR` (default `/data/recordings/weather`). The directory is built under

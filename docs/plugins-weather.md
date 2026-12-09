@@ -40,13 +40,20 @@ frequencies carries the picture changes from week to week; try 137.900 MHz first
    the images. While a pass is on disk it needs about 45 MB per minute.
 4. The PNGs, thumbnails and `pass.json` are put into `<store>/<unix seconds>-<4 hex>/` and a
    `weather.pass` event (images, satellite, peak level) goes into the decoder history; a decode
-   with no image gives `weather.failed` (`no_image`, `tool_failed`, `tool_missing`).
+   with no image gives `weather.failed` (`no_image`, `tool_failed`, `tool_missing`, `disk_full`).
 5. The API lists the directories as the gallery (`docs/api-weather.md`).
 
 Leaving the decoder running on the VFO is the "auto-record every pass" mode: it needs no schedule
 and never retunes the receiver, so exclusive claims and other users' control are not touched. A pass
 that was cut off by a stop or a crash is decoded the next time the plugin starts (the IQ file and a
-sidecar stay in `.work`); with SatDump missing the recordings are kept for 24 hours.
+sidecar stay in `.work`) and every temporary file is removed after that decode; whatever is not a
+decodable pass (SatDump output, logs, short fragments) is deleted at start, a neighbour instance's
+files after 2 hours. With SatDump missing the recording is discarded.
+
+Resource limits: SatDump runs with 1280 MiB of address space (`ulimit -v`) and
+`OMP_NUM_THREADS=2`. A pass file is capped at 1 GiB (about 22 minutes, even if `max_minutes` is
+higher); recording only starts when that plus 512 MiB are free on the recordings volume
+(otherwise `weather.failed` with reason `disk_full`) and stops when less than 192 MiB remain.
 
 ## Pass prediction
 

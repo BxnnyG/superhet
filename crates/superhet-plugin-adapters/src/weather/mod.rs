@@ -43,8 +43,19 @@ const PREROLL_BLOCKS: usize = 4;
 const DECODE_TIMEOUT: Duration = Duration::from_secs(40 * 60);
 /// How long a stopping instance waits for a decode in progress (the host allows 5 s).
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
-/// Leftovers of dead instances are removed after this long.
-const STALE_MS: i64 = 24 * 3600 * 1000;
+/// Leftovers of other (or dead) instances are removed after this long. Longer than a recording
+/// plus a decode, so a neighbour that is working right now is never touched.
+const STALE_MS: i64 = 2 * 3600 * 1000;
+/// One pass never takes more disk than this, whatever `max_minutes` says (about 22 minutes).
+pub const MAX_IQ_BYTES: u64 = 1 << 30;
+/// Free space that must remain besides the recording itself (SatDump's output, the gallery).
+pub const DEFAULT_RESERVE_BYTES: u64 = 512 << 20;
+/// A recording is ended when the free space falls below this (the decode still needs room).
+const MIN_FREE_WHILE_RECORDING: u64 = 192 << 20;
+/// Address space SatDump may use, in MiB (`ulimit -v`). The host may have 2 GiB for everything.
+pub const DEFAULT_MEM_LIMIT_MB: u64 = 1280;
+/// The free space is looked up this often while recording (blocks; 60 s).
+const FREE_CHECK_BLOCKS: usize = 240;
 
 /// Which decoder pipeline to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +203,10 @@ pub struct Env {
     pub instance: String,
     pub device: Option<String>,
     pub freq_hz: Option<u64>,
+    /// Free space that has to remain on the store's disk in addition to a recording.
+    pub reserve_bytes: u64,
+    /// Address-space limit for SatDump in MiB (0 = none).
+    pub mem_limit_mb: u64,
 }
 
 impl Env {
@@ -205,6 +220,8 @@ impl Env {
             instance: var("SUPERHET_INSTANCE_ID").unwrap_or_else(|| "manual".into()),
             device: var("SUPERHET_DEVICE"),
             freq_hz: var("SUPERHET_FREQ_HZ").and_then(|v| v.parse().ok()),
+            reserve_bytes: DEFAULT_RESERVE_BYTES,
+            mem_limit_mb: DEFAULT_MEM_LIMIT_MB,
         }
     }
 
@@ -291,6 +308,51 @@ fn tail_of(path: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// Free bytes on the disk holding `dir`, from `df` (`None` when it cannot be told: then nothing
+/// is refused on that account).
+fn free_bytes(dir: &Path) -> Option<u64> {
+    let out = Command::new("df")
+        .args(["-Pk"])
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let kib: u64 = text
+        .lines()
+        .nth(1)?
+        .split_whitespace()
+        .nth(3)?
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
+
+/// The command that runs SatDump with a memory ceiling and few threads. The limit is set by a
+/// small `sh` wrapper (`ulimit -v`, no libc binding needed) that then replaces itself with the tool.
+fn satdump_command(env: &Env) -> Command {
+    let mut cmd = if env.mem_limit_mb > 0 {
+        let mut c = Command::new("sh");
+        c.arg("-c")
+            .arg(r#"ulimit -v "$1" 2>/dev/null; shift; exec "$@""#)
+            .arg("satdump-limit")
+            .arg((env.mem_limit_mb * 1024).to_string())
+            .arg(&env.satdump);
+        c
+    } else {
+        Command::new(&env.satdump)
+    };
+    // Thread pools of the numeric libraries SatDump links; the rest is bounded by the address space.
+    for var in ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"] {
+        cmd.env(var, "2");
+    }
+    cmd
+}
+
 fn run_satdump(env: &Env, args: &[String], work: &Path, log: &Path) -> ToolResult {
     let Ok(log_file) = File::create(log) else {
         return ToolResult::Failed(format!("cannot write {}", log.display()));
@@ -298,7 +360,7 @@ fn run_satdump(env: &Env, args: &[String], work: &Path, log: &Path) -> ToolResul
     let Ok(log_err) = log_file.try_clone() else {
         return ToolResult::Failed("cannot duplicate the log handle".into());
     };
-    let spawned = Command::new(&env.satdump)
+    let spawned = satdump_command(env)
         .args(args)
         // SatDump keeps a user configuration below $HOME; give it a place that is ours.
         .env("HOME", work)
@@ -316,6 +378,10 @@ fn run_satdump(env: &Env, args: &[String], work: &Path, log: &Path) -> ToolResul
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return ToolResult::Ok,
+            // The wrapper shell reports a tool it cannot execute as 127.
+            Ok(Some(status)) if status.code() == Some(127) && env.mem_limit_mb > 0 => {
+                return ToolResult::Missing;
+            }
             Ok(Some(status)) => {
                 return ToolResult::Failed(format!(
                     "satdump ended with {status}: {}",
@@ -411,7 +477,7 @@ pub enum Decoded {
 }
 
 /// Decode one IQ file with SatDump and store the images in the weather store. The IQ file and
-/// the work directory are removed unless the tool is missing.
+/// everything SatDump wrote are removed whatever the outcome.
 pub fn decode_file(env: &Env, iq: &Path, meta: &SegmentMeta) -> Decoded {
     let work = env.work();
     let stem = iq
@@ -424,7 +490,7 @@ pub fn decode_file(env: &Env, iq: &Path, meta: &SegmentMeta) -> Decoded {
     let args = satdump_args(meta.pipeline, iq, &out_dir, meta.sample_rate, &meta.format);
     let result = run_satdump(env, &args, &work, &log);
     let outcome = match result {
-        ToolResult::Missing => return Decoded::ToolMissing,
+        ToolResult::Missing => Decoded::ToolMissing,
         ToolResult::Failed(reason) => Decoded::Failed(reason),
         ToolResult::Ok => store_products(env, &out_dir, meta),
     };
@@ -510,10 +576,11 @@ fn finish_segment(env: &Env, iq: &Path, sidecar: &Path, meta: &SegmentMeta) {
             emit(
                 "weather.failed",
                 json!({
-                    "summary": "satdump is not installed; the recording is kept and decoded when it is",
+                    "summary": "satdump is not installed; the recording was discarded",
                     "reason": "tool_missing", "started_ms": meta.started_ms, "duration_s": seconds,
                 }),
             );
+            let _ = fs::remove_file(sidecar);
         }
         Decoded::Failed(detail) => {
             emit(
@@ -529,50 +596,84 @@ fn finish_segment(env: &Env, iq: &Path, sidecar: &Path, meta: &SegmentMeta) {
     }
 }
 
-/// Segments left by an instance that stopped or crashed: decode ours, delete stale strangers'.
-fn recover(env: &Env, cfg: &Config) {
-    let Ok(entries) = fs::read_dir(env.work()) else {
-        return;
+/// A pass an earlier run of this instance left behind: `(iq file, sidecar, what it is)`.
+type Leftover = (PathBuf, PathBuf, SegmentMeta);
+
+fn remove_any(path: &Path) {
+    if path.is_dir() {
+        let _ = fs::remove_dir_all(path);
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Clean the work directory at start-up, before anything new is recorded. Passes of this
+/// instance that were interrupted and are long enough are returned for decoding; every other
+/// temporary file of this instance (IQ, sidecar, SatDump output, log, staging) is removed, and so
+/// is everything of other instances that is older than [`STALE_MS`].
+fn sweep(env: &Env, cfg: &Config) -> Vec<Leftover> {
+    let Ok(listing) = fs::read_dir(env.work()) else {
+        return Vec::new();
     };
-    for entry in entries.flatten() {
+    let entries: Vec<_> = listing.flatten().collect();
+    let prefix = format!("{}-", env.instance);
+    let mut keep: Vec<Leftover> = Vec::new();
+    for entry in &entries {
         let path = entry.path();
-        if path.extension() != Some(OsStr::new("json")) {
+        let own = entry.file_name().to_string_lossy().starts_with(&prefix);
+        if !own || path.extension() != Some(OsStr::new("json")) {
             continue;
         }
         let iq = path.with_extension("cs16");
-        let Some(mut meta) = fs::read(&path)
+        let meta = fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| SegmentMeta::from_json(&v))
-        else {
+            .filter(|m| m.instance == env.instance);
+        let Some(mut meta) = meta else { continue };
+        let bytes_per_s = u64::from(meta.sample_rate.max(1)) * 4;
+        let length = fs::metadata(&iq).map_or(0, |m| m.len());
+        let ended = meta
+            .ended_ms
+            .unwrap_or(meta.started_ms + i64::try_from(length / bytes_per_s * 1000).unwrap_or(0));
+        meta.ended_ms = Some(ended);
+        if (ended - meta.started_ms) / 1000 >= i64::from(cfg.min_seconds) && iq.is_file() {
+            keep.push((iq, path, meta));
+        } else {
+            let _ = fs::remove_dir_all(
+                env.work()
+                    .join(format!("{}.stage", pass_id(meta.started_ms))),
+            );
+        }
+    }
+    for entry in &entries {
+        let path = entry.path();
+        if keep
+            .iter()
+            .any(|(iq, sidecar, _)| *iq == path || *sidecar == path)
+        {
             continue;
-        };
+        }
+        let own = entry.file_name().to_string_lossy().starts_with(&prefix);
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(now_ms(), |d| i64::try_from(d.as_millis()).unwrap_or(0));
-        if now_ms() - modified > STALE_MS {
-            let _ = fs::remove_file(&iq);
-            let _ = fs::remove_file(&path);
-            continue;
+        if own || now_ms() - modified > STALE_MS {
+            remove_any(&path);
         }
-        if meta.instance != env.instance {
-            continue;
-        }
-        let bytes_per_s = u64::from(meta.sample_rate) * 4;
-        let length = fs::metadata(&iq).map_or(0, |m| m.len());
-        let ended = meta
-            .ended_ms
-            .unwrap_or(meta.started_ms + i64::try_from(length / bytes_per_s * 1000).unwrap_or(0));
-        meta.ended_ms = Some(ended);
-        if (ended - meta.started_ms) / 1000 < i64::from(cfg.min_seconds) || !iq.is_file() {
-            let _ = fs::remove_file(&iq);
-            let _ = fs::remove_file(&path);
-            continue;
-        }
-        finish_segment(env, &iq, &path, &meta);
+    }
+    keep
+}
+
+/// Decode what [`sweep`] kept; the files are gone afterwards, whatever came out.
+fn recover(env: &Env, leftovers: Vec<Leftover>) {
+    for (iq, sidecar, meta) in leftovers {
+        finish_segment(env, &iq, &sidecar, &meta);
+        let _ = fs::remove_file(&iq);
+        let _ = fs::remove_file(&sidecar);
     }
 }
 
@@ -601,6 +702,12 @@ fn read_block(input: &mut impl Read, buf: &mut [u8]) -> usize {
     filled
 }
 
+/// Blocks of one pass at most: `max_minutes`, and never more than [`MAX_IQ_BYTES`] on disk.
+fn max_blocks_for(max_minutes: u32) -> usize {
+    let by_time = (f64::from(max_minutes) * 60.0 / BLOCK_SECONDS) as usize;
+    by_time.min((MAX_IQ_BYTES / BLOCK_BYTES as u64) as usize)
+}
+
 /// Run on a stream of `cs16` IQ until it ends.
 pub fn run_stream(cfg: &Config, env: &Env, mut input: impl Read) -> ExitCode {
     let work = env.work();
@@ -611,7 +718,8 @@ pub fn run_stream(cfg: &Config, env: &Env, mut input: impl Read) -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    let max_blocks = (f64::from(cfg.max_minutes) * 60.0 / BLOCK_SECONDS) as usize;
+    let max_blocks = max_blocks_for(cfg.max_minutes);
+    let need_free = max_blocks as u64 * BLOCK_BYTES as u64 + env.reserve_bytes;
     let params = cfg.params();
     let mut detector = Detector::new(params);
     let mut ring: VecDeque<Vec<u8>> = VecDeque::new();
@@ -619,10 +727,14 @@ pub fn run_stream(cfg: &Config, env: &Env, mut input: impl Read) -> ExitCode {
     let mut segment: Option<Segment> = None;
     let mut buf = vec![0u8; BLOCK_BYTES];
 
-    // Passes interrupted earlier are finished in the background while we listen.
-    let mut decoder: Option<std::thread::JoinHandle<()>> = {
-        let (env, cfg) = (env.clone(), cfg.clone());
-        Some(std::thread::spawn(move || recover(&env, &cfg)))
+    // Temporary files of an earlier run are removed now; interrupted passes are decoded in the
+    // background while we listen.
+    let leftovers = sweep(env, cfg);
+    let mut decoder: Option<std::thread::JoinHandle<()>> = if leftovers.is_empty() {
+        None
+    } else {
+        let env = env.clone();
+        Some(std::thread::spawn(move || recover(&env, leftovers)))
     };
     eprintln!(
         "weather: waiting for a satellite (threshold {:.1} dB over the noise, store {})",
@@ -646,6 +758,25 @@ pub fn run_stream(cfg: &Config, env: &Env, mut input: impl Read) -> ExitCode {
         let mut forced_end = false;
         match verdict {
             Verdict::Begin if segment.is_none() => {
+                // Refuse to start a pass the disk cannot hold (the decode needs room as well).
+                if let Some(free) = free_bytes(&env.store)
+                    && free < need_free
+                {
+                    eprintln!(
+                        "weather: only {} MiB free, a pass needs {} MiB; not recording",
+                        free >> 20,
+                        need_free >> 20
+                    );
+                    emit(
+                        "weather.failed",
+                        json!({
+                            "summary": "not enough free disk space to record a pass",
+                            "reason": "disk_full", "free_mb": free >> 20, "needed_mb": need_free >> 20,
+                        }),
+                    );
+                    ring.clear();
+                    continue;
+                }
                 let started_ms = now_ms() - (ring.len() as f64 * BLOCK_SECONDS * 1000.0) as i64;
                 let stem = format!("{}-{started_ms}", env.instance);
                 let iq = work.join(format!("{stem}.cs16"));
@@ -701,6 +832,12 @@ pub fn run_stream(cfg: &Config, env: &Env, mut input: impl Read) -> ExitCode {
                     if seg.blocks >= max_blocks {
                         forced_end = true;
                     }
+                    if seg.blocks % FREE_CHECK_BLOCKS == 0
+                        && free_bytes(&env.store).is_some_and(|f| f < MIN_FREE_WHILE_RECORDING)
+                    {
+                        eprintln!("weather: disk nearly full, ending the recording");
+                        forced_end = true;
+                    }
                 }
             }
         }
@@ -738,8 +875,8 @@ pub fn run_stream(cfg: &Config, env: &Env, mut input: impl Read) -> ExitCode {
         }
     }
 
-    // The input ended (the host asked us to stop). A pass under way stays on disk as it is and
-    // is decoded by the next instance; there is no time to decode now.
+    // The input ended (the host asked us to stop). A pass under way stays on disk as it is; the
+    // next instance decodes it and removes the files; there is no time to decode now.
     if let Some(mut seg) = segment.take() {
         let _ = seg.writer.flush();
         drop(seg.writer);

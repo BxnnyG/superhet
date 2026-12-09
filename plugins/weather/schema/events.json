@@ -45,10 +45,12 @@
           "type": "object",
           "properties": {
             "summary": { "type": "string" },
-            "reason": { "enum": ["no_image", "tool_missing", "tool_failed"] },
+            "reason": { "enum": ["no_image", "tool_missing", "tool_failed", "disk_full"] },
             "detail": { "type": "string" },
             "started_ms": { "type": "integer", "minimum": 0 },
-            "duration_s": { "type": "integer", "minimum": 0 }
+            "duration_s": { "type": "integer", "minimum": 0 },
+            "free_mb": { "type": "integer", "minimum": 0 },
+            "needed_mb": { "type": "integer", "minimum": 0 }
           },
           "required": ["summary", "reason"]
         }

@@ -258,7 +258,7 @@ fn a_failing_decoder_is_reported_with_its_reason() {
 }
 
 #[test]
-fn a_missing_decoder_keeps_the_recording_for_later() {
+fn a_missing_decoder_is_reported_and_leaves_no_recording_behind() {
     let dir = scratch("missing");
     let store = dir.join("store");
     let run = run_adapter(&store, &dir.join("no-such-satdump"), CONFIG, &stream(), 30);
@@ -269,22 +269,7 @@ fn a_missing_decoder_keeps_the_recording_for_later() {
         .expect("failure event");
     assert_valid(&run);
     assert_eq!(failed["data"]["reason"], "tool_missing");
-    let work: Vec<String> = fs::read_dir(store.join(".work"))
-        .expect("work")
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(work.iter().any(|n| n.ends_with(".cs16")), "{work:?}");
-    assert!(work.iter().any(|n| n.ends_with(".json")), "{work:?}");
-
-    // Once the tool is there, the next start decodes what was kept.
-    let png = dir.join("in.png");
-    write_png(&png);
-    let satdump = stub_satdump(&dir, &png, 0, true);
-    let mut seed = 1;
-    let quiet = iq(2, 300, &mut seed);
-    let run = run_adapter(&store, &satdump, CONFIG, &quiet, 30);
-    assert_eq!(kinds(&run), ["weather.pass"], "{:?}", run.events);
+    // The disk is not filled with recordings nobody can decode.
     let work: Vec<_> = fs::read_dir(store.join(".work"))
         .expect("work")
         .flatten()
@@ -312,6 +297,32 @@ fn stopping_during_a_pass_leaves_it_for_the_next_start() {
     let quiet = iq(1, 300, &mut seed);
     let run = run_adapter(&store, &satdump, CONFIG, &quiet, 30);
     assert_eq!(kinds(&run), ["weather.pass"], "{:?}", run.events);
+    // Nothing of the interrupted pass is left in the work directory.
+    let work: Vec<_> = fs::read_dir(store.join(".work"))
+        .expect("work")
+        .flatten()
+        .collect();
+    assert!(work.is_empty(), "{work:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crashed_run_leaves_no_temporary_files_after_the_restart() {
+    let dir = scratch("crash");
+    let png = dir.join("in.png");
+    write_png(&png);
+    let satdump = stub_satdump(&dir, &png, 0, true);
+    let store = dir.join("store");
+    let work = store.join(".work");
+    fs::create_dir_all(work.join("i-test-9-out/MSU-MR")).expect("out");
+    fs::write(work.join("i-test-9.log"), "x").expect("log");
+    fs::write(work.join("i-test-9.cs16"), [0u8; 64]).expect("orphan");
+    fs::write(work.join("i-test-9.json"), "{not json").expect("bad sidecar");
+    let mut seed = 3;
+    let run = run_adapter(&store, &satdump, CONFIG, &iq(1, 300, &mut seed), 30);
+    assert_eq!(run.code, Some(0));
+    let left: Vec<_> = fs::read_dir(&work).expect("work").flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
