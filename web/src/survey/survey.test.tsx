@@ -110,6 +110,12 @@ describe("api", () => {
     });
     expect(settings.config.ranges[0]?.watchDwellS).toBe(300);
     expect(settings.config.mode).toBe("dedicated");
+    expect(settings.config.probes).toBe(true);
+    expect(
+      settingsBody({ ...settings, config: { ...settings.config, probes: false } }),
+    ).toMatchObject({
+      config: { probes: false },
+    });
     const body = settingsBody(settings) as { config: { ranges: Array<Record<string, unknown>> } };
     expect(body.config.ranges[0]).toEqual({
       start_hz: 118e6,
@@ -196,6 +202,7 @@ function mount() {
           dwell_s: 180,
           elapsed_s: 30,
         },
+        probe: { freq_hz: 466_075_000, tool: "multimon-ng", elapsed_s: 7 },
       }),
     }),
     saveSettings: vi.fn(),
@@ -259,6 +266,7 @@ describe("SurveySection", () => {
       "25",
     );
     expect(screen.getByText(/one long-dwell round/i)).toBeInTheDocument();
+    expect(screen.getByText(/Checking 466\.075 MHz with multimon-ng/)).toBeInTheDocument();
     expect(screen.getAllByText(/about 2 h/).length).toBeGreaterThan(0);
     expect(screen.getByText(/1 not yet watched with the long dwell/)).toBeInTheDocument();
     expect(screen.getByText("466.075 MHz")).toBeInTheDocument();

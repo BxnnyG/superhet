@@ -16,6 +16,8 @@ use crate::Error;
 
 /// Width of a block (the occupancy denominator), Hz.
 pub const BLOCK_HZ: i64 = 1_000_000;
+/// A probe belongs to the channel within this distance of its frequency, Hz.
+const PROBE_MATCH_HZ: i64 = 12_500;
 /// Width of a heat map cell, Hz.
 pub const CELL_HZ: i64 = 25_000;
 /// Most heat cells a single detection spreads over.
@@ -228,7 +230,44 @@ pub async fn ingest(pool: &PgPool, device: &str, report: &Report) -> Result<(), 
     for d in &report.detections {
         fold_channel(&mut tx, device, ts_ms, observed, hod, dow, d).await?;
     }
+    for p in &report.probes {
+        fold_probe(&mut tx, device, p).await?;
+    }
     tx.commit().await?;
+    Ok(())
+}
+
+/// Attach a decoder probe outcome to the channel nearest to its frequency (within one channel
+/// raster step); a probe of a frequency the map does not know is dropped.
+async fn fold_probe(
+    tx: &mut Transaction<'_, Postgres>,
+    device: &str,
+    p: &superhet_survey::probe::Outcome,
+) -> Result<(), Error> {
+    let freq = i64::try_from(p.freq_hz).unwrap_or(0);
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM superhet.survey_channels \
+         WHERE device = $1 AND freq_hz BETWEEN $2 AND $3 \
+         ORDER BY abs(freq_hz - $4) LIMIT 1",
+    )
+    .bind(device)
+    .bind(freq - PROBE_MATCH_HZ)
+    .bind(freq + PROBE_MATCH_HZ)
+    .bind(freq)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(id) = id {
+        record_probe_tx(
+            tx,
+            device,
+            id,
+            &p.class,
+            &p.label,
+            p.synced,
+            &format!("{} (probe, no content kept)", p.detail),
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -656,18 +695,42 @@ pub async fn record_probe(
     detail: &str,
 ) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
+    let found = record_probe_tx(&mut tx, device, id, class, label, synced, detail).await?;
+    tx.commit().await?;
+    Ok(found)
+}
+
+/// [`record_probe`] inside a transaction. A failed probe never replaces a confirmation: silence
+/// in 20 s is no proof against an earlier sync.
+async fn record_probe_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    device: &str,
+    id: i64,
+    class: &str,
+    label: &str,
+    synced: bool,
+    detail: &str,
+) -> Result<bool, Error> {
     let row = sqlx::query(
         "SELECT class, label, confidence, evidence::text AS evidence, \
-                alternatives::text AS alternatives, suggest::text AS suggest \
+                alternatives::text AS alternatives, suggest::text AS suggest, \
+                probe::text AS probe \
          FROM superhet.survey_channels WHERE device = $1 AND id = $2 FOR UPDATE",
     )
     .bind(device)
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(row) = row else {
         return Ok(false);
     };
+    let earlier: Option<String> = row.try_get("probe")?;
+    let confirmed = earlier
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|p| p["synced"] == true);
+    if confirmed && !synced {
+        return Ok(true);
+    }
     let parse = |name: &str| -> Value {
         let t: String = row.try_get(name).unwrap_or_default();
         serde_json::from_str(&t).unwrap_or(Value::Null)
@@ -700,9 +763,8 @@ pub async fn record_probe(
     .bind(serde_json::to_string(&c.evidence).unwrap_or_else(|_| "[]".into()))
     .bind(serde_json::to_string(&c.alternatives).unwrap_or_else(|_| "[]".into()))
     .bind(json!({"class": class, "label": label, "synced": synced, "detail": detail}).to_string())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(true)
 }
 

@@ -1,6 +1,6 @@
 # Band survey
 
-Status: first cut, tested on synthetic spectra and a mock device, **not yet proven on air**.
+Status: first cut, tested on synthetic spectra, recorded decoder audio and a mock device, **not yet proven on air**.
 Design and reasons: ADR-0036. Code: `crates/superhet-survey` (pure logic), `crates/superhet-sdrd/src/survey.rs`
 (sweep), `crates/superhet-worker/src/survey.rs` (schedule, aggregation), `crates/superhet-db/src/survey.rs`
 (storage), `crates/superhet-api/src/admin/survey.rs` (API), `web/src/survey/` (console section).
@@ -59,6 +59,7 @@ Per device in the console (stored in PostgreSQL, `PUT /api/v1/admin/survey/{devi
 | `resume_after_s` | 120 | quiet time after a user action |
 | `activity_boost` | 3 | how much more often active hops come round (0 = round robin) |
 | `report_every_s` | 60 | long dwells report at this interval |
+| `probes` | true | confirm protocols with short decoder probes (see below) |
 
 HF (below 24 MHz) is only reachable with direct sampling or an upconverter; configure such ranges
 only when the device does: a hop the device refuses is skipped and logged.
@@ -82,11 +83,37 @@ Cheapest evidence first; the result carries a confidence and its evidence (`prio
 3. **Behaviour**: share of the observed time the signal was present, burstiness, fit to the channel
    raster.
 
-Without a probe the confidence is capped at 85 %. **Decoder sync probes** (POCSAG/FLEX via
-multimon-ng, TETRA via tetra-rx, DMR via dsd-fme if installed, APRS, ADS-B, AIS) are designed
-(`classify::apply_probe`, `survey::record_probe`, evidence kind `probe`, 97 %) but **not
-implemented**: a probe has to feed a decoder and keep only "sync found", while the normal plugin
-instances write message content into the decoder history, which the survey must never do.
+Without a probe the confidence is capped at 85 %. Only a decoder probe lifts it (evidence kind
+`probe`, 97 %).
+
+### Decoder probes
+
+During a long dwell the survey hands a suspicious channel to the matching decoder for up to 20
+seconds, to turn "probably POCSAG" into "POCSAG, 1200 baud" (`crates/superhet-sdrd/src/survey/probe.rs`).
+
+| Looks like | Decoder | What is recorded |
+| --- | --- | --- |
+| POCSAG / FLEX paging | multimon-ng | protocol and baud rate (POCSAG 512/1200/2400, FLEX 1600/3200/6400), frame count |
+| APRS | direwolf | "AX.25 Bell 202 AFSK 1200 baud", frame count |
+| TETRA | tetra-rx | cell identity: colour code, MCC, MNC |
+| AIS | AIS-catcher | "AIS", sentence count |
+| DMR / dPMR / NXDN (incl. PMR446 digital) | dsd-fme, only when `SUPERHET_DSD_FME_PATH` is set | protocol, sync count |
+
+- Candidates come from the classification (or its first alternative), are probed one at a time
+  (at most four per dwell, none that fit no more into the dwell), at low priority (`nice 15`), and
+  channels that only transmit now and then are probed while they are on air. A confirmed channel is
+  probed again after 24 h, a silent one after 2 h.
+- **No content is read out.** Only the start of each decoder line (the protocol tag) is looked at;
+  the line is dropped. TETRA datagrams are reduced to the cell identity. Nothing else is stored,
+  logged or published, and a probe result never contains an address, text, callsign, position or
+  subscriber number. See the legal note.
+- A failed probe (nothing synced in the time box) dents the confidence of that class a little until
+  the next observation and never undoes an earlier confirmation: silence in 20 s is no proof.
+- Switch it off with `probes: false` (console: "Confirm protocols with short decoder probes").
+- ADS-B is not probed (readsb needs the device centred on 1090 MHz, a hop is not); it stays
+  identified by prior and shape.
+- The probe needs the decoder binaries where sdrd runs (the image has multimon-ng, direwolf,
+  tetra-rx, AIS-catcher; dsd-fme is yours). `SUPERHET_TETRA_RX_PATH` is honoured.
 
 Unknown signals are labelled `unknown` / `unknown_wideband` with 10 % confidence.
 
@@ -118,13 +145,20 @@ reports on `sh.v1.dev.<dev>.survey.report`.
 - **Intermittent transmitters** need long surveys: the full watch round over the whole R820T range
   is on the order of days (the console shows the estimate). Narrow the ranges to what you care about.
 - Occupancy is measured at frame resolution (40 ms); shorter bursts are seen but over-counted.
+- Probes: the decoders' output formats were checked against the adapters' tests and recorded
+  signals only for POCSAG, APRS and TETRA, and only with stand-in decoders where the real tools
+  were not installed; AIS-catcher and dsd-fme parsing is unverified. A probe of a channel that
+  pauses for the whole time box finds nothing. FM discriminator audio comes from a narrow channel
+  filter; a channel off by more than the tuner error will not decode.
 - Not proven on air: everything is tested with synthetic spectra and a mock device; no real RTL-SDR
   run has been made.
 
 ## Legal note
 
-The survey measures levels and timing only and stores no message content. Content stays in the
-decoder plugins under their own rules. Receiving and using the content of radio services that are not
+The survey measures levels and timing and, during probes, whether a decoder finds its protocol; it
+stores no message content (a probe keeps the protocol name, a baud rate, a TETRA cell identity and a
+frame count, nothing from inside a message). Content stays in the decoder plugins under their own
+rules. Receiving and using the content of radio services that are not
 meant for you can be restricted or forbidden (in Germany section 5 TDDDG protects the secrecy of
 telecommunications; BOS radio, including TETRA 380-400 MHz and the BOS paging bands, is the usual
 example). Finding out that a channel is busy is not the same as being allowed to listen to it.

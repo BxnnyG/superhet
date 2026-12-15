@@ -84,6 +84,8 @@ pub struct Config {
     pub activity_boost: f32,
     /// Long dwells report their findings at this interval, seconds.
     pub report_every_s: u32,
+    /// Confirm protocols with short decoder probes during long dwells (ADR-0036).
+    pub probes: bool,
 }
 
 impl Default for Config {
@@ -110,6 +112,7 @@ impl Default for Config {
             resume_after_s: 120,
             activity_boost: 3.0,
             report_every_s: 60,
+            probes: true,
         }
     }
 }

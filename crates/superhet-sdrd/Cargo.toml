@@ -19,6 +19,8 @@ serde_json = "1"
 superhet-bus = { workspace = true, features = ["opus"] }
 superhet-device.workspace = true
 superhet-dsp.workspace = true
+# TETRA probe: the synchroniser and the datagram parser of the TETRA plugin (internal crate).
+superhet-plugin-adapters.workspace = true
 superhet-survey.workspace = true
 thiserror.workspace = true
 axum.workspace = true

@@ -12,6 +12,7 @@
 //! tap makes it give the device back at once (restoring the tuning unless the user retuned) and
 //! wait until the device has been quiet for `resume_after_s` again.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,13 +21,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use superhet_survey::detect::{Accumulator, Detection, join_edge};
 use superhet_survey::plan::{self, Hop, HopState};
+use superhet_survey::probe::{Outcome as ProbeOutcome, Spec as ProbeSpec, spec_for};
 use superhet_survey::report::{HopInfo, Phase, Report, VERSION};
-use superhet_survey::{Config, Mode};
+use superhet_survey::{Config, Features, Mode, classify};
 
 use crate::control::{CtlError, ErrorCode};
 use crate::controller::{Busy, Controller, RetuneError};
 use crate::scanner::ScanProbe;
+use crate::scanner::plan::Frame;
 use crate::tap::TapShared;
+use probe::Prober;
 
 /// Receives the JSON of each report.
 pub type ReportSink = Box<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -82,11 +86,29 @@ impl Survey {
         taps: Arc<TapShared>,
         sink: ReportSink,
     ) -> Self {
+        Self::spawn_tuned(controller, probe, taps, sink, ProbeTuning::default())
+    }
+
+    /// [`Self::spawn`] with the probe parameters set (tests shorten the time boxes and name fake
+    /// decoders).
+    #[must_use]
+    pub fn spawn_tuned(
+        controller: Arc<Controller>,
+        probe: Arc<ScanProbe>,
+        taps: Arc<TapShared>,
+        sink: ReportSink,
+        tuning: ProbeTuning,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<Message>();
         let ctx = Ctx {
             controller: Arc::clone(&controller),
             probe,
-            decoders: Box::new(move || taps.len()),
+            decoders: {
+                let taps = Arc::clone(&taps);
+                Box::new(move || taps.len())
+            },
+            taps,
+            tuning,
             sink,
         };
         let spawned = std::thread::Builder::new()
@@ -171,7 +193,50 @@ struct Ctx {
     controller: Arc<Controller>,
     probe: Arc<ScanProbe>,
     decoders: Box<dyn Fn() -> usize + Send>,
+    /// Where the decoder probes get their IQ (`probe.rs`).
+    taps: Arc<TapShared>,
+    tuning: ProbeTuning,
     sink: ReportSink,
+}
+
+/// Probe parameters that production never changes.
+#[derive(Debug, Clone)]
+pub struct ProbeTuning {
+    /// A long dwell starts looking for candidates after this long (the first frames settle the
+    /// noise floor and show which channels are busy).
+    pub after: Duration,
+    /// Cap of every probe's time box, seconds.
+    pub max_timebox_s: u32,
+    /// Decoder locations that replace the lookup (fake decoders in tests).
+    pub tools: Vec<(superhet_survey::probe::Tool, std::path::PathBuf)>,
+}
+
+impl Default for ProbeTuning {
+    fn default() -> Self {
+        Self {
+            after: Duration::from_secs(10),
+            max_timebox_s: superhet_survey::probe::MAX_TIMEBOX_S,
+            tools: Vec::new(),
+        }
+    }
+}
+/// At most this many probes per dwell.
+const PROBES_PER_DWELL: u8 = 4;
+/// Leave this much of the dwell after a probe's time box.
+const PROBE_MARGIN: Duration = Duration::from_secs(3);
+/// A channel confirmed by a probe is not probed again for this long, one that was silent for less.
+const PROBE_RECHECK_SYNCED_MS: u64 = 24 * 3_600_000;
+const PROBE_RECHECK_SILENT_MS: u64 = 2 * 3_600_000;
+/// Channels at or above this occupancy are probed without waiting for a transmission.
+const PROBE_STEADY: f32 = 0.6;
+
+/// A channel a probe may confirm.
+#[derive(Debug, Clone, PartialEq)]
+struct Candidate {
+    freq_hz: u64,
+    bw_hz: u32,
+    occupancy: f32,
+    spec: ProbeSpec,
 }
 
 fn unix_ms() -> u64 {
@@ -192,6 +257,11 @@ struct Run {
     first_frame: Option<Instant>,
     /// Start of the current report interval.
     interval_start: Option<Instant>,
+    /// Probe candidates of this dwell, best first.
+    probe_queue: Vec<Candidate>,
+    /// The candidates were collected.
+    probes_scanned: bool,
+    probes_started: u8,
 }
 
 struct Session {
@@ -211,6 +281,13 @@ struct Session {
     last_view: Value,
     last_view_at: Instant,
     last_key: (bool, Option<&'static str>, Phase, Option<usize>),
+    prober: Prober,
+    /// Finished probes waiting for the next report.
+    pending_probes: Vec<ProbeOutcome>,
+    /// When a frequency (25 kHz raster) was last probed and whether it synced.
+    probe_memo: HashMap<u64, (u64, bool)>,
+    /// The newest spectrum frame seen (tells whether a channel transmits right now).
+    last_frame: Option<Arc<Frame>>,
 }
 
 fn run(ctx: &Ctx, rx: &mpsc::Receiver<Message>) {
@@ -261,6 +338,10 @@ fn handle(ctx: &Ctx, session: &mut Option<Session>, command: Command) -> Result<
                 last_view: Value::Null,
                 last_view_at: now,
                 last_key: (false, None, Phase::Discovery, None),
+                prober: Prober::new(Arc::clone(&ctx.taps), &ctx.tuning.tools),
+                pending_probes: Vec::new(),
+                probe_memo: HashMap::new(),
+                last_frame: None,
             };
             tracing::info!(hops = s.hops.len(), "survey started");
             *session = Some(s);
@@ -283,6 +364,7 @@ fn handle(ctx: &Ctx, session: &mut Option<Session>, command: Command) -> Result<
 
 /// Give the device back (restoring the tuning unless a user retuned).
 fn release(ctx: &Ctx, s: &mut Session) {
+    s.prober.cancel();
     if s.holding {
         flush(ctx, s);
         ctx.probe.set_survey(false);
@@ -341,6 +423,8 @@ fn begin(ctx: &Ctx, s: &mut Session) {
 
 /// Pick the next hop and tune to it; returns `false` when the survey must yield.
 fn next_hop(ctx: &Ctx, s: &mut Session) -> bool {
+    // A probe belongs to the hop it started on.
+    s.prober.cancel();
     let now_ms = unix_ms();
     let idx = if s.phase == Phase::Discovery {
         if s.disc_next >= s.hops.len() {
@@ -392,6 +476,9 @@ fn next_hop(ctx: &Ctx, s: &mut Session) -> bool {
         retuned_at: now,
         first_frame: None,
         interval_start: None,
+        probe_queue: Vec::new(),
+        probes_scanned: false,
+        probes_started: 0,
     });
     true
 }
@@ -411,8 +498,12 @@ fn advance(ctx: &Ctx, s: &mut Session) {
         return;
     };
     let now = Instant::now();
+    if let Some(done) = s.prober.poll() {
+        note_probe(s, done);
+    }
     if let Some(frame) = ctx.probe.take_new(s.seen_seq) {
         s.seen_seq = frame.seq;
+        s.last_frame = Some(Arc::clone(&frame));
         let hop = &s.hops[run.idx];
         if frame.seq > run.seq_floor
             && now >= run.settle_until
@@ -434,6 +525,9 @@ fn advance(ctx: &Ctx, s: &mut Session) {
         }
     }
     let dwell = dwell_of(s, &run);
+    if run.phase == Phase::Watch && s.cfg.probes {
+        probe_step(&ctx.tuning, s, &mut run, now, dwell);
+    }
     if let Some(first) = run.first_frame {
         let report_every = Duration::from_secs(u64::from(s.cfg.report_every_s));
         if now.duration_since(first) >= dwell {
@@ -503,6 +597,7 @@ fn publish_report(ctx: &Ctx, s: &mut Session, run: &Run, last: bool) {
         frames: result.frames,
         floor_db: result.floor_db,
         detections,
+        probes: std::mem::take(&mut s.pending_probes),
     };
     match serde_json::to_vec(&report) {
         Ok(bytes) => (ctx.sink)(bytes),
@@ -576,6 +671,13 @@ fn view(s: &Session) -> Value {
     if let Some(reason) = s.waiting.filter(|_| !s.holding) {
         v["waiting_for"] = json!(reason);
     }
+    if let Some(info) = s.prober.info() {
+        v["probe"] = json!({
+            "freq_hz": info.freq_hz,
+            "tool": info.tool.program(),
+            "elapsed_s": info.elapsed_s,
+        });
+    }
     if let Some(run) = &s.run {
         let hop = &s.hops[run.idx];
         let dwell = dwell_of(s, run);
@@ -591,5 +693,138 @@ fn view(s: &Session) -> Value {
     v
 }
 
+/// Remember a finished probe and queue it for the next report.
+fn note_probe(s: &mut Session, done: ProbeOutcome) {
+    tracing::info!(
+        freq_hz = done.freq_hz,
+        class = %done.class,
+        synced = done.synced,
+        frames = done.frames,
+        "survey probe finished"
+    );
+    s.probe_memo
+        .insert(done.freq_hz / 25_000, (unix_ms(), done.synced));
+    if s.pending_probes.len() < 32 {
+        s.pending_probes.push(done);
+    }
+}
+
+/// Collect candidates once, then start the next one that is on air (one probe at a time).
+fn probe_step(tuning: &ProbeTuning, s: &mut Session, run: &mut Run, now: Instant, dwell: Duration) {
+    let Some(first) = run.first_frame else {
+        return;
+    };
+    let elapsed = now.duration_since(first);
+    if !run.probes_scanned && elapsed >= tuning.after {
+        run.probes_scanned = true;
+        if let Some(acc) = run.acc.as_ref() {
+            let found = acc.finish(s.cfg.min_hits, &s.cfg.exclusions).detections;
+            run.probe_queue = candidates(&found, &s.probe_memo, unix_ms());
+            for c in &mut run.probe_queue {
+                c.spec.timebox_s = c.spec.timebox_s.min(tuning.max_timebox_s);
+            }
+            run.probe_queue
+                .retain(|c| s.prober.tool_path(c.spec.tool).is_some());
+        }
+    }
+    if s.prober.busy() || run.probe_queue.is_empty() || run.probes_started >= PROBES_PER_DWELL {
+        return;
+    }
+    let left = dwell.saturating_sub(elapsed);
+    let hop_center = s.hops[run.idx].center_hz;
+    let threshold = s.cfg.threshold_db;
+    let frame = s.last_frame.clone();
+    // A probe that no longer fits into the dwell is dropped, not started late.
+    run.probe_queue
+        .retain(|c| left > Duration::from_secs(u64::from(c.spec.timebox_s)) + PROBE_MARGIN);
+    let ready = run.probe_queue.iter().position(|c| {
+        c.occupancy >= PROBE_STEADY
+            || frame
+                .as_deref()
+                .is_some_and(|f| on_air(f, hop_center, c.freq_hz, c.bw_hz, threshold))
+    });
+    if let Some(i) = ready {
+        let c = run.probe_queue.remove(i);
+        if s.prober.start(hop_center, c.freq_hz, c.spec) {
+            run.probes_started += 1;
+            tracing::info!(
+                freq_hz = c.freq_hz,
+                tool = c.spec.tool.program(),
+                "survey probe started"
+            );
+        }
+    }
+}
+
+/// The detections a probe could confirm: the classification (or its first alternative) names a
+/// protocol a decoder knows, the signal is not cut by the hop edge and it was not probed lately.
+/// Busiest first.
+fn candidates(
+    found: &[Detection],
+    memo: &HashMap<u64, (u64, bool)>,
+    now_ms: u64,
+) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    for d in found.iter().filter(|d| !d.clipped) {
+        let c = classify(&Features {
+            freq_hz: d.freq_hz,
+            bw_hz: d.bw_hz,
+            flatness_db: d.flatness_db,
+            peakiness_db: d.peakiness_db,
+            burst_db: d.burst_db,
+            occupancy: d.occupancy,
+            clipped: false,
+        });
+        let spec = std::iter::once(c.class.as_str())
+            .chain(c.alternatives.iter().map(|(a, _)| a.as_str()))
+            .find_map(spec_for);
+        let Some(spec) = spec else {
+            continue;
+        };
+        let recent = memo.get(&(d.freq_hz / 25_000)).is_some_and(|(at, synced)| {
+            let wait = if *synced {
+                PROBE_RECHECK_SYNCED_MS
+            } else {
+                PROBE_RECHECK_SILENT_MS
+            };
+            now_ms.saturating_sub(*at) < wait
+        });
+        if !recent && !out.iter().any(|o| o.freq_hz.abs_diff(d.freq_hz) < 12_500) {
+            out.push(Candidate {
+                freq_hz: d.freq_hz,
+                bw_hz: d.bw_hz,
+                occupancy: d.occupancy,
+                spec,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.occupancy.total_cmp(&a.occupancy));
+    out
+}
+
+/// Whether the channel transmits in this frame: its strongest bin is `threshold_db` above the
+/// frame's noise floor (20th percentile, like the detector).
+fn on_air(frame: &Frame, center_hz: u64, freq_hz: u64, bw_hz: u32, threshold_db: f32) -> bool {
+    let n = frame.db.len();
+    if n < 8 || frame.center_hz != center_hz {
+        return false;
+    }
+    let rate = f64::from(frame.sample_rate);
+    let pos = (freq_hz as f64 - (center_hz as f64 - rate / 2.0)) / rate * n as f64;
+    let half = (f64::from(bw_hz) / 2.0 / rate * n as f64).max(1.0);
+    let (lo, hi) = (
+        (pos - half).floor().max(0.0) as usize,
+        (pos + half).ceil() as usize,
+    );
+    let peak = frame.db[lo.min(n - 1)..=hi.min(n - 1)]
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mut sorted = frame.db.clone();
+    sorted.sort_by(f32::total_cmp);
+    peak >= sorted[n / 5] + threshold_db
+}
+
+pub(crate) mod probe;
 #[cfg(test)]
 mod tests;

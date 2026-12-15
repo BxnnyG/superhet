@@ -41,6 +41,8 @@ export interface SurveyConfig {
   resumeAfterS: number;
   activityBoost: number;
   reportEveryS: number;
+  /** Confirm protocols with short decoder probes. */
+  probes: boolean;
 }
 
 export interface SurveySettings {
@@ -58,6 +60,13 @@ export interface SurveyHopNow {
   elapsedS: number;
 }
 
+/** A decoder probe in flight (identity and counts only, never content). */
+export interface SurveyProbeNow {
+  freqHz: number;
+  tool: string;
+  elapsedS: number;
+}
+
 export interface SurveyStatus {
   state: RunState;
   phase: Phase;
@@ -71,6 +80,7 @@ export interface SurveyStatus {
   /** Why a waiting survey waits (`viewers`, `decoder`, `locked`, `cooldown`, `user`, ...). */
   waitingFor: string;
   hop: SurveyHopNow | null;
+  probe: SurveyProbeNow | null;
 }
 
 export interface SurveyOverview {
@@ -235,6 +245,7 @@ export function parseSettings(raw: unknown): SurveySettings {
       resumeAfterS: num(c.resume_after_s, 120),
       activityBoost: num(c.activity_boost, 3),
       reportEveryS: num(c.report_every_s, 60),
+      probes: c.probes !== false,
     },
   };
 }
@@ -265,6 +276,7 @@ export function settingsBody(s: SurveySettings): Json {
       resume_after_s: c.resumeAfterS,
       activity_boost: c.activityBoost,
       report_every_s: c.reportEveryS,
+      probes: c.probes,
     },
   };
 }
@@ -293,6 +305,13 @@ export function parseStatus(raw: unknown): SurveyStatus | null {
     startedMs: numOrNull(raw.started_ms),
     mode: raw.mode === "dedicated" ? "dedicated" : "idle",
     waitingFor: str(raw.waiting_for),
+    probe: isJson(raw.probe)
+      ? {
+          freqHz: num(raw.probe.freq_hz),
+          tool: str(raw.probe.tool),
+          elapsedS: num(raw.probe.elapsed_s),
+        }
+      : null,
     hop,
   };
 }

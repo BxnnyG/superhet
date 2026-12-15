@@ -50,10 +50,27 @@ practice (ADR-0011, ADR-0023), and one stick serves everybody.
    per entry, ITU Region 1 / Germany, `approx` where unchecked), then bandwidth and spectrum shape,
    then temporal behaviour (continuous or bursty, on the channel raster). Every result has a
    confidence (capped at 0.85 without a probe) and its evidence list (`prior`, `shape`,
-   `behaviour`, `probe`). A confirmation probe from a decoder with a cheap sync check (POCSAG/FLEX,
-   TETRA, DMR, APRS, ADS-B, AIS) lifts a result to 0.97; the data model, the classifier hook and
-   the storage are in place (`record_probe`), **the probe runner is not built yet** (see
-   Consequences).
+   `behaviour`, `probe`). Only decoder evidence lifts a result above 0.85 (to 0.97):
+   - **Decoder probes** run inside a long dwell, after the first seconds have shown which
+     channels are busy. A detection whose classification (or first alternative) names a protocol
+     with a decoder (POCSAG/FLEX: multimon-ng, APRS: direwolf, TETRA: tetra-rx, AIS: AIS-catcher,
+     DMR/dPMR/NXDN: dsd-fme only when `SUPERHET_DSD_FME_PATH` is set) becomes a candidate unless it
+     was probed lately (confirmed: 24 h, silent: 2 h). A channel that transmits only now and then
+     is probed while it is on air (checked against the newest spectrum frame). At most one probe at
+     a time, at most four per dwell, 20 s time box (30 s hard cap), decoder started under `nice`.
+   - The probe is an in-process consumer of the device's IQ blocks on the VFO thread
+     (`survey/probe.rs`): the channel is mixed down, demodulated like a VFO and converted by the
+     same converter the plugin taps use; the probe thread feeds the decoder and reads it. It never
+     blocks the VFO thread (lagging chunks are dropped) and ends by itself when the survey yields or
+     retunes (the feed closes; the decoder is killed in the background).
+   - **Only identity and counts are kept**: the first characters of an output line (`POCSAG1200:`,
+     `FLEX_NEXT|1600/`, an AX.25 header shape, `!AIVDM`, `Sync: +DMR`) decide the sighting and the
+     line is dropped; TETRA datagrams are reduced to colour code, MCC and MNC. No address, text,
+     callsign, position or subscriber number is read out, stored, logged or published.
+   - A probe travels as `probes` in the next report (class, label, synced, frame count, tool,
+     seconds, one detail sentence) and is attached to the nearest channel (within 12.5 kHz) in the
+     same transaction. A failed probe never undoes an earlier confirmation; a reclassification keeps
+     a stored confirmation.
 6. **Storage: aggregates only.** Migration 0024: per-device settings (JSONB), `survey_hops`
    (observed seconds per phase, last watched), `survey_channels` (the long-term map: first/last
    seen, active seconds split by hour of day and weekday, level histogram for the median, peak,
@@ -85,9 +102,19 @@ practice (ADR-0011, ADR-0023), and one stick serves everybody.
 - The RTL-SDR's dynamic range, image and spur products and strong out-of-band signals produce
   false detections; the evidence list and the level histogram are there to judge them, there is
   no automatic spur rejection. Each hop's centre +-10 kHz is blind.
-- Decoder sync probes are not implemented: they need a path that feeds a decoder without storing
-  its output (the normal plugin instances write message content into the decoder history, which the
-  survey must not do). Until then confidences stay at or below 0.85 and say "prior" and "shape".
+- Decoder probes cannot reuse plugin instances (those write message content into the decoder
+  history, which the survey must not do), hence the separate in-process feed. The price: sdrd
+  depends on the TETRA synchroniser and datagram parser of `superhet-plugin-adapters` (an internal
+  path dependency, no new external crate; it links the adapter library into the daemon) and the
+  decoder binaries have to be in the sdrd image (they are: one image runs all services). ADS-B is
+  not probed: readsb needs the device at 1090 MHz centred, which a hop does not offer; ADS-B stays
+  identified by prior and shape.
+- The probes' decoder invocations are written after the plugin adapters' command lines but only
+  the POCSAG, APRS and TETRA paths are tested against recorded signals here; the real tools were not
+  installed in the development environment (the tests that need them skip), so decoder output
+  formats of the installed versions are unverified; AIS-catcher and dsd-fme are unverified.
+- A probe costs a decoder process for up to 20 s of one dwell, at low priority; probes are
+  rare (at most four per dwell, none for channels probed lately).
 - Legal: the survey only measures levels and timing. Content stays in the decoder plugins under
   their own rules; reception of some services (BOS radio, section 5 TDDDG) is restricted and the
   band plan labels those entries.

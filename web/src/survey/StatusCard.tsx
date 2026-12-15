@@ -147,6 +147,12 @@ export function StatusCard({
             {status.phase === "discovery" && (
               <Progress value={discoveryProgress(status)} label="Discovery sweep progress" />
             )}
+            {status.probe && (
+              <p className="text-sm">
+                Checking {formatMhz(status.probe.freqHz)} with {status.probe.tool} (
+                {formatSpan(status.probe.elapsedS)})
+              </p>
+            )}
             {status.hop && (
               <>
                 <p className="text-sm text-fg-muted">

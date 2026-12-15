@@ -1,6 +1,7 @@
 //! Band survey storage against a real PostgreSQL; runs only when `DATABASE_URL` is set.
 
 use superhet_db::survey::{self, ChannelFilter};
+use superhet_survey::probe::{Outcome, Tool};
 use superhet_survey::report::{HopInfo, Phase, Report, VERSION};
 use superhet_survey::{Detection, Phase as P};
 
@@ -34,6 +35,7 @@ fn report(ts_ms: u64, phase: Phase, observed_s: f32, detections: Vec<Detection>)
         frames: 100,
         floor_db: -95.0,
         detections,
+        probes: Vec::new(),
     }
 }
 
@@ -244,5 +246,96 @@ async fn recent_reports_show_up_in_the_heat_map() {
     assert!(!rows.is_empty());
     let share = rows[0]["share"].as_f64().expect("share");
     assert!((0.4..=0.6).contains(&share), "share {share}");
+    survey::clear(&pool, dev).await.expect("clear");
+}
+
+fn probe(freq_hz: u64, synced: bool) -> Outcome {
+    Outcome {
+        freq_hz,
+        class: "pocsag".into(),
+        label: "POCSAG paging".into(),
+        synced,
+        frames: u32::from(synced) * 3,
+        tool: Tool::MultimonNg,
+        duration_s: 14.0,
+        detail: if synced {
+            "multimon-ng: POCSAG 1200 baud, 3 frames in 14 s".into()
+        } else {
+            "multimon-ng: no POCSAG paging sync in 20 s".into()
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_decoder_probe_lifts_the_confidence_and_a_later_failure_does_not_undo_it() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping database integration test");
+        return;
+    };
+    let pool = superhet_db::connect(&url).await.expect("connect");
+    superhet_db::migrate(&pool).await.expect("migrate");
+    let dev = "survey-probe-test";
+    survey::clear(&pool, dev).await.expect("clear");
+    let now = 1_700_000_000_000u64;
+    let fetch = || async {
+        let (list, _) = survey::channels(&pool, dev, &ChannelFilter::default())
+            .await
+            .expect("channels");
+        list.into_iter().next().expect("one channel")
+    };
+
+    let mut r = report(
+        now,
+        Phase::Watch,
+        60.0,
+        vec![detection(466_075_000, 12_000, 0.1, false)],
+    );
+    survey::ingest(&pool, dev, &r).await.expect("ingest");
+    let before = fetch().await;
+    assert!(before["confidence"].as_f64().expect("confidence") <= 0.85);
+
+    // A probe 2 kHz off the channel (tuner error) still belongs to it.
+    r.ts_ms = now + 60_000;
+    r.detections.clear();
+    r.probes = vec![probe(466_077_000, true)];
+    survey::ingest(&pool, dev, &r).await.expect("ingest probe");
+    let after = fetch().await;
+    assert!((after["confidence"].as_f64().expect("confidence") - 0.97).abs() < 1e-6);
+    let id = after["id"].as_i64().expect("id");
+    let detail = survey::channel(&pool, dev, id)
+        .await
+        .expect("detail")
+        .expect("found");
+    assert!(
+        detail["evidence"]
+            .as_array()
+            .expect("evidence")
+            .iter()
+            .any(|e| e["kind"] == "probe"
+                && e["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("1200 baud")))
+    );
+
+    // Silence in a later probe is no proof against the sync; a new sighting keeps the sync too.
+    r.ts_ms = now + 120_000;
+    r.probes = vec![probe(466_075_000, false)];
+    r.detections = vec![detection(466_075_000, 12_000, 0.1, false)];
+    survey::ingest(&pool, dev, &r)
+        .await
+        .expect("ingest failed probe");
+    let still = fetch().await;
+    assert!((still["confidence"].as_f64().expect("confidence") - 0.97).abs() < 1e-6);
+
+    // A probe of a frequency nothing was seen at is dropped.
+    r.probes = vec![probe(433_920_000, true)];
+    r.detections.clear();
+    survey::ingest(&pool, dev, &r)
+        .await
+        .expect("ingest stray probe");
+    let (_, total) = survey::channels(&pool, dev, &ChannelFilter::default())
+        .await
+        .expect("channels");
+    assert_eq!(total, 1);
     survey::clear(&pool, dev).await.expect("clear");
 }

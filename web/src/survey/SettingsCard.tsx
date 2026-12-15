@@ -182,6 +182,16 @@ export function SettingsCard({
             </>
           )}
         </div>
+        <Toggle
+          label="Confirm protocols with short decoder probes"
+          checked={c.probes}
+          onChange={(probes) => patch({ probes })}
+        />
+        <p className="-mt-3 text-xs text-fg-muted">
+          During long dwells, a signal that looks like POCSAG, APRS, TETRA, AIS or DMR is handed to
+          the matching decoder for up to 20 seconds, one at a time. Only the protocol and the number
+          of frames are kept, never the content.
+        </p>
         <div className="grid gap-3 sm:grid-cols-3">
           <TextField
             label="Discovery dwell (ms per hop)"

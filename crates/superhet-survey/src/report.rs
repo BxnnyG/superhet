@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::detect::Detection;
+use crate::probe::Outcome;
 
 /// Current wire version.
 pub const VERSION: u8 = 1;
@@ -47,6 +48,9 @@ pub struct Report {
     pub floor_db: f32,
     /// Signals found.
     pub detections: Vec<Detection>,
+    /// Decoder probes that finished since the last report (identity and counts only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<Outcome>,
 }
 
 impl Report {
@@ -60,6 +64,8 @@ impl Report {
             && (0.0..=86_400.0).contains(&self.observed_s)
             && self.floor_db.is_finite()
             && self.detections.len() <= 2_000
+            && self.probes.len() <= 64
+            && self.probes.iter().all(Outcome::is_sane)
             && self.detections.iter().all(|d| {
                 d.freq_hz > 0
                     && d.freq_hz <= crate::config::MAX_HZ + 5_000_000

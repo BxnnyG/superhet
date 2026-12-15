@@ -7,6 +7,7 @@ pub mod classify;
 pub mod config;
 pub mod detect;
 pub mod plan;
+pub mod probe;
 pub mod report;
 pub mod schedule;
 
