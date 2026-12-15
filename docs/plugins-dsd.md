@@ -110,9 +110,9 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 - **Your responsibility.** Whether you may build or run `dsd-fme`, and whether you may listen to and
   decode digital voice radio, depends on the country and on what is received. Amateur radio and
   licence-free services are one thing, commercial and public-safety systems another. In Germany, for
-  example, section 5 TKG (Telekommunikationsgesetz) protects the content of telecommunications and
-  forbids using or passing on content that was not meant for you, which can reach what you overhear
-  when decoding voice; that is mentioned here as a pointer, not as legal advice. The project takes no
+  example, the eavesdropping ban of section 5 TDDDG (formerly TTDSG) forbids listening to or passing
+  on the content of radio traffic that is not meant for you or the public, which can reach what you
+  overhear when decoding voice; that is mentioned here as a pointer, not as legal advice. The project takes no
   position and keeps the responsibility with you.
 - **Personal data.** Source IDs, talkgroups and call times are kept in the decoder history until the
   retention period ends (`SUPERHET_EVENT_RETENTION_DAYS`). Do not share what you hear without
