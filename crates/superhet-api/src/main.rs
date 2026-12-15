@@ -216,6 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let web = web::Web::from_env().with_shares(Arc::clone(auth.share_links()));
     maintenance::spawn(auth.clone(), devices.clone());
+    admin::survey::spawn_presence(devices.clone());
     share::spawn_upkeep(auth.clone(), devices.clone());
     let app = app(
         web,

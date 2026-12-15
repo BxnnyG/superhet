@@ -109,7 +109,6 @@ impl TapShared {
     }
 
     /// Number of taps.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.lock().len()
     }

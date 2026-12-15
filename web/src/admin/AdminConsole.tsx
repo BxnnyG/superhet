@@ -4,6 +4,7 @@ import { navigate } from "../router";
 import {
   ActivityIcon,
   ArchiveIcon,
+  SignalIcon,
   ArrowLeftIcon,
   Badge,
   BanIcon,
@@ -45,6 +46,7 @@ import { PluginsSection } from "./PluginsSection";
 import { SessionsSection } from "./SessionsSection";
 import { ShareLinksSection } from "./ShareLinksSection";
 import { UsersSection } from "./UsersSection";
+import { SurveySection } from "../survey/SurveySection";
 
 interface NavItem {
   id: string;
@@ -59,6 +61,7 @@ export const ADMIN_SECTIONS: readonly NavItem[] = [
   { id: "bans", label: "Address bans", Icon: BanIcon },
   { id: "devices", label: "Device access", Icon: LockIcon },
   { id: "plugins", label: "Plugins", Icon: PlugIcon },
+  { id: "survey", label: "Band survey", Icon: SignalIcon },
   { id: "adsb-data", label: "ADS-B data", Icon: PlaneIcon },
   { id: "notifications", label: "Notifications", Icon: BellIcon },
   { id: "guests", label: "Guest access", Icon: GlobeIcon },
@@ -258,6 +261,8 @@ function SectionBody({
       return <LimitsSection api={api} />;
     case "backup":
       return <BackupSection />;
+    case "survey":
+      return <SurveySection deviceApi={deviceApi} />;
     default:
       return null;
   }

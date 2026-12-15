@@ -15,6 +15,7 @@ mod report;
 mod sessions;
 mod settings_routes;
 mod share_links;
+pub(crate) mod survey;
 mod users;
 
 use axum::{
@@ -22,7 +23,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::StatusCode,
     response::Response,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 
 use crate::auth::{AuthState, error};
@@ -200,6 +201,28 @@ pub fn router(state: AdminState) -> Router {
             "/api/v1/me/push/subscriptions/{id}",
             delete(notifications::unsubscribe),
         )
+        .route("/api/v1/admin/survey/{device}", get(survey::overview))
+        .route(
+            "/api/v1/admin/survey/{device}/settings",
+            put(survey::put_settings).layer(limit),
+        )
+        .route("/api/v1/admin/survey/{device}/start", post(survey::start))
+        .route("/api/v1/admin/survey/{device}/stop", post(survey::stop))
+        .route(
+            "/api/v1/admin/survey/{device}/channels",
+            get(survey::channels),
+        )
+        .route(
+            "/api/v1/admin/survey/{device}/channels/{id}",
+            get(survey::channel).delete(survey::delete_channel),
+        )
+        .route("/api/v1/admin/survey/{device}/hops", get(survey::hops))
+        .route(
+            "/api/v1/admin/survey/{device}/heatmap",
+            get(survey::heatmap),
+        )
+        .route("/api/v1/admin/survey/{device}/export", get(survey::export))
+        .route("/api/v1/admin/survey/{device}/data", delete(survey::clear))
         .with_state(state)
 }
 
