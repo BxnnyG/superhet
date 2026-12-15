@@ -151,16 +151,44 @@ test("loading a digital bookmark starts that mode again", async () => {
   for (const b of await bookmarks()) await api("DELETE", `/api/v1/bookmarks/${b.id}`);
 });
 
+/**
+ * Move the mouse to the middle of the drag bar and return that point. The header can change height
+ * under the test (the "Overload" chip makes the centre pill wrap onto a second row and pushes
+ * the whole view down by a few pixels), so a box measured once may be stale by the time the
+ * button goes down and the press lands beside the bar. The point counts once the same box was
+ * seen twice in a row and the bar really is under the mouse.
+ */
+async function pointAtCentreBar(): Promise<{ x: number; y: number }> {
+  const bar = page.getByRole("button", { name: /Move the device centre/ });
+  let previous = "";
+  let point = { x: 0, y: 0 };
+  await expect
+    .poll(
+      async () => {
+        const box = await bar.boundingBox();
+        if (box === null) return false;
+        const seen = JSON.stringify(box);
+        const settled = seen === previous;
+        previous = seen;
+        point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.mouse.move(point.x, point.y);
+        const under = await bar.evaluate(
+          (el, p) => el.contains(document.elementFromPoint(p.x, p.y)),
+          point,
+        );
+        return settled && under;
+      },
+      { message: "the drag bar holds still under the mouse", intervals: [50, 100, 200] },
+    )
+    .toBe(true);
+  return point;
+}
+
 test("the drag bar and the wheel over the centre pill move the centre", async () => {
   const before = await centre();
-  const bar = page.getByRole("button", { name: /Move the device centre/ });
-  const box = await bar.boundingBox();
-  expect(box).not.toBeNull();
-  const x = (box?.x ?? 0) + (box?.width ?? 0) / 2;
-  const y = (box?.y ?? 0) + (box?.height ?? 0) / 2;
 
   // Dragging the picture to the right moves the centre down; nothing is sent before the release.
-  await page.mouse.move(x, y);
+  const { x, y } = await pointAtCentreBar();
   await page.mouse.down();
   await page.mouse.move(x + 60, y, { steps: 6 });
   await page.mouse.move(x + 150, y, { steps: 6 });
@@ -189,11 +217,7 @@ test("a locked tuning says why the centre does not move", async () => {
   await expect(page.getByRole("button", { name: /^Centre .*locked/ })).toBeVisible();
   const before = await centre();
 
-  const bar = page.getByRole("button", { name: /Move the device centre/ });
-  const box = await bar.boundingBox();
-  const x = (box?.x ?? 0) + (box?.width ?? 0) / 2;
-  const y = (box?.y ?? 0) + (box?.height ?? 0) / 2;
-  await page.mouse.move(x, y);
+  const { x, y } = await pointAtCentreBar();
   await page.mouse.down();
   await page.mouse.move(x + 120, y, { steps: 8 });
   await page.mouse.up();

@@ -16,5 +16,10 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test-setup.ts"],
+    // A test takes 0.1-1.5 s on a quiet machine, but every file boots its own jsdom and a CI
+    // runner (or a developer machine with a build running next to it) stretches that several
+    // times over; the 5 s default turned a starved first render into a failure.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
   },
 });

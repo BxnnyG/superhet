@@ -33,7 +33,10 @@ it("follows the pointer live and commits the new centre on release", () => {
   fireEvent.pointerDown(bar, { clientX: 300, pointerId: 1, button: 0 });
   fireEvent.pointerMove(bar, { clientX: 400, pointerId: 1 });
   // Preview only: the picture shifts with the pointer, the chip names the target.
-  expect(picture.style.transform).toBe("translate3d(100px,0,0)");
+  // The browser (and jsdom 31) serialise the declared value with spaces and units.
+  expect(picture.style.transform.replace(/\s+/g, "")).toMatch(
+    /^translate3d\(100px,0(px)?,0(px)?\)$/,
+  );
   expect(screen.getByTestId("centre-bar-chip")).toHaveTextContent("99.600 MHz");
   expect(tuning.requestCentre).not.toHaveBeenCalled();
   fireEvent.pointerUp(bar, { clientX: 400, pointerId: 1 });
