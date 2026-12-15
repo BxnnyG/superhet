@@ -1,1 +1,4 @@
 *.tsbuildinfo
+
+# Phone layout screenshots written by e2e/zz-mobile.e2e.ts (before/after comparisons)
+e2e/artifacts/mobile/

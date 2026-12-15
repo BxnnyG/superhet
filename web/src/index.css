@@ -124,6 +124,11 @@
   #root {
     height: 100%;
   }
+  /* Notches and rounded corners (viewport-fit=cover in index.html): keep content clear of them.
+     The top and bottom insets are handled by the bars themselves. */
+  #root {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
   /* The shell fills the dynamic viewport (mobile browser bars); 100% above is the fallback. */
   @supports (height: 100dvh) {
     html,
@@ -148,6 +153,27 @@
   }
   ::selection {
     background: var(--accent-soft);
+  }
+}
+
+/*
+ * Touch targets: on phones every control is at least 44 px tall (icon-only buttons 44 px wide as
+ * well). Rows of dense tables are clickable as a whole and keep their small inner buttons.
+ */
+@layer components {
+  @media (max-width: 599.98px) {
+    :where(
+      button,
+      [role="button"],
+      select,
+      summary,
+      input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [type="file"])
+    ):not(table *) {
+      min-height: 2.75rem;
+    }
+    button[aria-label]:not(table *) {
+      min-width: 2.75rem;
+    }
   }
 }
 

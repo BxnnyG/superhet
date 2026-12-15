@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { usePermissions } from "../auth/context";
 import type { Receiver } from "../shell/useReceiver";
+import { PHONE_QUERY, useMediaQuery } from "../shell/useMediaQuery";
 import {
   Alert,
   Badge,
@@ -67,16 +68,18 @@ const COLUMNS: readonly {
   /** Unit shown under the title, for the columns that have one. */
   unit?: "alt" | "speed" | "dist";
   align?: "right";
+  /** Left out on phones (the ICAO address moves under the callsign); the sort menu keeps them. */
+  wide?: true;
 }[] = [
   { key: "callsign", title: "Callsign" },
-  { key: "icao", title: "ICAO" },
-  { key: "type", title: "Type" },
+  { key: "icao", title: "ICAO", wide: true },
+  { key: "type", title: "Type", wide: true },
   { key: "alt", title: "Altitude", unit: "alt", align: "right" },
   { key: "speed", title: "Speed", unit: "speed", align: "right" },
-  { key: "track", title: "Track", align: "right" },
+  { key: "track", title: "Track", align: "right", wide: true },
   { key: "distance", title: "Distance", unit: "dist", align: "right" },
-  { key: "rssi", title: "Signal", align: "right" },
-  { key: "age", title: "Heard", align: "right" },
+  { key: "rssi", title: "Signal", align: "right", wide: true },
+  { key: "age", title: "Heard", align: "right", wide: true },
 ];
 
 /**
@@ -230,68 +233,98 @@ export function AdsbView({ r }: { r: Receiver }) {
       role="dialog"
       aria-label="ADS-B aircraft"
       data-testid="adsb-view"
-      className="fixed inset-0 z-40 flex flex-col bg-surface-0 text-fg"
+      className="fixed inset-0 z-40 flex flex-col bg-surface-0 pb-[env(safe-area-inset-bottom)] text-fg max-phone:z-[60]"
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-surface-1 px-4 py-2">
-        <h2 className="text-sm font-semibold">ADS-B aircraft</h2>
-        {snap.reply !== null && <StateBadge state={snap.reply.state} />}
-        {status !== null && (
-          <>
-            <Badge tone="accent" title="Aircraft heard in the last 60 seconds">
-              {all.length} aircraft
-            </Badge>
-            <Badge title="Aircraft with a known position (on the map)">{onMap.length} on map</Badge>
-            {status.messagesPerS !== null && (
-              <Badge title="Messages decoded per second">
-                {Math.round(status.messagesPerS)} msg/s
-              </Badge>
-            )}
-            {visible.length !== all.length && (
-              <Badge title="Aircraft hidden by the filter">
-                {all.length - visible.length} hidden
-              </Badge>
-            )}
-          </>
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-surface-1 px-4 py-2 pt-[calc(0.5rem+env(safe-area-inset-top))] max-phone:gap-x-2 max-phone:px-3">
+        <h2 className="text-sm font-semibold max-phone:order-1">ADS-B aircraft</h2>
+        {snap.reply !== null && (
+          <span className="max-phone:order-1">
+            <StateBadge state={snap.reply.state} />
+          </span>
         )}
-        {emergencies.map((a) => (
-          <PlainButton
-            key={a.icao}
-            data-testid={`adsb-emergency-${a.icao}`}
-            title={emergencyOf(a) ?? undefined}
-            onClick={() => setSelected(a.icao)}
-            className="rounded-full"
+        {/* Phones: this strip is a second row that scrolls sideways; wider screens flow it into
+            the header. */}
+        <div className="flex min-w-0 items-center gap-2 max-phone:order-3 max-phone:w-full max-phone:overflow-x-auto max-phone:pb-0.5 max-phone:whitespace-nowrap max-phone:[&>*]:shrink-0 phone:contents no-scrollbar">
+          <div className="flex items-center gap-2 max-phone:order-6 phone:contents">
+            {status !== null && (
+              <>
+                <Badge tone="accent" title="Aircraft heard in the last 60 seconds">
+                  {all.length} aircraft
+                </Badge>
+                <Badge title="Aircraft with a known position (on the map)">
+                  {onMap.length} on map
+                </Badge>
+                {status.messagesPerS !== null && (
+                  <Badge title="Messages decoded per second">
+                    {Math.round(status.messagesPerS)} msg/s
+                  </Badge>
+                )}
+                {visible.length !== all.length && (
+                  <Badge title="Aircraft hidden by the filter">
+                    {all.length - visible.length} hidden
+                  </Badge>
+                )}
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-2 max-phone:order-1 phone:contents">
+            {emergencies.map((a) => (
+              <PlainButton
+                key={a.icao}
+                data-testid={`adsb-emergency-${a.icao}`}
+                title={emergencyOf(a) ?? undefined}
+                onClick={() => setSelected(a.icao)}
+                className="shrink-0 rounded-full"
+              >
+                <Badge tone="danger" dot pulse>
+                  {a.squawk} {label(a)}
+                </Badge>
+              </PlainButton>
+            ))}
+          </div>
+          <span className="flex-1 max-phone:hidden" />
+          <label className="relative flex shrink-0 items-center max-phone:order-2">
+            <span className="sr-only">Filter aircraft</span>
+            <SearchIcon
+              size={14}
+              className="pointer-events-none absolute left-2.5 text-fg-subtle"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Callsign, ICAO, squawk"
+              className="focus-ring h-8 w-44 rounded-md border border-border bg-surface-0 pr-2 pl-8 text-sm placeholder:text-fg-subtle max-phone:h-11 max-phone:w-36 max-phone:text-base"
+            />
+          </label>
+          <span className="shrink-0 max-phone:order-5">
+            <Toggle
+              checked={onlyPositions}
+              onChange={setOnlyPositions}
+              label="Only with position"
+            />
+          </span>
+          <span className="flex shrink-0 max-phone:order-3">
+            <FilterPopover filter={filter} onFilter={setFilter} units={units} />
+          </span>
+          <span className="flex shrink-0 max-phone:order-4">
+            <MapSettings units={units} onUnits={setUnits} prefs={prefs} onPrefs={setPrefs} />
+          </span>
+        </div>
+        <div className="flex items-center gap-2 max-phone:order-2 max-phone:ml-auto">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<ExpandIcon />}
+            className="max-phone:size-11 max-phone:px-0"
+            onClick={() => setFitSignal((n) => n + 1)}
           >
-            <Badge tone="danger" dot pulse>
-              {a.squawk} {label(a)}
-            </Badge>
-          </PlainButton>
-        ))}
-        <span className="flex-1" />
-        <label className="relative flex items-center">
-          <span className="sr-only">Filter aircraft</span>
-          <SearchIcon size={14} className="pointer-events-none absolute left-2.5 text-fg-subtle" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Callsign, ICAO, squawk"
-            className="focus-ring h-8 w-44 rounded-md border border-border bg-surface-0 pr-2 pl-8 text-sm placeholder:text-fg-subtle"
-          />
-        </label>
-        <Toggle checked={onlyPositions} onChange={setOnlyPositions} label="Only with position" />
-        <FilterPopover filter={filter} onFilter={setFilter} units={units} />
-        <MapSettings units={units} onUnits={setUnits} prefs={prefs} onPrefs={setPrefs} />
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<ExpandIcon />}
-          onClick={() => setFitSignal((n) => n + 1)}
-        >
-          Fit map
-        </Button>
-        <IconButton label="Close the ADS-B view" onClick={close}>
-          <CloseIcon />
-        </IconButton>
+            <span className="max-phone:sr-only">Fit map</span>
+          </Button>
+          <IconButton label="Close the ADS-B view" className="max-phone:size-11" onClick={close}>
+            <CloseIcon />
+          </IconButton>
+        </div>
       </header>
 
       {snap.error !== null && (
@@ -343,10 +376,14 @@ export function AdsbView({ r }: { r: Receiver }) {
             aria-label="Aircraft table"
             className={cn(
               "flex min-h-0 shrink-0 flex-col border-t border-border bg-surface-1 md:max-h-none md:w-[44rem] md:border-t-0 md:border-l",
-              chosen !== null && side === "aircraft" ? "max-h-[78%]" : "max-h-[45%]",
+              // Phones: one scroll for the whole panel (details, charts, table) instead of boxes in a box.
+              "max-phone:overflow-y-auto max-phone:overscroll-contain",
+              chosen !== null && side === "aircraft"
+                ? "max-h-[78%] max-phone:max-h-[62%]"
+                : "max-h-[45%]",
             )}
           >
-            <div className="shrink-0 border-b border-border px-3 py-2">
+            <div className="shrink-0 border-b border-border px-3 py-2 max-phone:sticky max-phone:top-0 max-phone:z-20 max-phone:bg-surface-1">
               <SegmentedControl
                 aria-label="Side panel"
                 size="sm"
@@ -388,7 +425,7 @@ export function AdsbView({ r }: { r: Receiver }) {
                     now={now}
                   />
                 )}
-                <div className="min-h-0 flex-1 overflow-auto">
+                <div className="min-h-0 flex-1 overflow-auto max-phone:flex-none max-phone:overflow-visible">
                   {shown.length === 0 ? (
                     <p className="p-4 text-sm text-fg-muted" role="status">
                       {status === null || status.mode === "starting"
@@ -399,7 +436,7 @@ export function AdsbView({ r }: { r: Receiver }) {
                     </p>
                   ) : (
                     <table className="w-full text-left text-xs tabular-nums">
-                      <thead className="sticky top-0 z-10 bg-surface-1 text-fg-muted shadow-[0_1px_0_var(--border)]">
+                      <thead className="sticky top-0 z-10 bg-surface-1 text-fg-muted shadow-[0_1px_0_var(--border)] max-phone:static">
                         <tr>
                           {COLUMNS.map((c) => (
                             <th
@@ -413,8 +450,9 @@ export function AdsbView({ r }: { r: Receiver }) {
                                   : "none"
                               }
                               className={cn(
-                                "px-2 py-1.5 font-medium",
+                                "px-2 py-1.5 font-medium max-phone:px-1.5",
                                 c.align === "right" && "text-right",
+                                c.wide && "max-phone:hidden",
                               )}
                             >
                               {c.key === "type" ? (
@@ -527,7 +565,7 @@ function Row({
         selected && "bg-accent-soft hover:bg-accent-soft",
       )}
     >
-      <td className="px-2 py-1.5 font-medium">
+      <td className="px-2 py-1.5 font-medium max-phone:px-1.5 max-phone:py-2">
         <PlainButton onClick={onSelect} className="rounded px-0.5 text-left">
           {label(a)}
           {a.lat === null && <span className="sr-only"> (no position)</span>}
@@ -542,13 +580,20 @@ function Row({
             {a.squawk} emergency
           </div>
         )}
+        <div
+          aria-hidden="true"
+          className="font-mono text-[11px] font-normal text-fg-muted uppercase phone:hidden"
+        >
+          {a.icao}
+          {known?.registration != null && ` · ${known.registration}`}
+        </div>
         {operator !== null && (
           <div className="max-w-[9rem] truncate text-[11px] font-normal text-fg-muted">
             {operator.name}
           </div>
         )}
       </td>
-      <td className="px-2 py-1.5 font-mono text-fg-muted">
+      <td className="px-2 py-1.5 font-mono text-fg-muted max-phone:hidden">
         <Flag icao={a.icao} />
         <span className="uppercase">{a.icao}</span>
         {known?.registration != null && (
@@ -556,7 +601,7 @@ function Row({
         )}
       </td>
       <td
-        className="px-2 py-1.5 text-fg-muted"
+        className="px-2 py-1.5 text-fg-muted max-phone:hidden"
         title={[known?.typeDesc, SYMBOL_LABEL[kind]].filter(Boolean).join(" \u00b7 ")}
       >
         {known?.typeCode ?? "–"}
@@ -567,12 +612,12 @@ function Row({
       <td className="px-2 py-1.5 text-right" title={speed.other === "" ? undefined : speed.other}>
         {speed.text}
       </td>
-      <td className="px-2 py-1.5 text-right">{formatTrack(a.trackDeg)}</td>
+      <td className="px-2 py-1.5 text-right max-phone:hidden">{formatTrack(a.trackDeg)}</td>
       <td className="px-2 py-1.5 text-right" title={dist.other === "" ? undefined : dist.other}>
         {dist.text}
       </td>
-      <td className="px-2 py-1.5 text-right text-fg-muted">{formatRssi(a)}</td>
-      <td className="px-2 py-1.5 text-right text-fg-muted">{formatAge(a.ageS)}</td>
+      <td className="px-2 py-1.5 text-right text-fg-muted max-phone:hidden">{formatRssi(a)}</td>
+      <td className="px-2 py-1.5 text-right text-fg-muted max-phone:hidden">{formatAge(a.ageS)}</td>
     </tr>
   );
 }
@@ -606,12 +651,18 @@ function DatabaseNote({ db }: { db: DatabaseStatus | null }) {
 }
 
 function Legend({ units }: { units: UnitSystem }) {
-  return (
+  const phone = !useMediaQuery(PHONE_QUERY);
+  const [open, setOpen] = useState(false);
+  const entries = altitudeLegend(units);
+  const list = (
     <ul
       aria-label="Altitude colours"
-      className="pointer-events-none absolute bottom-6 left-3 z-[500] flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-border bg-surface-1/90 px-2.5 py-1.5 text-[11px] text-fg-muted shadow-pop backdrop-blur"
+      className={cn(
+        "flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-border bg-surface-1/90 px-2.5 py-1.5 text-[11px] text-fg-muted shadow-pop backdrop-blur",
+        phone && "flex-col gap-y-1.5 py-2",
+      )}
     >
-      {altitudeLegend(units).map(([color, text]) => (
+      {entries.map(([color, text]) => (
         <li key={text} className="flex items-center gap-1.5">
           <span aria-hidden="true" className="size-2 rounded-full" style={{ background: color }} />
           {text}
@@ -619,4 +670,27 @@ function Legend({ units }: { units: UnitSystem }) {
       ))}
     </ul>
   );
+  // Phones: a small chip that opens the colour key; open, it sits over the map until closed.
+  if (phone) {
+    return (
+      <div className="absolute bottom-6 left-3 z-[500] flex flex-col items-start gap-1.5">
+        {open && list}
+        <PlainButton
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="inline-flex h-11 items-center gap-2 rounded-full border border-border bg-surface-1/90 px-3 text-xs font-medium text-fg-muted shadow-pop backdrop-blur"
+        >
+          <span
+            aria-hidden="true"
+            className="h-2 w-8 rounded-full"
+            style={{
+              background: `linear-gradient(to right, ${entries.map(([c]) => c).join(", ")})`,
+            }}
+          />
+          Altitude
+        </PlainButton>
+      </div>
+    );
+  }
+  return <div className="pointer-events-none absolute bottom-6 left-3 z-[500]">{list}</div>;
 }

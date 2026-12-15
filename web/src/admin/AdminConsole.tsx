@@ -1,6 +1,14 @@
-import { useEffect, useMemo, type ComponentType, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { useAuth } from "../auth/context";
 import { navigate } from "../router";
+import { PHONE_QUERY, useMediaQuery } from "../shell/useMediaQuery";
 import {
   ActivityIcon,
   ArchiveIcon,
@@ -9,6 +17,7 @@ import {
   BanIcon,
   BellIcon,
   Button,
+  ChevronDownIcon,
   GlobeIcon,
   LinkIcon,
   IconButton,
@@ -16,6 +25,7 @@ import {
   ListIcon,
   LockIcon,
   Logo,
+  PlainButton,
   MonitorIcon,
   PlaneIcon,
   PlugIcon,
@@ -112,6 +122,9 @@ export default function AdminConsole({
   const historyApi = useMemo(() => injectedHistory ?? createHistoryApi(), [injectedHistory]);
   const auth = useAuth();
   const current = resolveSection(section);
+  // Phones: the 15 sections are a list behind one button naming the current one.
+  const phone = !useMediaQuery(PHONE_QUERY);
+  const [navOpen, setNavOpen] = useState(false);
   // `/admin` and unknown sections canonicalise to the first section's path.
   useEffect(() => {
     if (section !== current.id) navigate(sectionPath(current.id), { replace: true });
@@ -119,7 +132,7 @@ export default function AdminConsole({
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-surface-0 text-fg">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-surface-1 px-3 shell:px-4">
+      <header className="flex h-[calc(3rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border bg-surface-1 px-3 pt-[env(safe-area-inset-top)] shell:px-4">
         <Logo />
         <Badge tone="accent">Admin</Badge>
         <div className="flex-1" />
@@ -156,12 +169,39 @@ export default function AdminConsole({
             "shell:w-60 shell:overflow-y-auto shell:border-r shell:border-b-0 shell:p-3",
           )}
         >
-          <ul className="flex gap-1 overflow-x-auto px-2 py-2 shell:flex-col shell:overflow-visible shell:p-0">
+          {phone && (
+            <PlainButton
+              aria-expanded={navOpen}
+              aria-controls="admin-sections"
+              onClick={() => setNavOpen((o) => !o)}
+              className="flex h-12 w-full items-center gap-2.5 px-4 text-left text-sm font-semibold"
+            >
+              <current.Icon size={16} className="shrink-0 text-fg-muted" />
+              <span className="min-w-0 flex-1 truncate">{current.label}</span>
+              <ChevronDownIcon
+                size={16}
+                className={cn(
+                  "shrink-0 text-fg-muted transition-transform",
+                  navOpen && "rotate-180",
+                )}
+              />
+            </PlainButton>
+          )}
+          <ul
+            id="admin-sections"
+            className={cn(
+              "flex gap-1 overflow-x-auto px-2 py-2 shell:flex-col shell:overflow-visible shell:p-0",
+              // Phones: a list below the button, scrolling on its own when it is long.
+              phone &&
+                "max-h-[55dvh] flex-col overflow-x-hidden overflow-y-auto overscroll-contain",
+              phone && !navOpen && "hidden",
+            )}
+          >
             {ADMIN_SECTIONS.map(({ id, label, Icon }) => {
               const active = id === current.id;
               return (
                 <li key={id} className="shrink-0">
-                  <NavLink href={sectionPath(id)} active={active}>
+                  <NavLink href={sectionPath(id)} active={active} onGo={() => setNavOpen(false)}>
                     <Icon size={16} className="shrink-0" />
                     <span>{label}</span>
                   </NavLink>
@@ -192,10 +232,13 @@ export default function AdminConsole({
 function NavLink({
   href,
   active,
+  onGo,
   children,
 }: {
   href: string;
   active: boolean;
+  /** After a click that navigates inside the app. */
+  onGo: () => void;
   children: ReactNode;
 }) {
   const go = (e: MouseEvent<HTMLAnchorElement>) => {
@@ -203,6 +246,7 @@ function NavLink({
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     navigate(href);
+    onGo();
   };
   return (
     <a

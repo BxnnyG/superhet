@@ -105,40 +105,42 @@ function ActiveVfo({
       <fieldset
         disabled={readOnly}
         aria-label="Active VFO"
-        className="m-0 flex min-w-0 items-center gap-2 border-0 p-0 shell:shrink-0"
+        className="m-0 flex min-w-0 items-center gap-2 border-0 p-0 shell:shrink-0 max-phone:w-full max-phone:flex-wrap"
       >
         <span
           aria-hidden="true"
-          className="size-2.5 shrink-0 rounded-full"
+          className="size-2.5 shrink-0 rounded-full max-phone:hidden"
           style={{ background: vfoColor(vfo.id) }}
         />
         <span className="shrink-0 text-xs font-medium text-fg-muted num max-2xl:sr-only">
           VFO {vfo.id}
         </span>
         {readOnly && <Badge title={notEditableReason(perms)}>read-only</Badge>}
-        <IconButton
-          label="Down one step"
-          variant="secondary"
-          className="max-phone:size-11"
-          onClick={() => nudge(-1)}
-        >
-          <ArrowLeftIcon />
-        </IconButton>
-        <FrequencyReadout
-          key={vfo.id}
-          label="VFO frequency"
-          valueHz={vfo.freqHz}
-          onChange={(hz) => onUpdate(vfo.id, { freqHz: hz })}
-          editEvent={EDIT_FREQUENCY_EVENT}
-        />
-        <IconButton
-          label="Up one step"
-          variant="secondary"
-          className="max-phone:size-11"
-          onClick={() => nudge(1)}
-        >
-          <ArrowRightIcon />
-        </IconButton>
+        <div className="flex items-center gap-2 max-phone:order-first max-phone:basis-full max-phone:justify-between">
+          <IconButton
+            label="Down one step"
+            variant="secondary"
+            className="max-phone:size-11"
+            onClick={() => nudge(-1)}
+          >
+            <ArrowLeftIcon />
+          </IconButton>
+          <FrequencyReadout
+            key={vfo.id}
+            label="VFO frequency"
+            valueHz={vfo.freqHz}
+            onChange={(hz) => onUpdate(vfo.id, { freqHz: hz })}
+            editEvent={EDIT_FREQUENCY_EVENT}
+          />
+          <IconButton
+            label="Up one step"
+            variant="secondary"
+            className="max-phone:size-11"
+            onClick={() => nudge(1)}
+          >
+            <ArrowRightIcon />
+          </IconButton>
+        </div>
         {match !== null && (
           <Chip
             selected={byChannel}
@@ -168,15 +170,16 @@ function ActiveVfo({
             ...STEPS_HZ.map((s) => ({ value: String(s), label: formatStep(s) })),
           ]}
         />
-        <IconButton
-          label="Bookmark this frequency"
-          className="max-phone:size-11"
-          tip={perms.canEditBookmarks ? "Bookmark this frequency (B)" : NEEDS_OPERATOR}
-          disabled={!perms.canEditBookmarks}
-          onClick={r.startBookmark}
-        >
-          <BookmarkIcon />
-        </IconButton>
+        {wide && (
+          <IconButton
+            label="Bookmark this frequency"
+            tip={perms.canEditBookmarks ? "Bookmark this frequency (B)" : NEEDS_OPERATOR}
+            disabled={!perms.canEditBookmarks}
+            onClick={r.startBookmark}
+          >
+            <BookmarkIcon />
+          </IconButton>
+        )}
         {vfo.status === "paused" &&
           (r.claim !== null ? (
             // An exclusive plugin moved the centre; this receiver waits at its own frequency.
@@ -198,7 +201,7 @@ function ActiveVfo({
         <fieldset
           disabled={readOnly}
           aria-label="Demodulator"
-          className="m-0 flex min-w-0 border-0 p-0 flex-wrap items-center gap-x-3 gap-y-2 max-shell:order-3 max-shell:basis-full shell:basis-[31rem] shell:flex-1 shell:flex-nowrap"
+          className="m-0 flex min-w-0 border-0 p-0 flex-wrap items-center gap-x-3 gap-y-2 max-shell:order-3 max-shell:basis-full shell:basis-[31rem] shell:flex-1"
         >
           <ModeSelect vfo={vfo} onUpdate={onUpdate} />
           <DigitalModeControl vfo={vfo} device={r.device} plugins={r.plugins} onUpdate={onUpdate} />
