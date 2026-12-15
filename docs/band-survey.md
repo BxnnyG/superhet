@@ -129,8 +129,8 @@ phase; a 25 kHz x hour heat map (pruned). No IQ, no audio, no message content.
 `GET /api/v1/admin/survey/{device}` overview (settings, daemon status, channel count) ·
 `PUT .../settings` · `POST .../start`, `POST .../stop` · `GET .../channels?min_hz&max_hz&class&min_confidence&min_occupancy&seen_within_s&q&sort&order&limit&offset` ·
 `GET|DELETE .../channels/{id}` · `GET .../hops` · `GET .../heatmap?from_hz&to_hz&hours` ·
-`GET .../export?format=csv|json` (same filters; CSV is formula-safe; built in memory, at most 100 000
-rows, not streamed) · `DELETE .../data`. Bus: `sh.v1.dev.<dev>.ctl.survey.{start,stop,status,presence}`,
+`GET .../export?format=csv|json` (same filters; CSV is formula-safe; streamed page by page, at most 100 000
+rows) · `DELETE .../data`. Bus: `sh.v1.dev.<dev>.ctl.survey.{start,stop,status,presence}`,
 reports on `sh.v1.dev.<dev>.survey.report`.
 
 ## Limits

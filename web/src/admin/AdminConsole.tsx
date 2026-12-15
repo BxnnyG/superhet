@@ -20,6 +20,7 @@ import {
   MonitorIcon,
   PlaneIcon,
   PlugIcon,
+  SearchIcon,
   LogOutIcon,
   ShieldIcon,
   SlidersIcon,
@@ -31,6 +32,8 @@ import { createAdsbApi, type AdsbApi } from "../adsb/api";
 import { createDeviceListApi, type DeviceListApi } from "../devices/api";
 import { createPluginApi, type PluginApi } from "../plugins/api";
 import { createAdminApi, type AdminApi } from "./api";
+import { createHistoryApi, type HistoryApi } from "./historyApi";
+import { DecoderHistorySection } from "./DecoderHistorySection";
 import { AircraftDbSection } from "./AircraftDbSection";
 import { AuditSection } from "./AuditSection";
 import { AuditSettingsSection } from "./AuditSettingsSection";
@@ -62,6 +65,7 @@ export const ADMIN_SECTIONS: readonly NavItem[] = [
   { id: "devices", label: "Device access", Icon: LockIcon },
   { id: "plugins", label: "Plugins", Icon: PlugIcon },
   { id: "survey", label: "Band survey", Icon: SignalIcon },
+  { id: "decoder-history", label: "Decoder history", Icon: SearchIcon },
   { id: "adsb-data", label: "ADS-B data", Icon: PlaneIcon },
   { id: "notifications", label: "Notifications", Icon: BellIcon },
   { id: "guests", label: "Guest access", Icon: GlobeIcon },
@@ -89,6 +93,7 @@ interface Props {
   pluginApi?: PluginApi;
   adsbApi?: AdsbApi;
   deviceApi?: DeviceListApi;
+  historyApi?: HistoryApi;
 }
 
 /**
@@ -101,11 +106,13 @@ export default function AdminConsole({
   pluginApi: injectedPlugins,
   adsbApi: injectedAdsb,
   deviceApi: injectedDevices,
+  historyApi: injectedHistory,
 }: Props) {
   const api = useMemo(() => injected ?? createAdminApi(), [injected]);
   const pluginApi = useMemo(() => injectedPlugins ?? createPluginApi(), [injectedPlugins]);
   const adsbApi = useMemo(() => injectedAdsb ?? createAdsbApi(), [injectedAdsb]);
   const deviceApi = useMemo(() => injectedDevices ?? createDeviceListApi(), [injectedDevices]);
+  const historyApi = useMemo(() => injectedHistory ?? createHistoryApi(), [injectedHistory]);
   const auth = useAuth();
   const current = resolveSection(section);
   // `/admin` and unknown sections canonicalise to the first section's path.
@@ -174,6 +181,7 @@ export default function AdminConsole({
               pluginApi={pluginApi}
               adsbApi={adsbApi}
               deviceApi={deviceApi}
+              historyApi={historyApi}
               selfId={auth?.userId ?? null}
             />
           </div>
@@ -221,6 +229,7 @@ function SectionBody({
   pluginApi,
   adsbApi,
   deviceApi,
+  historyApi,
   selfId,
 }: {
   id: string;
@@ -228,6 +237,7 @@ function SectionBody({
   pluginApi: PluginApi;
   adsbApi: AdsbApi;
   deviceApi: DeviceListApi;
+  historyApi: HistoryApi;
   selfId: number | null;
 }) {
   switch (id) {
@@ -243,6 +253,8 @@ function SectionBody({
       return <DevicePoliciesSection api={api} deviceApi={deviceApi} />;
     case "plugins":
       return <PluginsSection api={pluginApi} />;
+    case "decoder-history":
+      return <DecoderHistorySection api={historyApi} />;
     case "adsb-data":
       return <AircraftDbSection api={adsbApi} />;
     case "notifications":

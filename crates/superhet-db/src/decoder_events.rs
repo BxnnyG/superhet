@@ -110,14 +110,14 @@ pub struct Query {
 }
 
 /// `timestamptz` from a Unix-millisecond bind parameter, exact to the microsecond.
-fn ts_of(param: &str) -> String {
+pub(crate) fn ts_of(param: &str) -> String {
     format!("(timestamptz 'epoch' + {param}::double precision * interval '1 millisecond')")
 }
 
-const COLUMNS: &str = "id, floor(extract(epoch FROM ts) * 1000)::bigint AS ts_ms, device, vfo, \
+pub(crate) const COLUMNS: &str = "id, floor(extract(epoch FROM ts) * 1000)::bigint AS ts_ms, device, vfo, \
     freq_hz, mode, kind, source, value, meta::text AS meta";
 
-fn event(row: &sqlx::postgres::PgRow) -> Result<Event, sqlx::Error> {
+pub(crate) fn event(row: &sqlx::postgres::PgRow) -> Result<Event, sqlx::Error> {
     let meta: String = row.try_get("meta")?;
     Ok(Event {
         id: row.try_get("id")?,

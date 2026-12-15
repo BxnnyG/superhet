@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use axum::{
     Extension,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
+use futures_util::stream;
 use serde_json::{Value, json};
 use superhet_bus::{audit::Outcome, subjects};
 use superhet_db::survey::{self, ChannelFilter};
@@ -453,8 +454,8 @@ async fn clear_inner(
     Ok(json_reply(StatusCode::OK, &json!({"v": 1})))
 }
 
-/// Channels as CSV or JSON for download, with the same filters as the list. Built in memory in
-/// pages (at most [`EXPORT_MAX_ROWS`] rows): the survey keeps one row per channel, not per event.
+/// Channels as CSV or JSON for download, with the same filters as the list, streamed page by page
+/// (at most [`EXPORT_MAX_ROWS`] rows).
 pub(super) async fn export(
     State(state): State<AdminState>,
     Path(device): Path<String>,
@@ -488,6 +489,66 @@ fn csv_row(c: &Value) -> String {
     fields.join(",")
 }
 
+struct Export {
+    pool: superhet_db::PgPool,
+    device: String,
+    filter: ChannelFilter,
+    csv: bool,
+    sent: i64,
+    started: bool,
+    done: bool,
+}
+
+impl Export {
+    /// The next piece of the body; a database failure ends the stream with an error.
+    async fn next_chunk(&mut self) -> Option<Result<Bytes, std::io::Error>> {
+        if self.done {
+            return None;
+        }
+        let mut out = String::new();
+        if !self.started {
+            self.started = true;
+            if self.csv {
+                out.push_str(CSV_HEADER);
+                out.push('\n');
+            } else {
+                out.push_str(&format!(
+                    "{{\"v\":1,\"device\":{},\"channels\":[",
+                    Value::from(self.device.as_str())
+                ));
+            }
+        }
+        self.filter.offset = self.sent;
+        let page = match survey::channels(&self.pool, &self.device, &self.filter).await {
+            Ok((page, _)) => page,
+            Err(err) => {
+                self.done = true;
+                return Some(Err(std::io::Error::other(err.to_string())));
+            }
+        };
+        let last = i64::try_from(page.len()).unwrap_or(0) < EXPORT_PAGE;
+        for row in &page {
+            if self.csv {
+                out.push_str(&csv_row(row));
+                out.push('\n');
+            } else {
+                if self.sent > 0 {
+                    out.push(',');
+                }
+                out.push_str(&row.to_string());
+            }
+            self.sent += 1;
+        }
+        if last || self.sent >= EXPORT_MAX_ROWS {
+            self.done = true;
+            if !self.csv {
+                out.push_str("]}");
+            }
+        }
+        Some(Ok(Bytes::from(out)))
+    }
+}
+
 async fn export_inner(state: &AdminState, device: &str, q: &HashMap<String, String>) -> Reply {
     check_device(device)?;
     let csv = match q.get("format").map_or("csv", String::as_str) {
@@ -497,35 +558,27 @@ async fn export_inner(state: &AdminState, device: &str, q: &HashMap<String, Stri
     };
     let mut filter = filter_of(q)?;
     filter.limit = EXPORT_PAGE;
-    let pool = state.auth.db()?;
-    let mut rows: Vec<Value> = Vec::new();
-    loop {
-        filter.offset = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-        let (page, _) = survey::channels(pool, device, &filter)
-            .await
-            .map_err(db_failed)?;
-        let done = i64::try_from(page.len()).unwrap_or(0) < EXPORT_PAGE;
-        rows.extend(page);
-        if done || i64::try_from(rows.len()).unwrap_or(i64::MAX) >= EXPORT_MAX_ROWS {
-            break;
-        }
-    }
-    let (body, mime, ext) = if csv {
-        let mut out = String::from(CSV_HEADER);
-        out.push('\n');
-        for r in &rows {
-            out.push_str(&csv_row(r));
-            out.push('\n');
-        }
-        (out, "text/csv; charset=utf-8", "csv")
-    } else {
-        (
-            json!({"v": 1, "device": device, "channels": rows}).to_string(),
-            "application/json",
-            "json",
-        )
+    let pool = state.auth.db()?.clone();
+    // One page of rows at a time (like the decoder history export), never the whole map.
+    let export = Export {
+        pool,
+        device: device.to_owned(),
+        filter,
+        csv,
+        sent: 0,
+        started: false,
+        done: false,
     };
-    let mut response = Response::new(body.into());
+    let (mime, ext) = if csv {
+        ("text/csv; charset=utf-8", "csv")
+    } else {
+        ("application/json", "json")
+    };
+    let body = Body::from_stream(stream::unfold(export, |mut export| async move {
+        let chunk = export.next_chunk().await?;
+        Some((chunk, export))
+    }));
+    let mut response = Response::new(body);
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     headers.insert(

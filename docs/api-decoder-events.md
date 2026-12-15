@@ -57,7 +57,9 @@ The NATS user `worker` needs `$JS.API.>` / `$JS.ACK.>` (it has them in `deploy/n
 ## Retention
 
 `SUPERHET_EVENT_RETENTION_DAYS` (worker, default 30, `0` keeps everything) – pruned at start and
-hourly. Independent of the age, only the newest 2 000 000 rows are kept.
+hourly. Independent of the age, only the newest 2 000 000 rows are kept. The worker reports the
+value it prunes by, and admins see it next to the stored size on the decoder history page
+(`docs/api-decoder-history.md`); it is an environment variable, not a database setting.
 
 ## REST
 
@@ -79,6 +81,9 @@ instances without a VFO).
 rows, `text/csv`, attachment `superhet-decoder-events.csv`. Columns:
 `time,ts_ms,device,vfo,freq_hz,mode,kind,value,meta,source`; `time` is ISO 8601 UTC. Fields starting with
 `= + - @` get a leading `'` so over-the-air RadioText cannot become a spreadsheet formula.
+
+Admins have a page for the whole history with more filters, totals and streamed exports without a
+row limit: `docs/api-decoder-history.md`.
 
 `DELETE /api/v1/decoder-events` – removes the whole history: `200 {"v":1,"deleted":n}`.
 

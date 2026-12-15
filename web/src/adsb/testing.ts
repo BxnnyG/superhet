@@ -3,6 +3,7 @@
 
 import { vi } from "vitest";
 import type { AdsbApi } from "./api";
+import { parseAutoUpdate, type AutoMode } from "./auto";
 import { parseDatabaseStatus, parseLookup, type DatabaseStatus } from "./info";
 import { parseReply, type AdsbReply } from "./model";
 import { parseHistory, parseOnline, parseOnlineAdmin, type OnlineSettings } from "./online";
@@ -280,6 +281,26 @@ export const onlineSettingsRaw = (
   };
 };
 
+/** `GET /api/v1/admin/adsb/aircraft-db/auto` for a downloaded database on the default schedule. */
+export function autoUpdateRaw(over: Record<string, unknown> = {}) {
+  return {
+    v: 1,
+    mode: "weekly",
+    configured: null,
+    modes: ["off", "weekly", "monthly"],
+    eligible: true,
+    installed: true,
+    last_attempt_ms: 1_789_000_000_000,
+    last_success_ms: 1_789_000_000_000,
+    last_result: "unchanged",
+    message: "the source has no newer file",
+    failures: 0,
+    next_run_ms: 1_789_600_000_000,
+    source_cadence: "The source rebuilds its files once a week.",
+    ...over,
+  };
+}
+
 export function fakeAdsbApi(initial: AdsbReply = adsbReply()) {
   const state = {
     reply: initial,
@@ -287,6 +308,7 @@ export function fakeAdsbApi(initial: AdsbReply = adsbReply()) {
     online: onlineRaw() as Record<string, unknown>,
     history: null as Record<string, unknown> | null,
     onlineAdmin: onlineSettingsRaw() as ReturnType<typeof onlineSettingsRaw>,
+    auto: autoUpdateRaw() as Record<string, unknown>,
   };
   const api = {
     status: vi.fn(() => Promise.resolve(state.reply)),
@@ -311,6 +333,15 @@ export function fakeAdsbApi(initial: AdsbReply = adsbReply()) {
     setOnlineSettings: vi.fn((settings: OnlineSettings) => {
       state.onlineAdmin = onlineSettingsRaw({ settings, locked: state.onlineAdmin.locked });
       return Promise.resolve();
+    }),
+    autoUpdate: vi.fn(() => {
+      const auto = parseAutoUpdate(state.auto);
+      return auto === null ? Promise.reject(new Error("fixture")) : Promise.resolve(auto);
+    }),
+    setAutoUpdate: vi.fn((mode: AutoMode) => {
+      state.auto = { ...state.auto, mode, configured: mode };
+      const auto = parseAutoUpdate(state.auto);
+      return auto === null ? Promise.reject(new Error("fixture")) : Promise.resolve(auto);
     }),
   } satisfies AdsbApi;
   return { api, state };
