@@ -39,3 +39,4 @@ Format: one file per decision, `NNNN-short-title.md`, sections *Status*, *Contex
 | [0033](0033-adsb-online-details.md) | ADS-B aircraft panel with opt-in online details (adsbdb, Planespotters), charts and seen-before | accepted |
 | [0034](0034-weather-satellites.md) | Weather satellites: Meteor-M LRPT through SatDump, SGP4 pass prediction, image gallery | accepted |
 | [0035](0035-admin-decoder-history-and-aircraft-db-auto-update.md) | Admin decoder history with streaming export, and scheduled aircraft database updates | accepted |
+| [0036](0036-band-survey.md) | Band survey: two-phase sweep that yields to users, classified and stored as aggregates | accepted |

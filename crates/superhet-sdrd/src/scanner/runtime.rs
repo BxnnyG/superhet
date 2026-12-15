@@ -32,6 +32,8 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub struct ScanProbe {
     active: AtomicBool,
+    /// The band survey also reads the frames (`crate::survey`).
+    survey_on: AtomicBool,
     seq: AtomicU64,
     slot: Mutex<Option<Arc<Frame>>>,
 }
@@ -40,7 +42,15 @@ impl ScanProbe {
     /// Switch frame capture on or off.
     pub fn set_active(&self, on: bool) {
         self.active.store(on, Ordering::Release);
-        if !on {
+        if !on && !self.survey_on.load(Ordering::Acquire) {
+            *self.slot() = None;
+        }
+    }
+
+    /// Switch frame capture for the band survey on or off (independent of the scanner).
+    pub fn set_survey(&self, on: bool) {
+        self.survey_on.store(on, Ordering::Release);
+        if !on && !self.active.load(Ordering::Acquire) {
             *self.slot() = None;
         }
     }
@@ -53,7 +63,7 @@ impl ScanProbe {
 
     /// Offer an encoded `SpectrumFrame`; a no-op unless a scan is running.
     pub fn offer(&self, bytes: &[u8]) {
-        if !self.active.load(Ordering::Acquire) {
+        if !self.active.load(Ordering::Acquire) && !self.survey_on.load(Ordering::Acquire) {
             return;
         }
         let Ok(frame) = SpectrumFrame::decode(bytes) else {
@@ -71,8 +81,13 @@ impl ScanProbe {
         }));
     }
 
+    /// Sequence number of the newest frame offered so far.
+    pub(crate) fn seq(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+
     /// The newest frame if it is newer than `seen`.
-    fn take_new(&self, seen: u64) -> Option<Arc<Frame>> {
+    pub(crate) fn take_new(&self, seen: u64) -> Option<Arc<Frame>> {
         self.slot().clone().filter(|f| f.seq > seen)
     }
 }

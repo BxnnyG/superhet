@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 serde_json = "1"
 sqlx.workspace = true
+superhet-survey.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

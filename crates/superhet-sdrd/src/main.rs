@@ -19,6 +19,7 @@ mod publish;
 mod rds_quality;
 mod scanner;
 mod service;
+mod survey;
 mod tap;
 mod vfo;
 mod window;

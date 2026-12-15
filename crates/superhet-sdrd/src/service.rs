@@ -28,6 +28,7 @@ use crate::control::{
 use crate::controller::Controller;
 use crate::overload::OverloadStatus;
 use crate::scanner::{ScanProbe, Scanner};
+use crate::survey::Survey;
 use crate::tap::TapShared;
 use crate::vfo::VfoShared;
 use crate::zoom::ZoomHandle;
@@ -104,11 +105,18 @@ pub async fn start(
             .with_label(label)
             .with_overload(Arc::clone(&overload)),
     );
+    let scan_probe_for_survey = Arc::clone(&scan_probe);
     let scanner = Arc::new(Scanner::spawn(
         Arc::clone(&controller),
         scan_probe,
         scan_device.clone(),
         crate::publish::spawn_scan_hit_publisher(client.clone(), &scan_device)?,
+    ));
+    let survey = Arc::new(Survey::spawn(
+        Arc::clone(&controller),
+        scan_probe_for_survey,
+        Arc::clone(&plugin_input.taps),
+        crate::publish::spawn_survey_publisher(client.clone(), &scan_device)?,
     ));
     let restored = restore_saved_state(&client, &controller, &restore_key).await;
     let persist = restored.persist;
@@ -150,6 +158,7 @@ pub async fn start(
                     &controller,
                     &plugin_input,
                     &scanner,
+                    &survey,
                     &job_tx,
                     &zoom,
                     message,
@@ -300,6 +309,15 @@ async fn restore_saved_state(
     }
 }
 
+/// How long a viewer announcement from the API counts (the API repeats it every few seconds).
+const PRESENCE_TTL_MS: u64 = 15_000;
+
+#[derive(serde::Deserialize)]
+struct PresenceWire {
+    v: u8,
+    viewers: u32,
+}
+
 async fn respond(client: &Client, message: &Message, payload: Vec<u8>) {
     if let Some(reply) = &message.reply
         && let Err(e) = client.publish(reply.clone(), payload.into()).await
@@ -395,11 +413,13 @@ async fn expire_leases(controller: Arc<Controller>, input: Arc<PluginInput>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_message(
     client: &Client,
     controller: &Arc<Controller>,
     input: &Arc<PluginInput>,
     scanner: &Arc<Scanner>,
+    survey: &Arc<Survey>,
     jobs: &mpsc::Sender<TuneJob>,
     zoom: &ZoomHandle,
     message: Message,
@@ -505,6 +525,26 @@ async fn handle_message(
                 let name = scan["scanner.".len()..].to_owned();
                 let payload = message.payload.clone();
                 move || scanner.execute(&name, &payload).map(|json| ok_reply(&json))
+            })
+            .await;
+            respond(client, &message, reply).await;
+        }
+        "survey.presence" => {
+            let reply = match serde_json::from_slice::<PresenceWire>(&message.payload) {
+                Ok(p) if p.v == 1 => {
+                    controller.survey_presence(p.viewers, PRESENCE_TTL_MS);
+                    ok_reply("{}")
+                }
+                _ => error_reply(&CtlError::invalid("malformed presence")),
+            };
+            respond(client, &message, reply).await;
+        }
+        survey_command if survey_command.starts_with("survey.") => {
+            let reply = run_blocking({
+                let survey = Arc::clone(survey);
+                let name = survey_command["survey.".len()..].to_owned();
+                let payload = message.payload.clone();
+                move || survey.execute(&name, &payload).map(|json| ok_reply(&json))
             })
             .await;
             respond(client, &message, reply).await;
