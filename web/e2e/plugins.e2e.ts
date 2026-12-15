@@ -138,6 +138,25 @@ test("an operator starts a decoder on the VFO and sees its state and events", as
   expect(csv.split("\r\n")[0]).toBe("time,ts_ms,device,vfo,freq_hz,mode,kind,value,meta,source");
   expect(csv).toContain(`echo.block`);
   expect(csv).toContain(ECHO_ID);
+
+  // The admin's history page shows the same events with device and VFO, filters them by plugin and
+  // exports exactly that filter (streamed CSV with the whole-history columns).
+  await page.goto("/admin/decoder-history");
+  const history = page.getByRole("table", { name: "Decoder events" });
+  await expect(history.getByRole("row").nth(1)).toContainText("echo.block", { timeout: 30_000 });
+  await expect(page.getByTestId("history-overview")).toContainText("Stored events");
+  await page.getByLabel("Plugin", { exact: true }).selectOption(ECHO_ID);
+  await page.getByRole("button", { name: /^Apply filters/ }).click();
+  await expect(history.getByRole("row").nth(1)).toContainText("echo.block");
+  await expect(page.getByTestId("history-totals")).toContainText("matching events");
+  const historyDownload = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Export CSV" }).click();
+  const historyCsv = await readFile(await (await historyDownload).path(), "utf8");
+  expect(historyCsv.split("\r\n")[0]).toBe(
+    "time,ts_ms,id,device,vfo,freq_hz,source,kind,mode,message,data",
+  );
+  expect(historyCsv).toContain("echo.block");
+  expect(historyCsv).toContain(ECHO_ID);
 });
 
 test("the plugin's panel runs in a sandboxed frame, shows its data and cannot reach the app", async () => {
