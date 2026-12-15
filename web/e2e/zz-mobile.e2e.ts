@@ -188,6 +188,7 @@ for (const size of SIZES) {
         "Scanner",
         "Recordings",
         "Decoders",
+        "Weather",
         "Display",
         "Source",
       ]) {

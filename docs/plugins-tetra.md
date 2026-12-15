@@ -125,9 +125,9 @@ change settings with `.../reconfigure`:
   organisations with security tasks (BOS) and commercial operators are not yours to listen to, and
   their traffic is largely encrypted.
 - **Your responsibility.** Whether you may receive and decode TETRA, and whether you may listen to
-  voice, depends on the country and on what is received. In Germany, for example, section 5 TKG
-  (Telekommunikationsgesetz) protects the content of telecommunications and forbids using or passing on
-  content that was not meant for you; that is mentioned here as a pointer, not as legal advice. The
+  voice, depends on the country and on what is received. In Germany, for example, the eavesdropping
+  ban of section 5 TDDDG (formerly TTDSG) forbids listening to or passing on the content of radio
+  traffic that is not meant for you or the public; that is mentioned here as a pointer, not as legal advice. The
   project takes no position and keeps the responsibility with you.
 - **The codec.** The ETSI reference code is published under ETSI's IPR terms and is part of a standard
   with essential patents. That is why this project does not ship, download, build or link it

@@ -793,6 +793,6 @@ fn the_manifest_is_valid_framed_iq_with_audio_and_asks_for_the_users_own_codec()
         .text;
     assert!(notice.contains("install yourself"), "{notice}");
     assert!(notice.contains("ETSI"));
-    assert!(notice.contains("TKG"));
+    assert!(notice.contains("TDDDG"));
     assert!(notice.contains("nothing is decrypted"));
 }

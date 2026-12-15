@@ -37,3 +37,4 @@ Format: one file per decision, `NNNN-short-title.md`, sections *Status*, *Contex
 | [0031](0031-ais-acars-vdl2-plugins.md) | AIS, ACARS and VDL Mode 2 plugins (AIS-catcher, acarsdec, dumpvdl2) | accepted |
 | [0032](0032-ft8-ft4-wspr-plugin.md) | FT8 / FT4 / WSPR through the WSJT-X decoders (`jt9`, `wsprd`), UTC slots cut by the adapter | accepted |
 | [0033](0033-adsb-online-details.md) | ADS-B aircraft panel with opt-in online details (adsbdb, Planespotters), charts and seen-before | accepted |
+| [0034](0034-weather-satellites.md) | Weather satellites: Meteor-M LRPT through SatDump, SGP4 pass prediction, image gallery | accepted |
