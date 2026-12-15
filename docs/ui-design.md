@@ -86,6 +86,21 @@ Responsive down to 375 px: below 900 px the strip wraps into two rows and the in
 sheet; below 600 px the strip keeps only the frequency, the inspector becomes a bottom sheet opened
 from a bottom tab bar (touch targets of at least 44 px). The page never scrolls, in either direction.
 
+Phone rules (below 600 px, `max-phone:`), checked by `web/e2e/zz-mobile.e2e.ts` at 375x812 and
+430x932 (and on a desktop viewport) for every top-level view, which fails on horizontal overflow:
+
+- The bottom bar shows four pinned panels plus "More"; the More sheet lists all panels and stars
+  any of them onto the bar (`shell/barTabs.ts`, kept per browser profile in localStorage like the
+  other display preferences). Bar and sheets respect the safe-area insets (`viewport-fit=cover`).
+- The inspector sheet takes about two thirds of the screen and can be pulled up to the full height.
+- Popovers (`ui/Popover.tsx`, the settings menu) become sheets at the bottom of the screen, tooltips
+  are not shown, and `index.css` gives every button, select and text field a 44 px minimum height
+  (dense table rows keep their small inner buttons because the whole row is the target).
+- Full-screen views use one scroll area, not boxes in boxes: the ADS-B overlay has a two-row header
+  (title row, then a strip of search, filters and counts that scrolls sideways), the colour legend
+  is a small "Altitude" chip, and the aircraft table drops to four columns with the ICAO address
+  under the callsign. The admin console lists its sections behind one button.
+
 ## Components (`web/src/ui/`)
 
 Button (primary / secondary / ghost / danger, sm / md / lg), Chip (selectable pill), PlainButton (unstyled

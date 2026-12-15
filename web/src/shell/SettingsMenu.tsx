@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Button, Field, IconButton, Kbd, SegmentedControl, SettingsIcon } from "../ui";
+import { Button, Field, IconButton, Kbd, SegmentedControl, SettingsIcon, cn } from "../ui";
+import { PHONE_SHEET } from "../ui/Popover";
 import { type ThemePreference } from "../ui/theme";
 import { OPEN_SETTINGS_EVENT, useAppEvent } from "./appEvents";
 import { AccountDialogs, AccountSection, type AccountDialogKind } from "./AccountSection";
@@ -56,7 +57,10 @@ export function SettingsMenu({ theme, onTheme, onShortcuts }: Props) {
         <div
           role="dialog"
           aria-label="Settings"
-          className="absolute top-full right-0 z-50 mt-2 flex w-64 flex-col gap-3 rounded-lg border border-border bg-surface-1 p-3 shadow-pop"
+          className={cn(
+            "absolute top-full right-0 z-50 mt-2 flex w-64 flex-col gap-3 rounded-lg border border-border bg-surface-1 p-3 shadow-pop",
+            PHONE_SHEET,
+          )}
         >
           <Field label="Theme">
             <SegmentedControl

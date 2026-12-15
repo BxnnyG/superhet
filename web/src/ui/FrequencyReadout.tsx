@@ -232,7 +232,7 @@ export function FrequencyReadout({
         onDoubleClick={startEdit}
         className={cn(
           "flex items-baseline font-mono leading-none font-medium text-fg num select-none",
-          size === "sm" ? "text-base" : "text-2xl shell:text-3xl",
+          size === "sm" ? "text-base" : "text-xl phone:text-2xl shell:text-3xl",
         )}
       >
         {digits.map((d, i) => (
