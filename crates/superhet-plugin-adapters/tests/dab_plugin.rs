@@ -258,8 +258,17 @@ fn tuned_block_announces_the_ensemble_plays_a_service_and_forwards_dls_and_slide
         tunes(&host.frames).is_empty(),
         "already on the block, no retune"
     );
-    let iq = std::fs::read_to_string(rig.dir.join("iq-bytes")).expect("welle read IQ");
-    assert!(iq.parse::<u64>().expect("number") > 0);
+    // The fake counts IQ before it writes the counter file: wait for a positive number.
+    let counter = rig.dir.join("iq-bytes");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&counter)
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_none_or(|n| n == 0)
+    {
+        assert!(Instant::now() < deadline, "welle never reported IQ");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     let status = last_status(&host.frames).expect("status");
     assert_eq!(status["mode"], "tuned");

@@ -18,6 +18,9 @@ const marker: Marker = {
 function setup(over: Partial<InteractionOptions> = {}, markers: Marker[] = [marker]) {
   const canvas = document.createElement("canvas");
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 300);
+  // jsdom 31 validates pointer capture against the pointers it knows; synthetic events have none.
+  canvas.setPointerCapture = vi.fn();
+  canvas.releasePointerCapture = vi.fn();
   const applied: unknown[] = [];
   const view = new ViewController({
     apply: (v) => applied.push(v),
