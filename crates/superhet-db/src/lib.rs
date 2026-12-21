@@ -7,6 +7,7 @@ pub mod bans;
 pub mod bookmarks;
 pub mod channel_plans;
 pub mod decoder_events;
+pub mod decoder_history;
 pub mod device_policies;
 pub mod notifications;
 pub mod oidc;
@@ -15,6 +16,7 @@ pub mod profiles;
 pub mod recordings;
 pub mod settings;
 pub mod share_links;
+pub mod survey;
 pub mod users;
 
 use std::time::Duration;

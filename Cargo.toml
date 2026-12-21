@@ -23,7 +23,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tower-http = { version = "0.7", default-features = false, features = ["fs"] }
-async-nats = { version = "0.52", default-features = false, features = ["ring", "jetstream", "kv", "nkeys"] }
+async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream", "kv", "nkeys"] }
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "uuid", "time"] }
 thiserror = "2"
 futures-util = { version = "0.3", default-features = false }
@@ -36,8 +36,10 @@ superhet-bus = { path = "crates/superhet-bus" }
 superhet-device = { path = "crates/superhet-device" }
 superhet-dsp = { path = "crates/superhet-dsp" }
 superhet-db = { path = "crates/superhet-db" }
+superhet-plugin-adapters = { path = "crates/superhet-plugin-adapters" }
 superhet-plugin-protocol = { path = "crates/superhet-plugin-protocol" }
 superhet-recording = { path = "crates/superhet-recording" }
+superhet-survey = { path = "crates/superhet-survey" }
 
 # DSP code is unusably slow unoptimised; keep debug builds and tests responsive.
 [profile.dev.package.superhet-dsp]

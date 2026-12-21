@@ -42,6 +42,7 @@ export function MapSettings({
   return (
     <Popover
       label="Map settings"
+      className="shrink-0"
       panelClassName="w-72 p-3"
       trigger={({ props }) => (
         <Button size="sm" variant="secondary" icon={<SlidersIcon />} {...props}>
@@ -154,6 +155,7 @@ export function FilterPopover({
   return (
     <Popover
       label="Aircraft filter"
+      className="shrink-0"
       panelClassName="w-80 p-3"
       trigger={({ props }) => (
         <Button size="sm" variant="secondary" {...props}>

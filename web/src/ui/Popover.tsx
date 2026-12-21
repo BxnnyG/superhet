@@ -1,6 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "./cn";
 
+/**
+ * Phones: a popover panel becomes a sheet at the bottom of the screen instead of a box hanging off
+ * a small button (which would leave the screen or be clipped by a scrolling strip).
+ */
+export const PHONE_SHEET =
+  "max-phone:fixed max-phone:inset-x-2 max-phone:top-auto max-phone:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] max-phone:z-[60] max-phone:mt-0 max-phone:max-h-[75dvh] max-phone:w-auto max-phone:max-w-none max-phone:overflow-y-auto max-phone:overscroll-contain";
+
 interface TriggerProps {
   open: boolean;
   /** Spread onto the trigger button. */
@@ -74,6 +81,7 @@ export function Popover({
           className={cn(
             "absolute top-full z-50 mt-2 max-h-[calc(100dvh-8rem)] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-border bg-surface-1 p-3 shadow-pop",
             align === "end" ? "right-0" : "left-0",
+            PHONE_SHEET,
             panelClassName,
           )}
         >

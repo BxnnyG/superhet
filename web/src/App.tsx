@@ -126,8 +126,9 @@ export function App({ device = "dev0" }: Props) {
         </main>
         <Inspector r={r} inspector={inspector} />
       </div>
-      <MobileTabBar inspector={inspector} hasPanels={panelsShown} />
       <StatusBar audio={r.audio} metrics={r.metrics} />
+      {/* Last in the column: on phones the tab bar is the bottom edge, above the home indicator. */}
+      <MobileTabBar inspector={inspector} hasPanels={panelsShown} />
       {adsbOpen && <AdsbView r={r} />}
       <BookmarkEditorHost store={r.bookmarks} />
       {paletteOpen && (

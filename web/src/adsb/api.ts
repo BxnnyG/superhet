@@ -8,9 +8,11 @@
 //   GET    /api/v1/adsb/history                 -> "seen before" statistics of one aircraft (local)
 //   GET    /api/v1/adsb/online                  -> online details of one aircraft (opt-in, ADR-0033)
 //   GET / PUT /api/v1/admin/adsb/online         -> the admin's switches for the online sources
+//   GET / PUT /api/v1/admin/adsb/aircraft-db/auto -> scheduled update of the database (ADR-0035)
 
 import { apiFetch } from "../auth/session";
 import { ApiError, httpError, readJson } from "../spectrum/api";
+import { parseAutoUpdate, type AutoMode, type AutoUpdate } from "./auto";
 import { parseDatabaseStatus, parseLookup, type DatabaseStatus, type LookupReply } from "./info";
 import { parseReply, type AdsbReply } from "./model";
 import {
@@ -38,6 +40,9 @@ export interface AdsbApi {
   history(icao: string, signal?: AbortSignal): Promise<SeenHistory | null>;
   onlineSettings(signal?: AbortSignal): Promise<OnlineAdmin>;
   setOnlineSettings(settings: OnlineSettings): Promise<void>;
+  /** Schedule and last result of the automatic database update (admin). */
+  autoUpdate(signal?: AbortSignal): Promise<AutoUpdate>;
+  setAutoUpdate(mode: AutoMode): Promise<AutoUpdate>;
 }
 
 const BASE = "/api/v1/plugin-instances";
@@ -113,6 +118,22 @@ export function createAdsbApi(fetchImpl: typeof fetch = apiFetch): AdsbApi {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(settings),
       });
+    },
+    async autoUpdate(signal) {
+      const data = parseAutoUpdate(await call("/api/v1/admin/adsb/aircraft-db/auto", { signal }));
+      if (data === null) throw new ApiError("invalid automatic update reply");
+      return data;
+    },
+    async setAutoUpdate(mode) {
+      const data = parseAutoUpdate(
+        await call("/api/v1/admin/adsb/aircraft-db/auto", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode }),
+        }),
+      );
+      if (data === null) throw new ApiError("invalid automatic update reply");
+      return data;
     },
   };
 }

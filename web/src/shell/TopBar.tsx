@@ -24,7 +24,7 @@ interface Props {
  */
 export function TopBar({ r, theme, onTheme, onShortcuts, onPalette, inspector }: Props) {
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface-1 px-3 shell:gap-3 shell:px-4">
+    <header className="flex h-[calc(3rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-surface-1 px-3 pt-[env(safe-area-inset-top)] shell:gap-3 shell:px-4">
       <Logo />
       <div className="max-phone:hidden">
         <DeviceSwitcher r={r} />

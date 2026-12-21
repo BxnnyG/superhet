@@ -3,6 +3,7 @@
 mod access;
 mod admin;
 mod adsb;
+mod aircraft_auto;
 mod aircraft_db;
 mod audio_hub;
 mod audio_ws;
@@ -33,6 +34,7 @@ mod share;
 mod state_ws;
 mod tiles;
 mod view;
+mod weather;
 mod web;
 mod ws;
 
@@ -68,6 +70,8 @@ fn app(
     // Public by design (opaque-origin frames cannot send the session cookie, the files are plugin
     // code): the sandboxed panel assets, `plugin_ui` explains.
     let panel_assets = plugin_ui::router(devices.clone());
+    let adsb_state = adsb::AdsbState::new(devices.clone(), deps.db.clone());
+    aircraft_auto::spawn(adsb_state.clone(), deps.db.clone());
     let protected = Router::new()
         .merge(ws::router(ws))
         .merge(audio_ws::router(audio))
@@ -96,15 +100,16 @@ fn app(
         .merge(plugins::router(devices.clone()))
         .merge(map::router())
         .merge(online::router(online::OnlineState::new(devices.clone())))
-        .merge(adsb::router(adsb::AdsbState::new(
-            devices.clone(),
-            deps.db.clone(),
-        )))
+        .merge(adsb::router(adsb_state))
         .merge(device_list::router(devices.clone()))
         .merge(scanner::router(devices.clone(), recorder.clone()))
         .merge(recordings::router(recordings::RecordingsState::new(
             devices.clone(),
             recorder,
+        )))
+        .merge(weather::router(weather::WeatherState::new(
+            devices.clone(),
+            deps.db.clone(),
         )))
         .merge(devices::router(devices));
     let router = Router::new()
@@ -216,6 +221,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let web = web::Web::from_env().with_shares(Arc::clone(auth.share_links()));
     maintenance::spawn(auth.clone(), devices.clone());
+    admin::survey::spawn_presence(devices.clone());
+    // Trims the weather gallery to its quota and refreshes element sets the admin allowed.
+    weather::WeatherState::new(devices.clone(), db.clone()).spawn_background();
     share::spawn_upkeep(auth.clone(), devices.clone());
     let app = app(
         web,
@@ -318,6 +326,9 @@ mod tests {
             "/api/v1/recordings",
             "/api/v1/recordings/config",
             "/api/v1/recordings/1/file",
+            "/api/v1/weather/config",
+            "/api/v1/weather/captures",
+            "/api/v1/weather/captures/1700000000-0001/images/a.png",
             "/api/v1/devices/rtl0/vfos/1/replay",
             "/api/v1/bookmarks",
             "/api/v1/decoder-events",

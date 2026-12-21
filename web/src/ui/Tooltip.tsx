@@ -12,7 +12,8 @@ interface Props {
 }
 
 /**
- * CSS-only tooltip shown on hover and keyboard focus of the wrapped control. It is decorative
+ * CSS-only tooltip shown on hover and keyboard focus of the wrapped control (not on phones: a tap
+ * leaves the focus behind and the bubble would hang over the screen edge). It is decorative
  * (aria-hidden): the wrapped control must carry its own accessible name.
  */
 export function Tooltip({ text, side = "bottom", align = "center", className, children }: Props) {
@@ -22,7 +23,7 @@ export function Tooltip({ text, side = "bottom", align = "center", className, ch
       <span
         aria-hidden="true"
         className={cn(
-          "pointer-events-none absolute z-50 whitespace-nowrap rounded-md",
+          "pointer-events-none absolute z-50 whitespace-nowrap rounded-md max-phone:hidden",
           align === "end" ? "right-0" : "left-1/2 -translate-x-1/2",
           "bg-fg px-2 py-1 text-xs font-medium text-surface-0 opacity-0 shadow-pop",
           "transition-opacity delay-0 duration-150",

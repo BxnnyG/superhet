@@ -205,3 +205,30 @@ pub fn spawn_scan_hit_publisher(
         }
     }))
 }
+
+/// Start a publisher task for the band survey reports of `device`
+/// (`sh.v1.dev.<dev>.survey.report`). The sink never blocks; reports are dropped while the bus
+/// is away (the next observation of the hop replaces them).
+///
+/// # Errors
+/// Fails if `device` is not usable as a subject token.
+pub fn spawn_survey_publisher(
+    client: Client,
+    device: &str,
+) -> Result<crate::survey::ReportSink, superhet_bus::subjects::InvalidToken> {
+    let subject = superhet_bus::subjects::survey_report(device)?;
+    let status = client.clone();
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(SCAN_HIT_QUEUE);
+    tokio::spawn(async move {
+        while let Some(report) = rx.recv().await {
+            if let Err(e) = client.publish(subject.clone(), report.into()).await {
+                tracing::warn!(error = %e, "survey report publish failed");
+            }
+        }
+    });
+    Ok(Box::new(move |report| {
+        if status.connection_state() == State::Connected {
+            let _ = tx.try_send(report);
+        }
+    }))
+}

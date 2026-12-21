@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthContext } from "../auth/context";
@@ -186,6 +186,7 @@ describe("inspector tabs", () => {
       "decoders",
       "dab",
       "adsb",
+      "weather",
       "display",
       "source",
     ]);
@@ -215,6 +216,13 @@ describe("inspector tabs", () => {
     })) as unknown as typeof window.matchMedia;
     as(guestStatus(), <MobileTabBar inspector={inspector} />);
     expect(screen.queryByRole("button", { name: "Bookmarks" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Source" })).toBeInTheDocument();
+    // The bar keeps its size: the pin a guest cannot see is replaced.
+    expect(
+      screen.getByRole("navigation", { name: "Panels" }).querySelectorAll("button"),
+    ).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    const sheet = screen.getByRole("dialog", { name: "More panels" });
+    expect(within(sheet).queryByRole("button", { name: "Bookmarks" })).toBeNull();
+    expect(within(sheet).getByRole("button", { name: "Source" })).toBeInTheDocument();
   });
 });

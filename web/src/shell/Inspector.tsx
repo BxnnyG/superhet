@@ -6,13 +6,14 @@ import { BookmarksPanel } from "../bookmarks/BookmarksPanel";
 import { ChannelsPanel } from "../channels/ChannelsPanel";
 import { AdsbPanel } from "../adsb/AdsbPanel";
 import { DabPanel } from "../dab/DabPanel";
+import { WeatherPanel } from "../weather/WeatherPanel";
 import { RecordingsPanel } from "../recordings/RecordingsPanel";
 import { ScannerPanel } from "../scanner/ScannerPanel";
 import { DecodersTab } from "../decoders/DecodersTab";
 import { PanelsTab } from "../panels/PanelsTab";
 import { ProfilesPanel } from "../profiles/ProfilesPanel";
 import { DisplayControls } from "../spectrum/DisplayControls";
-import { CloseIcon, IconButton, Section, cn } from "../ui";
+import { ChevronDownIcon, CloseIcon, IconButton, Section, cn } from "../ui";
 import { ReceiverPanel } from "../vfo/ReceiverPanel";
 import { INSPECTOR_LABEL, visibleTabs, type InspectorState, type InspectorTab } from "./inspector";
 import { SourceSettings } from "./SourceSettings";
@@ -44,6 +45,9 @@ export function Inspector({ r, inspector }: Props) {
   // A tab the role cannot see (guests: bookmarks) falls back to the receiver.
   const tab: InspectorTab = tabs.includes(inspector.tab) ? inspector.tab : "receiver";
   const phoneUp = useMediaQuery(PHONE_QUERY);
+  // Phone sheet: about two thirds of the screen (the spectrum stays visible above it), or all of
+  // it below the top bar for panels with charts and long lists.
+  const [tall, setTall] = useState(false);
 
   // A DAB block picked in the channel plan opens the DAB tab, which asks for the takeover.
   const pendingDab = useSyncExternalStore(r.dab.subscribe, r.dab.getSnapshot).pending;
@@ -74,14 +78,17 @@ export function Inspector({ r, inspector }: Props) {
           "max-shell:fixed max-shell:inset-y-0 max-shell:right-0 max-shell:z-40 max-shell:w-[25rem] max-shell:max-w-[92vw]",
           "max-shell:border-l max-shell:border-border max-shell:transition-[transform,visibility] max-shell:duration-150",
           // Bottom sheet above the tab bar (< 600 px).
-          "max-phone:inset-x-0 max-phone:top-auto max-phone:bottom-14 max-phone:h-[65dvh] max-phone:w-auto max-phone:max-w-none",
+          "max-phone:inset-x-0 max-phone:top-auto max-phone:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] max-phone:w-auto max-phone:max-w-none",
+          tall
+            ? "max-phone:h-[calc(100dvh-3rem-3.5rem-env(safe-area-inset-bottom))]"
+            : "max-phone:h-[62dvh]",
           "max-phone:rounded-t-xl max-phone:border-t max-phone:border-l-0",
           open
             ? "max-shell:translate-x-0 max-shell:shadow-pop max-phone:translate-y-0"
             : "max-shell:invisible max-shell:translate-x-full max-phone:translate-x-0 max-phone:translate-y-full",
         )}
       >
-        <div className="flex h-10 shrink-0 items-center border-b border-border pr-1 pl-1">
+        <div className="flex h-10 shrink-0 items-center border-b border-border pr-1 pl-1 max-phone:h-12">
           {phoneUp ? (
             <TabStrip
               label="Inspector"
@@ -93,6 +100,16 @@ export function Inspector({ r, inspector }: Props) {
             />
           ) : (
             <h2 className="flex-1 truncate pl-3 text-sm font-semibold">{INSPECTOR_LABEL[tab]}</h2>
+          )}
+          {!docked && !phoneUp && (
+            <IconButton
+              label={tall ? "Show less of the panel" : "Show more of the panel"}
+              className="max-phone:size-11"
+              pressed={tall}
+              onClick={() => setTall((t) => !t)}
+            >
+              <ChevronDownIcon className={tall ? undefined : "rotate-180"} />
+            </IconButton>
           )}
           {!docked && (
             <IconButton
@@ -111,7 +128,7 @@ export function Inspector({ r, inspector }: Props) {
           aria-labelledby={phoneUp ? tabId(tab) : undefined}
           aria-label={phoneUp ? undefined : INSPECTOR_LABEL[tab]}
           className={cn(
-            "min-h-0 flex-1 overflow-x-hidden",
+            "min-h-0 flex-1 overflow-x-hidden overscroll-contain",
             // The Decoders tab pins its cards and scrolls the log itself.
             tab === "decoders" || tab === "panels" ? "overflow-y-hidden" : "overflow-y-auto",
           )}
@@ -183,6 +200,8 @@ function TabBody({ r, tab, phoneUp }: { r: Receiver; tab: InspectorTab; phoneUp:
       return <DabPanel r={r} />;
     case "adsb":
       return <AdsbPanel r={r} />;
+    case "weather":
+      return <WeatherPanel r={r} />;
     case "panels":
       return <PanelsTab r={r} />;
     case "display":

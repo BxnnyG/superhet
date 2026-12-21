@@ -25,6 +25,12 @@ export function chooseTabMode(width: number, labels: readonly string[], selected
   return compact <= width ? "compact" : "icons";
 }
 
+/** The mode `steps` levels poorer than `mode` (full, compact, icons). */
+export function stepDown(mode: TabMode, steps: number): TabMode {
+  const order: TabMode[] = ["full", "compact", "icons"];
+  return order[Math.min(order.length - 1, order.indexOf(mode) + steps)] ?? "icons";
+}
+
 /** Whether a scrollable strip hides content on either side (drives the scroll arrows). */
 export function scrollHints(
   scrollLeft: number,

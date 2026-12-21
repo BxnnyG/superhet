@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { usePermissions } from "../auth/context";
 import {
   DEVICE_READ_ONLY,
+  NEEDS_OPERATOR,
   notEditableReason,
   canListenVfo,
   canModifyVfo,
@@ -12,11 +13,12 @@ import { VfoDecoderMark } from "../plugins/parts";
 import { claimHint } from "../plugins/claim";
 import { instancesOnVfo, pluginName } from "../plugins/store";
 import { formatFrequency } from "../spectrum/freq";
-import { CloseIcon, IconButton, PauseIcon, PlainButton, PlusIcon, cn } from "../ui";
+import { BookmarkIcon, CloseIcon, IconButton, PauseIcon, PlainButton, PlusIcon, cn } from "../ui";
 import type { PluginInstance } from "../plugins/api";
 import type { Vfo } from "../vfo/api";
 import { ListenToggle } from "../vfo/controls";
 import { MODE_LABEL, VFO_PAUSED_FREE_HINT, VFO_PAUSED_HINT, vfoColor } from "../vfo/model";
+import { PHONE_QUERY, useMediaQuery } from "./useMediaQuery";
 import type { Receiver } from "./useReceiver";
 
 /** Who a receiver belongs to, for the tab tooltip (the owner is only known to operators). */
@@ -44,6 +46,8 @@ export function VfoTabs({ r }: { r: Receiver }) {
   const locked = r.locks.length > 0;
   const centerHz = r.tuningSnap.display?.centerHz ?? null;
   const plugins = useSyncExternalStore(r.plugins.subscribe, r.plugins.getSnapshot);
+  // On phones the tuning strip is full with the frequency, so its bookmark button lives here.
+  const phone = !useMediaQuery(PHONE_QUERY);
   return (
     <div
       role="group"
@@ -94,6 +98,19 @@ export function VfoTabs({ r }: { r: Receiver }) {
       >
         <PlusIcon />
       </IconButton>
+      {phone && r.selected !== null && (
+        <IconButton
+          label="Bookmark this frequency"
+          variant="secondary"
+          size="sm"
+          className="max-phone:size-11"
+          disabled={!perms.canEditBookmarks}
+          title={perms.canEditBookmarks ? undefined : NEEDS_OPERATOR}
+          onClick={r.startBookmark}
+        >
+          <BookmarkIcon />
+        </IconButton>
+      )}
     </div>
   );
 }
