@@ -321,6 +321,9 @@ struct StateWire<'a> {
     /// The scanner (`docs/scanner.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     scanner: Option<&'a serde_json::Value>,
+    /// The band survey (`docs/band-survey.md`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    survey: Option<&'a serde_json::Value>,
 }
 
 /// The exclusive claim in the state document: who holds it and what to restore on release.
@@ -360,7 +363,7 @@ pub fn state_json(
     claim: Option<ClaimWire<'_>>,
     overload: (f64, bool),
     dropped_blocks: u64,
-    scanner: Option<&serde_json::Value>,
+    (scanner, survey): (Option<&serde_json::Value>, Option<&serde_json::Value>),
 ) -> String {
     let tuning = Tuning {
         center_hz: state.center_hz,
@@ -397,6 +400,7 @@ pub fn state_json(
         },
         dropped_blocks,
         scanner,
+        survey,
         window: {
             let (start_hz, end_hz) = window::bounds(tuning);
             WindowWire { start_hz, end_hz }
@@ -611,7 +615,7 @@ mod tests {
             None,
             (7.3, true),
             5,
-            Some(&serde_json::json!({"state": "idle"})),
+            (Some(&serde_json::json!({"state": "idle"})), None),
         );
         let value: serde_json::Value = serde_json::from_str(&json).expect("json");
         assert_eq!(value["v"], 1);
@@ -651,7 +655,7 @@ mod tests {
             None,
             (0.0, false),
             0,
-            None,
+            (None, None),
         ))
         .expect("json");
         assert!(value.get("scanner").is_none());

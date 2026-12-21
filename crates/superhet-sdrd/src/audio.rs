@@ -713,6 +713,9 @@ fn run(
                 }
             }
         }
+        if let Some(out) = &sinks.taps {
+            out.shared.probe.push(&block);
+        }
         if settle > 0 {
             settle -= 1;
         } else if !slots.is_empty() {

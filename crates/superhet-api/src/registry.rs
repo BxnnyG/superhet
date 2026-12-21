@@ -441,6 +441,17 @@ impl Registry {
         }
     }
 
+    /// Open spectrum and audio sockets on `device`: somebody watches or listens (the band
+    /// survey keeps off a device with viewers).
+    #[must_use]
+    pub fn viewers_on(&self, device: &str) -> usize {
+        self.lock()
+            .conns
+            .values()
+            .filter(|c| c.device == device && matches!(c.kind, "spectrum" | "audio"))
+            .count()
+    }
+
     /// Sessions that have a socket open on `device`, with the actor behind each (a policy change
     /// re-checks them).
     #[must_use]
