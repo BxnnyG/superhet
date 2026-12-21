@@ -111,6 +111,15 @@ jobs:
           tags: superhet:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The optional updater image (Docker CLI + compose plugin + superhet-updater).
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: updater
+          push: false
+          tags: superhet-updater:ci
+          cache-from: type=gha
       # The recordings of the decoder plugins through the real tools of the runtime image.
       - name: Plugin golden check in the image
         run: scripts/check-plugin-image.sh superhet:ci
@@ -176,7 +185,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: e2e
-      - run: cargo build -p superhet-api -p superhet-sdrd -p superhet-worker -p superhet-pluginhost -p superhet-plugin-adapters
+      - run: cargo build -p superhet-api -p superhet-sdrd -p superhet-worker -p superhet-pluginhost -p superhet-plugin-adapters -p superhet-updater
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: web/package.json

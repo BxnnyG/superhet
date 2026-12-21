@@ -18,6 +18,7 @@ case "$version" in
 esac
 image="${IMAGE:-ghcr.io/bxnnyg/superhet}"
 image_ref="${image}:\${SUPERHET_TAG:-${channel}}"
+updater_ref="${image}-updater:\${SUPERHET_TAG:-${channel}}"
 name="superhet-${tag}-compose"
 
 stage="$(mktemp -d)"
@@ -40,8 +41,8 @@ standalone="$root/compose.yaml"
     printf '# Needs a .env next to it with the random passwords; install.sh creates it.\n'
     awk -v conf_id="$conf_id" '
         NR <= 3 && /^#/ { next }
-        /^  build:$/ { skip = 1; next }
-        skip && /^    / { next }
+        /^ +build:$/ { skip = 1; indent = match($0, /[^ ]/) - 1; next }
+        skip && match($0, /[^ ]/) - 1 > indent { next }
         { skip = 0 }
         /\.\/deploy\/nats\/nats\.conf:\/etc\/nats\/nats\.conf:ro/ { next }
         { print }
@@ -52,12 +53,13 @@ standalone="$root/compose.yaml"
         }
     ' compose.yaml |
         sed -e "s|\${SUPERHET_IMAGE:-superhet:dev}|\${SUPERHET_IMAGE:-${image_ref}}|" \
+            -e "s|\${SUPERHET_UPDATER_IMAGE:-superhet-updater:dev}|\${SUPERHET_UPDATER_IMAGE:-${updater_ref}}|" \
             -e 's|run scripts/gen-secrets.sh|missing in .env (re-run install.sh)|'
     printf '\nconfigs:\n  %s:\n    content: |\n' "$conf_id"
     sed -e 's/\$/$$/g' -e 's/^\(.\)/      \1/' deploy/nats/nats.conf
 } >"$standalone"
-if grep -q -e 'build:' -e 'superhet:dev' -e 'gen-secrets' -e './deploy/' "$standalone" ||
-    ! grep -qF "$image_ref" "$standalone" || ! grep -q "source: $conf_id" "$standalone"; then
+if grep -q -e 'build:' -e 'superhet:dev' -e 'superhet-updater:dev' -e 'gen-secrets' -e './deploy/' "$standalone" ||
+    ! grep -qF "$image_ref" "$standalone" || ! grep -qF "$updater_ref" "$standalone" || ! grep -q "source: $conf_id" "$standalone"; then
     echo "compose.yaml transformation failed (did compose.yaml change shape?)" >&2
     exit 1
 fi

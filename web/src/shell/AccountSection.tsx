@@ -4,6 +4,7 @@ import { roleLabel } from "../auth/permissions";
 import { MySessionsDialog } from "../auth/MySessionsDialog";
 import { PushDialog } from "../notifications/PushDialog";
 import { navigate } from "../router";
+import { useAvailableUpdate, useServerVersion } from "./useVersion";
 import {
   Badge,
   BellIcon,
@@ -59,6 +60,8 @@ export function AccountSection({
   hideIdentity?: boolean;
 }) {
   const auth = useAuth();
+  const version = useServerVersion();
+  const update = useAvailableUpdate(auth?.permissions.canAdmin === true);
   if (!auth) return null;
   const { permissions: perms } = auth;
   return (
@@ -94,6 +97,11 @@ export function AccountSection({
             }}
           >
             Admin console
+            {update !== null && (
+              <Badge tone="accent" title={`Update available: ${update}`}>
+                Update
+              </Badge>
+            )}
           </Button>
         )}
         {perms.canManageSessions && (
@@ -146,6 +154,11 @@ export function AccountSection({
         >
           {perms.isGuest ? "End guest session" : "Sign out"}
         </Button>
+        {version !== null && (
+          <p className="px-1 pt-1 text-xs text-fg-subtle" data-testid="app-version">
+            Superhet <span className="num">{version}</span>
+          </p>
+        )}
       </div>
     </>
   );

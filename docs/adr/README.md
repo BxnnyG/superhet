@@ -40,3 +40,4 @@ Format: one file per decision, `NNNN-short-title.md`, sections *Status*, *Contex
 | [0034](0034-weather-satellites.md) | Weather satellites: Meteor-M LRPT through SatDump, SGP4 pass prediction, image gallery | accepted |
 | [0035](0035-admin-decoder-history-and-aircraft-db-auto-update.md) | Admin decoder history with streaming export, and scheduled aircraft database updates | accepted |
 | [0036](0036-band-survey.md) | Band survey: two-phase sweep that yields to users, classified and stored as aggregates | accepted |
+| [0037](0037-in-app-version-and-updates.md) | In-app version, GitHub update check and an optional updater service (Docker socket, opt-in) | accepted |

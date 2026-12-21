@@ -92,6 +92,16 @@ services:
       SUPERHET_RECORDINGS_DIR: /data/recordings
       SUPERHET_RECORDINGS_MAX_GB: ${SUPERHET_RECORDINGS_MAX_GB:-20}
       SUPERHET_REPLAY_SECONDS: ${SUPERHET_REPLAY_SECONDS:-60}
+      # Version info and update check (docs/updates.md, ADR-0037). The check contacts api.github.com;
+      # SUPERHET_UPDATE_CHECK=off|on fixes the admin switch. The updater service is optional
+      # (compose profile `updater`); without a token the UI shows the manual commands.
+      SUPERHET_UPDATE_CHECK: ${SUPERHET_UPDATE_CHECK:-}
+      SUPERHET_UPDATER_URL: ${SUPERHET_UPDATER_URL:-http://superhet-updater:8077}
+      SUPERHET_UPDATER_TOKEN: ${SUPERHET_UPDATER_TOKEN:-}
+      # Where the backup taken before an in-app update goes (same volume as the scheduled ones).
+      SUPERHET_UPDATE_BACKUP_DIR: /data/backups
+      SUPERHET_BACKUP_PASSPHRASE: ${SUPERHET_BACKUP_PASSPHRASE:-}
+      SUPERHET_BACKUP_CREDENTIALS: ${SUPERHET_BACKUP_CREDENTIALS:-}
       SUPERHET_PUBLIC_URL: ${SUPERHET_PUBLIC_URL:-}
       SUPERHET_OIDC_ISSUER: ${SUPERHET_OIDC_ISSUER:-}
       SUPERHET_OIDC_CLIENT_ID: ${SUPERHET_OIDC_CLIENT_ID:-}
@@ -112,6 +122,7 @@ services:
     volumes:
       - tile-cache:/data/tiles
       - recordings:/data/recordings
+      - backups:/data/backups
     depends_on:
       postgres: { condition: service_healthy }
       nats: { condition: service_healthy }
@@ -206,6 +217,47 @@ services:
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8076 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+
+  # Optional update helper (docs/updates.md, ADR-0037): `docker compose --profile updater up -d`.
+  # SECURITY: it mounts the Docker socket, which is root on the host. Off by default, no published
+  # port, reachable only by superhet-api on the backend network and only with SUPERHET_UPDATER_TOKEN.
+  # SUPERHET_INSTALL_DIR must be the absolute path of the directory holding this file and .env.
+  superhet-updater:
+    profiles: [updater]
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+      target: updater
+    image: ${SUPERHET_UPDATER_IMAGE:-superhet-updater:dev}
+    restart: unless-stopped
+    # edge: it downloads the release's compose.yaml from github.com.
+    networks: [backend, edge]
+    # Hardening of the one container that holds the Docker socket: no new privileges, no
+    # capabilities except reading and writing the install directory whoever owns its files, a
+    # read-only root file system (the docker CLI keeps its scratch files in the tmpfs).
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      DOCKER_CONFIG: /tmp/.docker
+      SUPERHET_UPDATER_TOKEN: ${SUPERHET_UPDATER_TOKEN:-}
+      SUPERHET_INSTALL_DIR: ${SUPERHET_INSTALL_DIR:-/opt/superhet}
+      SUPERHET_UPDATER_PROJECT: superhet
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      # Same path inside and outside, so the compose file's paths mean the same to the daemon.
+      - type: bind
+        source: ${SUPERHET_INSTALL_DIR:-/opt/superhet}
+        target: ${SUPERHET_INSTALL_DIR:-/opt/superhet}
+        bind:
+          create_host_path: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8077 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
 
 networks:
   # No external connectivity: databases and the bus are unreachable from outside.

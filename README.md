@@ -58,6 +58,10 @@ Warning: a plain `docker compose pull && docker compose up -d` only updates the 
 
 The stack follows the image channel `SUPERHET_TAG` in `.env`: `next` (newest release incl. pre-releases, the current default), `latest` (newest stable release), `edge` (development build of `main`). Data lives in named volumes and survives updates.
 
+### Update from the web UI
+
+Admin console, **About and updates** shows the running version, checks GitHub for newer releases (every 6 hours; can be switched off) and prints the update commands. With the optional updater service (`docker compose --profile updater up -d`, which mounts the Docker socket and is therefore root on the host) the same page updates the stack after a backup. See [docs/updates.md](docs/updates.md).
+
 ### Pin a version
 
 Set `SUPERHET_TAG=0.1.0-alpha.3` (any published version tag) in `.env`, then run the update command above (`--update` takes `compose.yaml` from the pinned release). Back to a channel: `SUPERHET_TAG=next`.

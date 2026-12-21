@@ -14,7 +14,8 @@
 # (pnpm -C web build).
 # scripts/e2e.sh sets all of that up locally.
 #
-# Ports (loopback only): api E2E_PORT (default 18073), sdrd +1, pluginhost +2, worker +3, second sdrd +4.
+# Ports (loopback only): api E2E_PORT (default 18073), sdrd +1, pluginhost +2, worker +3, second sdrd +4,
+# updater +5, mocked release server +6.
 # Never 8073.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +29,7 @@ if [ "$port" = 8073 ]; then
 fi
 bins="$(cd "${E2E_BIN_DIR:-target/debug}" && pwd)"
 web="${E2E_WEB_DIR:-web/dist}"
-for f in superhet-api superhet-sdrd superhet-worker superhet-pluginhost superhet-plugin-adapter; do
+for f in superhet-api superhet-sdrd superhet-worker superhet-pluginhost superhet-plugin-adapter superhet-updater; do
     [ -x "$bins/$f" ] || { echo "missing $bins/$f (cargo build -p $f)" >&2; exit 1; }
 done
 [ -f "$web/index.html" ] || { echo "missing $web/index.html (pnpm -C web build)" >&2; exit 1; }
@@ -113,6 +114,28 @@ for i in range(n):
 open(sys.argv[1], "wb").write(out)
 PY
 
+# Update check and updater (web/e2e/zz-updates.e2e.ts): a mocked GitHub (release list and the
+# release's compose.yaml), an install directory and a stand-in `docker` that only logs, so the
+# real updater runs its whole pipeline without touching Docker.
+python3 scripts/e2e-mock-releases.py "$((port + 6))" &
+pids+=($!)
+mkdir -p "$work/install" "$work/backups"
+printf 'name: old\n' >"$work/install/compose.yaml"
+printf 'POSTGRES_PASSWORD=e2e-not-a-secret-pw\nSUPERHET_TAG=0.1.0\n' >"$work/install/.env"
+cat >"$work/tools/docker" <<'FAKE'
+#!/bin/sh
+echo "$SUPERHET_TAG|$*" >> "$(dirname "$0")/docker-calls.log"
+case "$*" in
+*'version --short'*) echo 5.0.0 ;;
+*'--format json'*) echo '{"services":{"superhet-api":{"image":"ghcr.io/bxnnyg/superhet:9.9.9"},"postgres":{"image":"postgres:18"}}}' ;;
+*'config --services'*) printf 'postgres\nsuperhet-api\nsuperhet-updater\n' ;;
+*' pull'*) echo 'superhet-api Pulling'; sleep 2; echo 'superhet-api Pulled' ;;
+*' up '*) echo 'superhet-api Started'; sleep 1; echo 'superhet-api Healthy' ;;
+*) : ;;
+esac
+FAKE
+chmod +x "$work/tools/docker"
+
 export SUPERHET_NATS_URL
 export RUST_LOG="${RUST_LOG:-error}"
 
@@ -138,6 +161,10 @@ SUPERHET_LISTEN="127.0.0.1:$port" \
     SUPERHET_WEB_DIR="$web" \
     SUPERHET_RECORDINGS_DIR="$work/recordings" \
     SUPERHET_RECORDINGS_MAX_GB=1 \
+    SUPERHET_UPDATE_API_URL="http://127.0.0.1:$((port + 6))/repo" \
+    SUPERHET_UPDATER_URL="http://127.0.0.1:$((port + 5))" \
+    SUPERHET_UPDATER_TOKEN=e2e-updater-token-0123456789 \
+    SUPERHET_UPDATE_BACKUP_DIR="$work/backups" \
     "$bins/superhet-api" &
 pids+=($!)
 
@@ -148,6 +175,14 @@ for _ in $(seq 1 120); do
 done
 
 SUPERHET_LISTEN="127.0.0.1:$((port + 3))" "$bins/superhet-worker" &
+pids+=($!)
+
+SUPERHET_UPDATER_LISTEN="127.0.0.1:$((port + 5))" \
+    SUPERHET_UPDATER_TOKEN=e2e-updater-token-0123456789 \
+    SUPERHET_INSTALL_DIR="$work/install" \
+    SUPERHET_UPDATER_DOCKER="$work/tools/docker" \
+    SUPERHET_UPDATER_RELEASE_BASE="http://127.0.0.1:$((port + 6))/download" \
+    "$bins/superhet-updater" &
 pids+=($!)
 
 SUPERHET_LISTEN="127.0.0.1:$((port + 2))" \

@@ -7,6 +7,12 @@ WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
+# Build identity shown in the About card (ADR-0037); empty for a local build.
+ARG SUPERHET_VERSION=
+ARG SUPERHET_GIT_SHA=
+ARG SUPERHET_BUILD_DATE=
+ARG SUPERHET_BUILD_KIND=
+ENV VITE_SUPERHET_VERSION=$SUPERHET_VERSION
 RUN pnpm build
 
 # ---- Stage 2: build all service binaries ----
@@ -20,9 +26,17 @@ COPY plugins/dab/loopback-bind.c /tmp/loopback-bind.c
 RUN gcc -shared -fPIC -O2 -Wall -o /usr/local/lib/libsuperhet-loopback-bind.so /tmp/loopback-bind.c
 COPY Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml ./
 COPY crates/ crates/
+# Build identity baked into the binaries (superhet-buildinfo, ADR-0037); declared late so that a
+# new revision only invalidates the cargo layer. Empty = local build (`<crate version>+dev`).
+ARG SUPERHET_VERSION=
+ARG SUPERHET_GIT_SHA=
+ARG SUPERHET_BUILD_DATE=
+ARG SUPERHET_BUILD_KIND=
+ENV SUPERHET_VERSION=$SUPERHET_VERSION SUPERHET_GIT_SHA=$SUPERHET_GIT_SHA \
+    SUPERHET_BUILD_DATE=$SUPERHET_BUILD_DATE SUPERHET_BUILD_KIND=$SUPERHET_BUILD_KIND
 RUN cargo build --release --locked --features superhet-sdrd/rtlsdr \
     --bin superhet-api --bin superhet-sdrd --bin superhet-pluginhost --bin superhet-worker \
-    --bin superhet-plugin-adapter
+    --bin superhet-plugin-adapter --bin superhet-updater
 
 # ---- Stage 3: welle-cli from the Debian package ----
 # The DAB plugin wraps welle-cli. Debian's `welle.io` package also pulls in the Qt GUI (about
@@ -239,6 +253,26 @@ RUN ldconfig \
         /tmp/silence.cs16 /tmp/silence-out --samplerate 192000 --baseband_format cs16 > /dev/null) \
     && test -f /tmp/silence-out/dataset.json \
     && rm -rf /tmp/silence.cs16 /tmp/silence-out
+
+# ---- Stage 8c: the optional updater (compose profile `updater`, ADR-0037, docs/updates.md) ----
+# Own image, never part of the runtime image: it needs the Docker CLI and compose plugin and is
+# started with the Docker socket mounted (root on the host), so it ships separately as
+# ghcr.io/bxnnyg/superhet-updater and only runs when the admin enables the profile. Build it with
+# `--target updater`; it is not the default target.
+# Pinned by digest (the supply chain of a root-equivalent image); Dependabot's docker ecosystem
+# bumps the tag and the digest together.
+FROM docker:29-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS dockercli
+
+FROM debian:bookworm-slim AS updater
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+# The Docker CLI and the compose plugin are static Go binaries, copied from the official image.
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=rust /src/target/release/superhet-updater /usr/local/bin/superhet-updater
+EXPOSE 8077
+ENTRYPOINT ["superhet-updater"]
 
 # ---- Stage 9: runtime ----
 FROM debian:bookworm-slim

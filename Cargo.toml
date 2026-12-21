@@ -32,6 +32,7 @@ time = "0.3"
 rustfft = "6"
 num-complex = "0.4"
 
+superhet-buildinfo = { path = "crates/superhet-buildinfo" }
 superhet-bus = { path = "crates/superhet-bus" }
 superhet-device = { path = "crates/superhet-device" }
 superhet-dsp = { path = "crates/superhet-dsp" }
