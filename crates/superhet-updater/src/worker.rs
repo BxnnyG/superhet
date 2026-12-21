@@ -20,6 +20,7 @@ use tokio::process::Command;
 use crate::Config;
 use crate::env_file;
 use crate::job::Slot;
+use crate::policy;
 use crate::server::AppState;
 
 const MAX_COMPOSE_BYTES: usize = 1024 * 1024;
@@ -215,18 +216,71 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Write `contents` to `path` through a temporary file in the same directory, keeping the
 /// permissions of an existing file (`.env` is `0600`).
+///
+/// The temporary file is created `0600`, so a secret (`.env`) is never readable by others while
+/// it is being written; the final mode is that of the file it replaces (or stays `0600`).
 async fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("updater-tmp");
+    use tokio::io::AsyncWriteExt;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".updater-tmp");
+    let tmp = std::path::PathBuf::from(name);
     let write = async {
-        tokio::fs::write(&tmp, contents).await?;
+        let _ = tokio::fs::remove_file(&tmp).await;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .await?;
+        file.write_all(contents).await?;
+        file.sync_all().await?;
+        drop(file);
         if let Ok(meta) = tokio::fs::metadata(path).await {
             tokio::fs::set_permissions(&tmp, meta.permissions()).await?;
         }
         tokio::fs::rename(&tmp, path).await
     };
-    write
+    let result = write.await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    result.map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// `docker compose [-f file] --profile '*' config --format json`: the resolved configuration,
+/// all profiles included. Captured, never logged (it carries the interpolated environment).
+async fn compose_json(
+    config: &Config,
+    file: Option<&Path>,
+    tag: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut args = compose_args(config, &[]);
+    if let Some(file) = file {
+        args.extend(["--file".to_owned(), file.display().to_string()]);
+    }
+    args.extend(
+        ["--profile", "*", "config", "--format", "json"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    let mut command = Command::new(&config.docker);
+    command
+        .args(args)
+        .current_dir(&config.install_dir)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    if let Some(tag) = tag {
+        command.env("SUPERHET_TAG", tag);
+    }
+    let output = tokio::time::timeout(QUICK_TIMEOUT, command.output())
         .await
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        .map_err(|_| "docker compose config timed out".to_owned())?
+        .map_err(|e| format!("cannot run {}: {e}", config.docker))?;
+    if !output.status.success() {
+        return Err("docker compose config --format json failed".to_owned());
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| "docker compose config printed no JSON".to_owned())
 }
 
 async fn pipeline(config: &Config, slot: &Slot, version: &str) -> Result<(), String> {
@@ -285,6 +339,35 @@ async fn pipeline(config: &Config, slot: &Slot, version: &str) -> Result<(), Str
         ));
     }
     slot.line("compose.yaml checksum verified");
+
+    // The checksum comes from the same release as the file, so it proves nothing about intent.
+    // Resolve the new file and compare it with what runs now before anything is pulled or swapped.
+    let candidate = dir.join("compose.yaml.new");
+    write_atomic(&candidate, &new_compose).await?;
+    let resolved = async {
+        let new = compose_json(config, Some(&candidate), Some(version)).await?;
+        let current = compose_json(config, None, None).await?;
+        Ok::<_, String>((new, current))
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&candidate).await;
+    let (new_json, current_json) = resolved?;
+    let install_dir = dir.display().to_string();
+    let ctx = policy::Context {
+        version,
+        self_service: &config.self_service,
+        install_dir: &install_dir,
+    };
+    if let Err(problems) = policy::check(&new_json, &current_json, &ctx) {
+        for problem in &problems {
+            slot.line(&format!("refused: {problem}"));
+        }
+        return Err(format!(
+            "the release's compose.yaml asks for more than an update may change ({}); nothing was changed",
+            problems.first().map_or("see the log", String::as_str)
+        ));
+    }
+    slot.line("compose.yaml stays within the update policy");
 
     // ---- 3. pull
     slot.step("pull");
@@ -394,11 +477,15 @@ mod tests {
              echo \"$SUPERHET_TAG|$*\" >> '{log}'\n\
              case \"$*\" in\n\
                *'version --short'*) echo 5.0.0 ;;\n\
-               *'config --services'*) printf 'postgres\\nsuperhet-api\\nsuperhet-updater\\n' ;;\n\
                *'{fail}'*) echo 'boom' >&2; exit 1 ;;\n\
+               *compose.yaml.new*'--format json'*) cat '{new_json}' ;;\n\
+               *'--format json'*) cat '{current_json}' ;;\n\
+               *'config --services'*) printf 'postgres\\nsuperhet-api\\nsuperhet-updater\\n' ;;\n\
                *) echo \"ok: $*\" ;;\n\
              esac\n",
             log = dir.join("calls.log").display(),
+            new_json = dir.join("new.json").display(),
+            current_json = dir.join("current.json").display(),
             fail = fail_on,
         );
         std::fs::write(&path, script).expect("script");
@@ -436,6 +523,9 @@ mod tests {
         )
         .expect("env");
         std::fs::write(dir.path().join("compose.yaml"), "name: old\n").expect("compose");
+        let json = r#"{"services":{"postgres":{"image":"postgres:18"},"superhet-api":{"image":"ghcr.io/bxnnyg/superhet:9.9.9"}}}"#;
+        std::fs::write(dir.path().join("new.json"), json).expect("new.json");
+        std::fs::write(dir.path().join("current.json"), json).expect("current.json");
         let docker = fake_docker(dir.path(), fail_on);
         let config = Config {
             token: "0123456789abcdef-token".into(),
@@ -537,6 +627,86 @@ mod tests {
                 !calls.contains(" pull")
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_hostile_compose_file_is_refused_before_anything_changes() {
+        let digest = hex(&Sha256::digest(NEW_COMPOSE.as_bytes()));
+        let (dir, mut config) = setup("never-matches");
+        config.release_base = release_server(NEW_COMPOSE, digest).await;
+        // The new file resolves to a privileged service with the host's root mounted.
+        std::fs::write(
+            dir.path().join("new.json"),
+            r#"{"services":{"superhet-api":{"image":"ghcr.io/bxnnyg/superhet:9.9.9","privileged":true,
+               "volumes":[{"type":"bind","source":"/","target":"/host"}]}}}"#,
+        )
+        .expect("new.json");
+        let slot = Slot::default();
+        slot.begin("9.9.9");
+        let err = pipeline(&config, &slot, "9.9.9")
+            .await
+            .expect_err("must fail");
+        assert!(err.contains("more than an update may change"), "{err}");
+        let job = slot.snapshot().expect("job");
+        assert!(
+            job.lines.iter().any(|l| l.contains("is privileged")),
+            "{:?}",
+            job.lines
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("compose.yaml")).expect("c"),
+            "name: old\n"
+        );
+        assert!(!dir.path().join("compose.yaml.new").exists());
+        assert!(
+            std::fs::read_to_string(dir.path().join(".env"))
+                .expect("e")
+                .contains("0.1.0-alpha.1")
+        );
+        let calls = std::fs::read_to_string(dir.path().join("calls.log")).expect("log");
+        assert!(
+            !calls.contains(" pull") && !calls.contains(" up "),
+            "{calls}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_compose_file_is_refused_too() {
+        let digest = hex(&Sha256::digest(NEW_COMPOSE.as_bytes()));
+        let (dir, mut config) = setup("--format json");
+        config.release_base = release_server(NEW_COMPOSE, digest).await;
+        let slot = Slot::default();
+        slot.begin("9.9.9");
+        let err = pipeline(&config, &slot, "9.9.9")
+            .await
+            .expect_err("must fail");
+        assert!(err.contains("config --format json"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("compose.yaml")).expect("c"),
+            "name: old\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn secrets_are_never_world_readable_on_disk() {
+        let dir = tempfile_dir::Dir::new();
+        // A new file is private from its first byte.
+        let fresh = dir.path().join("fresh");
+        write_atomic(&fresh, b"x").await.expect("write");
+        let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(&fresh), 0o600);
+        // A replaced file keeps its own mode; no temporary file is left behind.
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "A=1\n").expect("env");
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).expect("chmod");
+        write_atomic(&env, b"A=2\n").await.expect("write");
+        assert_eq!(mode(&env), 0o640);
+        assert_eq!(std::fs::read_to_string(&env).expect("env"), "A=2\n");
+        assert!(!dir.path().join(".env.updater-tmp").exists());
+        // A stale temporary file of an earlier crash does not block the next write.
+        std::fs::write(dir.path().join(".env.updater-tmp"), "old").expect("stale");
+        write_atomic(&env, b"A=3\n").await.expect("write");
+        assert_eq!(std::fs::read_to_string(&env).expect("env"), "A=3\n");
     }
 
     #[tokio::test]

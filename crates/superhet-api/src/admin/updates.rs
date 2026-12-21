@@ -209,14 +209,27 @@ async fn apply_inner(
     if !updates.updater_configured() {
         return Err(unavailable("the updater service is not set up"));
     }
-    let status = updates
-        .updater_status()
-        .await
-        .map_err(|e| unavailable(&e))?;
+    let who = me.who();
+    let status = match updates.updater_status().await {
+        Ok(status) => status,
+        Err(reason) => {
+            state
+                .auth
+                .audit()
+                .log(
+                    &who,
+                    "system.update_start",
+                    Some(&release.version),
+                    Outcome::Error,
+                    json!({"stage": "updater", "error": reason, "to": release.version}),
+                )
+                .await;
+            return Err(unavailable(&reason));
+        }
+    };
     if status.pointer("/job/state").and_then(Value::as_str) == Some("running") {
         return Err(conflict("busy", "an update is already running"));
     }
-    let who = me.who();
     let backup_name = if req.skip_backup {
         None
     } else {
@@ -245,10 +258,30 @@ async fn apply_inner(
             }
         }
     };
-    let (code, answer) = updates
-        .updater_start(&release.version)
-        .await
-        .map_err(|e| unavailable(&e))?;
+    let (code, answer) = match updates.updater_start(&release.version).await {
+        Ok(reply) => reply,
+        Err(reason) => {
+            // The backup is already written; the failed hand-over belongs in the log as well.
+            state
+                .auth
+                .audit()
+                .log(
+                    &who,
+                    "system.update_start",
+                    Some(&release.version),
+                    Outcome::Error,
+                    json!({
+                        "stage": "updater",
+                        "error": reason,
+                        "from": updates.build().version,
+                        "to": release.version,
+                        "backup": backup_name,
+                    }),
+                )
+                .await;
+            return Err(unavailable(&reason));
+        }
+    };
     let outcome = if (200..300).contains(&code) {
         Outcome::Ok
     } else {

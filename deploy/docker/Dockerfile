@@ -259,13 +259,17 @@ RUN ldconfig \
 # started with the Docker socket mounted (root on the host), so it ships separately as
 # ghcr.io/bxnnyg/superhet-updater and only runs when the admin enables the profile. Build it with
 # `--target updater`; it is not the default target.
+# Pinned by digest (the supply chain of a root-equivalent image); Dependabot's docker ecosystem
+# bumps the tag and the digest together.
+FROM docker:29-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS dockercli
+
 FROM debian:bookworm-slim AS updater
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # The Docker CLI and the compose plugin are static Go binaries, copied from the official image.
-COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
-COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --from=rust /src/target/release/superhet-updater /usr/local/bin/superhet-updater
 EXPOSE 8077
 ENTRYPOINT ["superhet-updater"]

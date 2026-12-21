@@ -232,7 +232,16 @@ services:
     restart: unless-stopped
     # edge: it downloads the release's compose.yaml from github.com.
     networks: [backend, edge]
+    # Hardening of the one container that holds the Docker socket: no new privileges, no
+    # capabilities except reading and writing the install directory whoever owns its files, a
+    # read-only root file system (the docker CLI keeps its scratch files in the tmpfs).
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    read_only: true
+    tmpfs: ["/tmp"]
     environment:
+      DOCKER_CONFIG: /tmp/.docker
       SUPERHET_UPDATER_TOKEN: ${SUPERHET_UPDATER_TOKEN:-}
       SUPERHET_INSTALL_DIR: ${SUPERHET_INSTALL_DIR:-/opt/superhet}
       SUPERHET_UPDATER_PROJECT: superhet

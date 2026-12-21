@@ -127,6 +127,7 @@ cat >"$work/tools/docker" <<'FAKE'
 echo "$SUPERHET_TAG|$*" >> "$(dirname "$0")/docker-calls.log"
 case "$*" in
 *'version --short'*) echo 5.0.0 ;;
+*'--format json'*) echo '{"services":{"superhet-api":{"image":"ghcr.io/bxnnyg/superhet:9.9.9"},"postgres":{"image":"postgres:18"}}}' ;;
 *'config --services'*) printf 'postgres\nsuperhet-api\nsuperhet-updater\n' ;;
 *' pull'*) echo 'superhet-api Pulling'; sleep 2; echo 'superhet-api Pulled' ;;
 *' up '*) echo 'superhet-api Started'; sleep 1; echo 'superhet-api Healthy' ;;

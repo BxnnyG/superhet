@@ -663,10 +663,12 @@ fn parse_releases(bytes: &[u8]) -> Result<Vec<Release>, String> {
                 .strip_prefix('v')
                 .unwrap_or(&r.tag_name)
                 .to_owned();
-            // The tag becomes part of a path and a command line: only plain version characters.
-            if !text
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+            // The tag becomes part of a path and a command line, and of an image tag: the same plain
+            // version characters the updater accepts (no `+` build metadata, not a Docker tag).
+            if text.len() > 64
+                || !text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
             {
                 return None;
             }
@@ -869,6 +871,8 @@ mod tests {
             {"tag_name": "nightly", "name": "not a version"},
             {"tag_name": "v1.0.0-a b", "name": "space"},
             {"tag_name": "v0.1.0-alpha.2;rm", "name": "shell"},
+            {"tag_name": "v1.0.0+build.5", "name": "build metadata"},
+            {"tag_name": "v1.0.0-ünï", "name": "unicode"},
         ]);
         let releases = parse_releases(doc.to_string().as_bytes()).expect("parse");
         let versions: Vec<_> = releases.iter().map(|r| r.version.as_str()).collect();

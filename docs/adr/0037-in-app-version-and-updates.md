@@ -61,6 +61,22 @@
   services except itself. If that fails it restores `.env` and `compose.yaml` and starts the old
   stack again. `SUPERHET_IMAGE` in `.env` makes it refuse. Output lines are kept in memory (secrets
   from `.env` are masked) and read through `/v1/job`.
+- **Trust boundary.** The release's `compose.yaml` and its `.sha256` come from the same release, so
+  the checksum only detects damage; a hijacked release would control both and `docker compose up`
+  on a hostile file is root on the host. Before pulling, the updater therefore resolves the new file
+  and the running one (`docker compose config --format json --profile '*'`) and refuses the update
+  unless the new file stays inside a policy (a pure function, `policy.rs`, unit-tested): own images
+  only at the target version, other images only from repositories the stack already uses, no build,
+  no `privileged`, nothing added to `cap_add`, `security_opt`, `devices`, `device_cgroup_rules`,
+  `group_add`, `volumes_from`, published `ports` or host bind mounts, host namespaces and top-level
+  host-reaching resources only as today, and the updater's own mounts exactly unchanged. What the
+  policy cannot see is the code inside an image; Sigstore build-provenance verification is not done
+  (no verifier in the image, no light pure-Rust one) and is documented as the remaining gap.
+- The temporary files of the updater (`.env`, `compose.yaml`) are created `0600` before the first
+  byte is written. The updater container runs with `no-new-privileges`, `cap_drop: ALL` plus
+  `DAC_OVERRIDE`, a read-only root file system and a tmpfs; the Docker CLI image is pinned by digest.
+- Release tags are accepted only as plain `X.Y.Z[-pre]` (letters, digits, `.` and `-`; no `+` build
+  metadata, which is not a valid image tag) in the api and in the updater alike.
 - Not recreating itself avoids killing the job; it picks up its new image the next time the admin
   runs `docker compose --profile updater up -d`.
 - This is deliberately the same flow as `install.sh --update` (fresh release `compose.yaml`, pull,
@@ -98,5 +114,10 @@
   the version that was pulled and the version that runs would otherwise diverge). Set `next` or
   `latest` again to follow a channel by hand.
 - A second image is built and pushed per release.
-- Rollback is a restore of the pre-update backup plus a pin to the previous tag (documented), not
-  automatic, except for the failed `up` case above.
+- Rollback is a pin to the previous tag plus, if the schema moved, a restore of the pre-update
+  backup into a fresh database (documented in `docs/updates.md`); migrations are not undone. Only the
+  failed `up` case above is rolled back automatically.
+- A release that legitimately needs more host access (a new device, a new mount) is refused by the
+  updater and has to be installed by hand once.
+- Whoever controls the repository's releases or the `ghcr.io/bxnnyg` images still controls what
+  runs; the in-app update trusts them exactly as `install.sh --update` does.
