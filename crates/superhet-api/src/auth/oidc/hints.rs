@@ -1,6 +1,7 @@
 //! Help for the most common OIDC mistake: an endpoint URL (authorization, token, discovery
 //! document) entered where the issuer belongs. Pure string work, no network; the probing that
-//! confirms a suggestion lives in `diagnose.rs`. Never rewrites anything by itself.
+//! confirms a suggestion lives in `diagnose.rs`, which is also where a confirmed obvious slip is
+//! applied.
 
 use openidconnect::url::Url;
 
@@ -154,6 +155,26 @@ pub fn candidates(issuer: &str) -> Vec<String> {
     out
 }
 
+/// The issuers that [`candidates`] lists and that count as an obvious slip rather than a
+/// guess: the issuer without a trailing slash, and without the endpoint path of a known
+/// provider endpoint. A caller applies one only after the provider's own document confirmed it.
+#[must_use]
+pub fn normalisations(issuer: &str) -> Vec<String> {
+    let given = issuer.trim();
+    let mut out = Vec::new();
+    if let Some(suggested) = issuer_hint(given).and_then(|h| h.suggested) {
+        out.push(suggested);
+    }
+    if given.ends_with('/')
+        && split(given).is_some()
+        && let Some(plain) = given.strip_suffix('/')
+    {
+        out.push(plain.to_owned());
+    }
+    out.retain(|c| c != given);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +270,28 @@ mod tests {
             ]
         );
         assert!(candidates("https://a.example/1/2/3/4/5/6/7/8").len() <= MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn only_obvious_slips_are_normalisations() {
+        let n = |i| normalisations(i);
+        assert_eq!(
+            n("https://auth.example/oauth/v2/authorize"),
+            ["https://auth.example"]
+        );
+        assert_eq!(
+            n("https://auth.example/realms/h/.well-known/openid-configuration"),
+            ["https://auth.example/realms/h"]
+        );
+        assert_eq!(
+            n("https://auth.example/application/o/app/"),
+            ["https://auth.example/application/o/app"]
+        );
+        assert_eq!(n("https://auth.example/"), ["https://auth.example"]);
+        // No guessing: adding a slash or climbing to a parent path is only ever offered.
+        assert!(n("https://auth.example/application/o/app").is_empty());
+        assert!(n("https://auth.example/some/deeper").is_empty());
+        assert!(n("not a url").is_empty());
     }
 
     #[test]

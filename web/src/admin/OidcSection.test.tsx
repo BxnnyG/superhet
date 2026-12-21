@@ -17,6 +17,7 @@ const view = (over: Partial<OidcView> = {}): OidcView => ({
   keepLocalLogin: false,
   lastError: null,
   discovery: null,
+  normalizedFrom: null,
   ...over,
 });
 
@@ -29,6 +30,7 @@ const failed = (over: Partial<OidcTestResult> = {}): OidcTestResult => ({
   url: "https://auth.example/oauth/v2/authorize/.well-known/openid-configuration",
   hint: null,
   suggestedIssuer: null,
+  endpoints: null,
   ...over,
 });
 
@@ -112,7 +114,7 @@ describe("OidcSection issuer help", () => {
     const keep = await screen.findByRole("button", { name: "Save as entered" });
     fireEvent.click(keep);
     await waitFor(() => expect(putOidc).toHaveBeenCalledTimes(2));
-    expect(putOidc.mock.calls[1]?.[1]).toEqual({ keepIssuer: true });
+    expect(putOidc.mock.calls[1]?.[1]).toEqual({ force: true });
   });
 
   it("shows the last sign-in error to the admin", async () => {
@@ -161,5 +163,70 @@ describe("OidcSection issuer help", () => {
       screen.getAllByRole("button", { name: "Use this issuer" }).at(-1) as HTMLElement,
     );
     expect(issuerField().value).toBe("https://auth.example");
+  });
+
+  it("tells the admin when the server corrected the issuer", async () => {
+    const putOidc = vi.fn().mockResolvedValue(
+      view({
+        settings: { ...DEFAULT_OIDC_SETTINGS, enabled: true, issuer: "https://auth.example" },
+        normalizedFrom: "https://auth.example/oauth/v2/authorize",
+      }),
+    );
+    render(<OidcSection api={api({ putOidc })} />);
+    await screen.findByLabelText("Issuer URL");
+    fireEvent.change(issuerField(), {
+      target: { value: "https://auth.example/oauth/v2/authorize" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText(/The issuer was corrected from https:\/\/auth.example\/oauth/);
+  });
+
+  it("shows why discovery refused the save and saves anyway only on request", async () => {
+    const putOidc = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new HttpError(
+          400,
+          "discovery_failed",
+          "Nothing was saved: the provider could not be used with this issuer. Tried https://auth.example/realms/x/.well-known/openid-configuration (HTTP 404).",
+        ),
+      )
+      .mockResolvedValueOnce(view());
+    render(<OidcSection api={api({ putOidc })} />);
+    await screen.findByLabelText("Issuer URL");
+    fireEvent.change(issuerField(), { target: { value: "https://auth.example/realms/x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText(/cannot be used with this issuer/);
+    expect(screen.getByText(/HTTP 404/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
+    await waitFor(() => expect(putOidc).toHaveBeenCalledTimes(2));
+    expect(putOidc.mock.calls[1]?.[1]).toEqual({ force: true });
+  });
+
+  it("tests the unsaved draft and lists the endpoints the provider advertised", async () => {
+    const testOidc = vi.fn().mockResolvedValue(
+      failed({
+        ok: true,
+        issuer: "https://auth.example",
+        error: null,
+        status: null,
+        url: null,
+        endSession: true,
+        endpoints: {
+          authorization: "https://auth.example/oauth/v2/authorize",
+          token: "https://auth.example/oauth/v2/token",
+          jwks: "https://auth.example/oauth/v2/keys",
+          endSession: "https://auth.example/oidc/v1/end_session",
+        },
+      }),
+    );
+    render(<OidcSection api={api({ testOidc })} />);
+    await screen.findByLabelText("Issuer URL");
+    fireEvent.change(issuerField(), { target: { value: "https://auth.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await screen.findByText(/The provider answered/);
+    expect(testOidc.mock.calls[0]?.[0]).toMatchObject({ issuer: "https://auth.example" });
+    expect(screen.getByText("https://auth.example/oauth/v2/token")).toBeTruthy();
+    expect(screen.getByText("https://auth.example/oidc/v1/end_session")).toBeTruthy();
   });
 });

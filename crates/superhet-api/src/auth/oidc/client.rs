@@ -197,7 +197,21 @@ pub struct Provider {
     end_session: Option<Url>,
     /// The key set the provider published at discovery (back-channel logout tokens).
     jwks: CoreJsonWebKeySet,
+    endpoints: Endpoints,
     fetched: Instant,
+}
+
+/// The provider's endpoints as discovered, for the admin "test connection".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoints {
+    /// `authorization_endpoint`.
+    pub authorization: String,
+    /// `token_endpoint`, if advertised.
+    pub token: Option<String>,
+    /// `jwks_uri`.
+    pub jwks: String,
+    /// `end_session_endpoint`, if advertised.
+    pub end_session: Option<String>,
 }
 
 /// Everything needed to send the browser to the provider.
@@ -283,6 +297,12 @@ impl Provider {
         if let Some(endpoint) = &end_session {
             require_https("end session endpoint", endpoint.as_str(), plain_ok)?;
         }
+        let endpoints = Endpoints {
+            authorization: metadata.authorization_endpoint().as_str().to_owned(),
+            token: metadata.token_endpoint().map(|t| t.as_str().to_owned()),
+            jwks: metadata.jwks_uri().as_str().to_owned(),
+            end_session: end_session.as_ref().map(|e| e.as_str().to_owned()),
+        };
         let issuer = metadata.issuer().as_str().to_owned();
         let jwks = metadata.jwks().clone();
         let client_id = settings.client_id.trim().to_owned();
@@ -298,8 +318,15 @@ impl Provider {
             client_id,
             end_session,
             jwks,
+            endpoints,
             fetched: Instant::now(),
         })
+    }
+
+    /// The endpoints the provider advertised.
+    #[must_use]
+    pub fn endpoints(&self) -> &Endpoints {
+        &self.endpoints
     }
 
     /// The issuer string the provider announced (what identities are stored under).

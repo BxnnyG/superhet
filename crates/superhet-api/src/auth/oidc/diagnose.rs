@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::client::{Http, OidcError, Provider};
+use super::client::{Endpoints, Http, OidcError, Provider};
 use super::config::{OidcSettings, Secret};
 use super::hints;
 
@@ -35,6 +35,8 @@ pub struct Diagnosis {
     pub hint: Option<String>,
     /// An issuer that works: the provider's own document confirmed it.
     pub suggested_issuer: Option<String>,
+    /// The endpoints the provider advertised (when discovery worked).
+    pub endpoints: Option<Endpoints>,
 }
 
 impl Diagnosis {
@@ -48,6 +50,7 @@ impl Diagnosis {
             url: None,
             hint: None,
             suggested_issuer: None,
+            endpoints: None,
         }
     }
 
@@ -70,11 +73,29 @@ impl Diagnosis {
         if self.ok {
             out["end_session"] = json!(self.end_session);
         }
+        if let Some(e) = &self.endpoints {
+            out["endpoints"] = json!({
+                "authorization": e.authorization,
+                "token": e.token,
+                "jwks": e.jwks,
+                "end_session": e.end_session,
+            });
+        }
         if let Some(status) = self.status {
             out["status"] = json!(status);
         }
         out
     }
+}
+
+/// Discovery does not depend on the public URL, but a client is built around a redirect URI;
+/// a draft that has none yet is checked with a stand-in.
+fn with_redirect(settings: &OidcSettings) -> OidcSettings {
+    let mut out = settings.clone();
+    if out.public_url.trim().is_empty() {
+        out.public_url = "https://superhet.invalid".to_owned();
+    }
+    out
 }
 
 /// Discover the provider for `settings` and, on failure, collect the explanation.
@@ -84,6 +105,7 @@ pub async fn diagnose(
     secret: Option<&Secret>,
     allow_http: bool,
 ) -> Diagnosis {
+    let settings = &with_redirect(settings);
     let failure = match Provider::discover(http, settings, secret, allow_http).await {
         Ok(provider) => {
             return Diagnosis {
@@ -95,6 +117,7 @@ pub async fn diagnose(
                 url: None,
                 hint: None,
                 suggested_issuer: None,
+                endpoints: Some(provider.endpoints().clone()),
             };
         }
         Err(OidcError::Discovery(failure)) => failure,
@@ -116,7 +139,51 @@ pub async fn diagnose(
         url: failure.url,
         hint: hint.map(|h| h.message),
         suggested_issuer,
+        endpoints: None,
     }
+}
+
+/// What checking an issuer before it is saved came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The issuer works as entered.
+    Accepted(Box<Diagnosis>),
+    /// The issuer did not work, but an obvious slip of it (endpoint path, trailing slash) did:
+    /// the provider's own document names that issuer.
+    Normalised {
+        /// What was entered.
+        from: String,
+        /// What works.
+        issuer: String,
+    },
+    /// Discovery failed and nothing obvious fixes it.
+    Rejected(Box<Diagnosis>),
+}
+
+/// Run discovery for `settings` the way a save does: as entered first, then (only when that
+/// failed) the obvious corrections from [`hints::normalisations`], each applied only if its
+/// discovery document names exactly that issuer. Wider guesses stay suggestions.
+pub async fn check_issuer(
+    http: &Http,
+    settings: &OidcSettings,
+    secret: Option<&Secret>,
+    allow_http: bool,
+) -> Verdict {
+    let found = diagnose(http, settings, secret, allow_http).await;
+    if found.ok {
+        return Verdict::Accepted(Box::new(found));
+    }
+    // `diagnose` already confirmed its suggestion with the provider; it is the first confirmed
+    // candidate, so it only counts here when it is one of the obvious corrections.
+    if let Some(suggested) = &found.suggested_issuer
+        && hints::normalisations(&settings.issuer).contains(suggested)
+    {
+        return Verdict::Normalised {
+            from: settings.issuer.trim().to_owned(),
+            issuer: suggested.clone(),
+        };
+    }
+    Verdict::Rejected(Box::new(found))
 }
 
 /// The first candidate whose discovery document names itself as the issuer.
@@ -273,6 +340,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_draft_without_a_public_url_can_still_be_tested() {
+        let stub = Stub::start("", None).await;
+        let mut draft = settings(&stub.base);
+        draft.public_url = String::new();
+        assert!(diagnose(&Http::new(), &draft, None, false).await.ok);
+    }
+
+    #[tokio::test]
     async fn an_endpoint_url_leads_to_the_confirmed_issuer() {
         let stub = Stub::start("/realms/home", None).await;
         let entered = format!("{}/realms/home/protocol/openid-connect/auth", stub.base);
@@ -338,5 +413,97 @@ mod tests {
         assert_eq!(got.suggested_issuer, None);
         assert!(got.hint.is_some());
         assert!(got.error.is_some());
+    }
+
+    async fn verdict(issuer: &str) -> Verdict {
+        check_issuer(&Http::new(), &settings(issuer), None, false).await
+    }
+
+    #[tokio::test]
+    async fn a_working_issuer_is_kept_as_entered() {
+        let stub = Stub::start("/realms/home", None).await;
+        let v = verdict(&format!("{}/realms/home", stub.base)).await;
+        match v {
+            Verdict::Accepted(d) => {
+                let e = d.endpoints.as_ref().expect("endpoints");
+                assert_eq!(e.authorization, format!("{}/authorize", stub.base));
+                assert_eq!(
+                    e.token.as_deref(),
+                    Some(format!("{}/token", stub.base).as_str())
+                );
+                assert_eq!(e.jwks, format!("{}/jwks", stub.base));
+                assert_eq!(
+                    d.to_json()["endpoints"]["end_session"],
+                    serde_json::Value::Null
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_url_is_normalised_once_the_document_confirms_the_base() {
+        let stub = Stub::start("", None).await;
+        let entered = format!("{}/oauth/v2/authorize", stub.base);
+        assert_eq!(
+            verdict(&entered).await,
+            Verdict::Normalised {
+                from: entered,
+                issuer: stub.base.clone()
+            }
+        );
+        let stub = Stub::start("/realms/home", None).await;
+        let entered = format!("{}/realms/home/.well-known/openid-configuration", stub.base);
+        assert_eq!(
+            verdict(&entered).await,
+            Verdict::Normalised {
+                from: entered,
+                issuer: format!("{}/realms/home", stub.base)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trailing_slash_is_dropped_only_when_the_document_names_it_without() {
+        let stub = Stub::start("/application/o/app", None).await;
+        let entered = format!("{}/application/o/app/", stub.base);
+        assert_eq!(
+            verdict(&entered).await,
+            Verdict::Normalised {
+                from: entered,
+                issuer: format!("{}/application/o/app", stub.base)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_base_that_is_not_confirmed_or_only_a_guess_is_not_applied() {
+        // The document at the stripped base names another issuer.
+        let stub = Stub::start("", Some("https://elsewhere.example")).await;
+        let v = verdict(&format!("{}/oauth/v2/authorize", stub.base)).await;
+        assert!(matches!(v, Verdict::Rejected(_)), "{v:?}");
+        // A parent path is suggested at most, never applied.
+        let stub = Stub::start("/realms/home", None).await;
+        match verdict(&format!("{}/realms/home/deeper", stub.base)).await {
+            Verdict::Rejected(d) => assert_eq!(
+                d.suggested_issuer,
+                Some(format!("{}/realms/home", stub.base))
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_provider_is_rejected_with_the_url_that_was_tried() {
+        match verdict("http://127.0.0.1:9/").await {
+            Verdict::Rejected(d) => {
+                assert_eq!(
+                    d.url.as_deref(),
+                    Some("http://127.0.0.1:9/.well-known/openid-configuration")
+                );
+                assert!(d.error.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -81,6 +81,12 @@ impl Rig {
         assert_eq!(reply.status, 200, "{reply:?}");
     }
 
+    /// Save settings whose provider is deliberately unreachable (the discovery check is skipped).
+    fn configure_unchecked(&self, settings: Value) {
+        let reply = self.admin("PUT", "/api/v1/admin/oidc?force=true", Some(&settings));
+        assert_eq!(reply.status, 200, "{reply:?}");
+    }
+
     /// Start a login; returns the provider URL and the binding cookie.
     fn start(&self) -> (String, String) {
         let reply = http(self.port, "GET", "/api/v1/auth/oidc/login", &[], "");
@@ -617,7 +623,7 @@ async fn the_admin_api_validates_tests_and_hides_the_secret() {
     // A provider that is not there is an answer, not a server error.
     let mut dead = base_settings(&rig.idp, rig.port);
     dead["issuer"] = json!("http://127.0.0.1:9");
-    rig.configure(dead);
+    rig.configure_unchecked(dead);
     let test = rig.admin("POST", "/api/v1/admin/oidc/test", None).json();
     assert_eq!(test["ok"], false);
     // A login with an unreachable provider returns to the login page with a code.
@@ -997,7 +1003,7 @@ async fn an_unreachable_provider_makes_the_backchannel_unavailable() {
     let rig = rig!("bcdead");
     let mut dead = base_settings(&rig.idp, rig.port);
     dead["issuer"] = json!("http://127.0.0.1:9");
-    rig.configure(dead);
+    rig.configure_unchecked(dead);
     let token = rig.idp.logout_token(&json!({"sid": "sid-a1"}), false);
     let reply = rig.backchannel(&token);
     assert_eq!(reply.status, 503, "{reply:?}");
@@ -1046,53 +1052,70 @@ async fn a_broken_environment_configuration_stops_the_api() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wrong_issuer_is_explained_suggested_and_never_rewritten() {
+async fn a_wrong_issuer_is_corrected_or_refused_and_never_saved_silently() {
     let rig = rig!("issuerhelp");
     let endpoint = format!("{}/oauth/v2/authorize", rig.idp.base);
     let mut settings = base_settings(&rig.idp, rig.port);
     settings["issuer"] = json!(endpoint);
 
-    // An endpoint URL where the issuer belongs is refused, with the likely issuer.
+    // Enabled, an endpoint URL where the issuer belongs is corrected because the provider's own
+    // document confirms the base; the answer says what was changed.
+    let fixed = rig.admin("PUT", "/api/v1/admin/oidc", Some(&settings));
+    assert_eq!(fixed.status, 200, "{fixed:?}");
+    let fixed = fixed.json();
+    assert_eq!(fixed["oidc"]["issuer"], rig.idp.base);
+    assert_eq!(fixed["normalized_from"], endpoint);
+    assert_eq!(fixed["discovery"]["ok"], true);
+    assert!(fixed["discovery"]["endpoints"]["jwks"].is_string());
+
+    // Disabled, the same slip is still caught (and corrected) because it is endpoint-shaped.
+    let mut off = settings.clone();
+    off["enabled"] = json!(false);
+    off["issuer"] = json!(format!("{}/", rig.idp.base));
+    let off = rig.admin("PUT", "/api/v1/admin/oidc", Some(&off));
+    assert_eq!(off.status, 200, "{off:?}");
+
+    // An issuer nothing answers for is refused with the URL, the status and the reason.
+    let wrong = format!("{}/realms/nowhere", rig.idp.base);
+    settings["issuer"] = json!(wrong);
     let refused = rig.admin("PUT", "/api/v1/admin/oidc", Some(&settings));
     assert_eq!(refused.status, 400, "{refused:?}");
     let body = refused.json();
-    assert_eq!(body["error"], "issuer_is_endpoint");
-    assert_eq!(body["suggested_issuer"], rig.idp.base);
+    assert_eq!(body["error"], "discovery_failed");
+    assert_eq!(body["status"], 404);
     assert!(
-        body["message"]
+        body["url"]
             .as_str()
-            .is_some_and(|m| m.contains("issuer"))
+            .is_some_and(|u| u.ends_with("/realms/nowhere/.well-known/openid-configuration"))
     );
-    assert_eq!(
+    assert!(body["message"].is_string());
+    assert_ne!(
         rig.admin("GET", "/api/v1/admin/oidc", None).json()["oidc"]["issuer"],
-        "",
+        wrong,
         "nothing was stored"
     );
 
-    // Kept on purpose it is saved as typed (never rewritten), and saving an enabled
-    // configuration that cannot discover its provider answers with the problem and the fix.
-    let kept = rig.admin(
-        "PUT",
-        "/api/v1/admin/oidc?keep_issuer=true",
-        Some(&settings),
-    );
+    // Forced, it is saved as typed, with the problem reported next to it.
+    let kept = rig.admin("PUT", "/api/v1/admin/oidc?force=true", Some(&settings));
     assert_eq!(kept.status, 200, "{kept:?}");
     let kept = kept.json();
-    assert_eq!(kept["oidc"]["issuer"], endpoint);
+    assert_eq!(kept["oidc"]["issuer"], wrong);
     assert_eq!(kept["discovery"]["ok"], false);
     assert_eq!(kept["discovery"]["status"], 404);
-    assert_eq!(kept["discovery"]["suggested_issuer"], rig.idp.base);
-    assert!(
-        kept["discovery"]["url"]
-            .as_str()
-            .is_some_and(|u| u.ends_with("/oauth/v2/authorize/.well-known/openid-configuration"))
-    );
+    let endpoint = wrong;
 
     // The test endpoint says the same; the saved issuer is still the typed one.
     let test = rig.admin("POST", "/api/v1/admin/oidc/test", None).json();
     assert_eq!(test["ok"], false);
-    assert_eq!(test["suggested_issuer"], rig.idp.base);
-    assert!(test["hint"].is_string());
+    assert_eq!(test["status"], 404);
+    // A draft in the body is tested without being saved.
+    settings["issuer"] = json!(rig.idp.base);
+    let draft = rig
+        .admin("POST", "/api/v1/admin/oidc/test", Some(&settings))
+        .json();
+    assert_eq!(draft["ok"], true, "{draft}");
+    assert_eq!(draft["issuer"], rig.idp.base);
+    assert!(draft["endpoints"]["authorization"].is_string());
     assert_eq!(
         rig.admin("GET", "/api/v1/admin/oidc", None).json()["oidc"]["issuer"],
         endpoint
@@ -1111,8 +1134,7 @@ async fn a_wrong_issuer_is_explained_suggested_and_never_rewritten() {
         "{public}"
     );
 
-    // Once the admin takes the suggestion, discovery works and the error is gone.
-    settings["issuer"] = json!(rig.idp.base);
+    // Once the admin saves a working issuer, the error is gone.
     let fixed = rig.admin("PUT", "/api/v1/admin/oidc", Some(&settings));
     assert_eq!(fixed.status, 200, "{fixed:?}");
     let fixed = fixed.json();
