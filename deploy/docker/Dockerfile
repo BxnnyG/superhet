@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Stage 1: frontend build ----
-FROM node:24-slim AS web
+FROM node:25-slim AS web
 RUN npm install --global pnpm@12.14.0
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
