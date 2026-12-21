@@ -278,6 +278,7 @@ function fakeApi(over: Partial<AdminApi> = {}): AdminApi {
       hint: null,
       suggestedIssuer: null,
       endpoints: null,
+      audiences: [],
     }),
     ...over,
   };

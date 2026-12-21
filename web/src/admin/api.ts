@@ -547,6 +547,8 @@ export interface OidcTestResult {
   suggestedIssuer: string | null;
   /** What the provider advertised (a working discovery only). */
   endpoints: OidcEndpoints | null;
+  /** Audiences an ID token may carry: the client ID and the configured extra ones. */
+  audiences: string[];
 }
 
 export const DEFAULT_OIDC_SETTINGS: OidcSettings = {
@@ -668,6 +670,7 @@ export function parseOidcTest(raw: unknown): OidcTestResult {
           endSession: strOrNull(raw.endpoints.end_session),
         }
       : null,
+    audiences: strList(raw.audiences),
   };
 }
 

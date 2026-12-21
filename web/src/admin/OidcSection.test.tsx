@@ -31,6 +31,7 @@ const failed = (over: Partial<OidcTestResult> = {}): OidcTestResult => ({
   hint: null,
   suggestedIssuer: null,
   endpoints: null,
+  audiences: [],
   ...over,
 });
 
@@ -212,6 +213,7 @@ describe("OidcSection issuer help", () => {
         status: null,
         url: null,
         endSession: true,
+        audiences: ["superhet", "project-1"],
         endpoints: {
           authorization: "https://auth.example/oauth/v2/authorize",
           token: "https://auth.example/oauth/v2/token",
@@ -228,5 +230,6 @@ describe("OidcSection issuer help", () => {
     expect(testOidc.mock.calls[0]?.[0]).toMatchObject({ issuer: "https://auth.example" });
     expect(screen.getByText("https://auth.example/oauth/v2/token")).toBeTruthy();
     expect(screen.getByText("https://auth.example/oidc/v1/end_session")).toBeTruthy();
+    expect(screen.getByText(/audiences superhet, project-1/)).toBeTruthy();
   });
 });

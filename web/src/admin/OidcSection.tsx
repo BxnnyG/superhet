@@ -233,6 +233,7 @@ export function OidcSection({ api }: { api: AdminApi }) {
         hint: null,
         suggestedIssuer: null,
         endpoints: null,
+        audiences: [],
       });
     } finally {
       setTesting(false);
@@ -537,6 +538,14 @@ export function OidcSection({ api }: { api: AdminApi }) {
                     {test.endpoints.endSession ?? "not advertised"}
                   </dd>
                 </dl>
+              )}
+              {test.ok && test.audiences.length > 0 && (
+                <p className="mt-2 text-xs">
+                  ID tokens are accepted with the audiences {test.audiences.join(", ")}. A test has
+                  no token to check, so a mismatch only shows at sign-in; if it says “not a trusted
+                  audience”, add the extra audience (for ZITADEL the project ID) under trusted
+                  audiences.
+                </p>
               )}
             </Alert>
           )}

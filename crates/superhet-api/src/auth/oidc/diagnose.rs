@@ -37,6 +37,9 @@ pub struct Diagnosis {
     pub suggested_issuer: Option<String>,
     /// The endpoints the provider advertised (when discovery worked).
     pub endpoints: Option<Endpoints>,
+    /// The audiences an ID token may carry: the client ID and the configured extra ones. A test
+    /// has no token, so whether a real one fits can only be seen at sign-in.
+    pub audiences: Vec<String>,
 }
 
 impl Diagnosis {
@@ -51,6 +54,7 @@ impl Diagnosis {
             hint: None,
             suggested_issuer: None,
             endpoints: None,
+            audiences: Vec::new(),
         }
     }
 
@@ -72,6 +76,9 @@ impl Diagnosis {
         }
         if self.ok {
             out["end_session"] = json!(self.end_session);
+        }
+        if self.ok {
+            out["audiences"] = json!(self.audiences);
         }
         if let Some(e) = &self.endpoints {
             out["endpoints"] = json!({
@@ -105,6 +112,7 @@ pub async fn diagnose(
     secret: Option<&Secret>,
     allow_http: bool,
 ) -> Diagnosis {
+    let audiences = accepted_audiences(settings);
     let settings = &with_redirect(settings);
     let failure = match Provider::discover(http, settings, secret, allow_http).await {
         Ok(provider) => {
@@ -118,6 +126,7 @@ pub async fn diagnose(
                 hint: None,
                 suggested_issuer: None,
                 endpoints: Some(provider.endpoints().clone()),
+                audiences,
             };
         }
         Err(OidcError::Discovery(failure)) => failure,
@@ -140,7 +149,20 @@ pub async fn diagnose(
         hint: hint.map(|h| h.message),
         suggested_issuer,
         endpoints: None,
+        audiences: Vec::new(),
     }
+}
+
+/// The client ID followed by the configured extra audiences (no duplicates, no blanks).
+fn accepted_audiences(settings: &OidcSettings) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in std::iter::once(&settings.client_id).chain(&settings.trusted_audiences) {
+        let a = a.trim();
+        if !a.is_empty() && !out.iter().any(|o| o == a) {
+            out.push(a.to_owned());
+        }
+    }
+    out
 }
 
 /// What checking an issuer before it is saved came to.
@@ -345,6 +367,15 @@ mod tests {
         let mut draft = settings(&stub.base);
         draft.public_url = String::new();
         assert!(diagnose(&Http::new(), &draft, None, false).await.ok);
+    }
+
+    #[tokio::test]
+    async fn the_test_names_the_audiences_a_token_may_carry() {
+        let stub = Stub::start("", None).await;
+        let mut draft = settings(&stub.base);
+        draft.trusted_audiences = vec!["project-1".to_owned(), "superhet".to_owned()];
+        let got = diagnose(&Http::new(), &draft, None, false).await;
+        assert_eq!(got.to_json()["audiences"], json!(["superhet", "project-1"]));
     }
 
     #[tokio::test]
