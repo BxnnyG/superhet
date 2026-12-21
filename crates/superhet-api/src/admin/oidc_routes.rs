@@ -13,7 +13,8 @@ use superhet_bus::audit::Outcome;
 use super::settings_routes::{changed_keys, store_failed, to_value};
 use super::{AdminState, bad, conflict};
 use crate::access::Principal;
-use crate::auth::oidc::{OidcSettings, Source, diagnose::diagnose, hints};
+use crate::auth::oidc::diagnose::{Verdict, check_issuer, diagnose};
+use crate::auth::oidc::{OidcSettings, Source, hints};
 use crate::auth::{Reply, db_failed, flatten, guard_origin, json_reply, parse_json};
 
 /// The settings document with everything the admin page shows next to it.
@@ -49,11 +50,12 @@ async fn get_inner(state: &AdminState) -> Reply {
     Ok(json_reply(StatusCode::OK, &view(state).await?))
 }
 
-/// `PUT /api/v1/admin/oidc?keep_issuer=true` keeps an issuer that looks like an endpoint URL.
+/// `PUT /api/v1/admin/oidc?force=true` (older name `keep_issuer`) saves the issuer as entered,
+/// without the discovery check and the endpoint-URL refusal.
 #[derive(serde::Deserialize, Default)]
 pub(super) struct PutQuery {
-    #[serde(default)]
-    keep_issuer: bool,
+    #[serde(default, alias = "keep_issuer")]
+    force: bool,
 }
 
 pub(super) async fn put(
@@ -63,7 +65,7 @@ pub(super) async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    flatten(put_inner(&state, &me, &headers, &body, query.keep_issuer).await)
+    flatten(put_inner(&state, &me, &headers, &body, query.force).await)
 }
 
 async fn put_inner(
@@ -71,7 +73,7 @@ async fn put_inner(
     me: &Principal,
     headers: &HeaderMap,
     body: &Bytes,
-    keep_issuer: bool,
+    force: bool,
 ) -> Reply {
     guard_origin(&state.auth, headers)?;
     let db = state.auth.db()?;
@@ -82,20 +84,60 @@ async fn put_inner(
             "OIDC is configured through SUPERHET_OIDC_* environment variables",
         ));
     }
-    let new: OidcSettings = parse_json(headers, body)?;
+    let mut new: OidcSettings = parse_json(headers, body)?;
     new.validate(state.auth.oidc().env.allow_http)
         .map_err(|m| bad(&m))?;
-    // An endpoint URL where the issuer belongs is refused with the likely issuer, so the admin
-    // decides; nothing is rewritten here.
-    if !keep_issuer && let Some(hint) = hints::issuer_hint(&new.issuer) {
-        return Err(json_reply(
-            StatusCode::BAD_REQUEST,
-            &json!({
-                "error": "issuer_is_endpoint",
-                "message": hint.message,
-                "suggested_issuer": hint.suggested,
-            }),
-        ));
+    let mut normalized_from = None;
+    // An enabled configuration must reach its provider, and an endpoint URL where the issuer
+    // belongs is caught even while it is off. Obvious slips (endpoint path, trailing slash) are
+    // corrected once the provider's own document confirms the corrected issuer; anything else
+    // is refused with the reason, so a wrong issuer never gets saved silently.
+    let entered = new.issuer.trim();
+    let endpoint_like = hints::issuer_hint(entered);
+    if !force && !entered.is_empty() && (new.enabled || endpoint_like.is_some()) {
+        let env = &state.auth.oidc().env;
+        match check_issuer(
+            state.auth.oidc().providers.http(),
+            &new,
+            env.client_secret.as_ref(),
+            env.allow_http,
+        )
+        .await
+        {
+            Verdict::Accepted(_) => {}
+            Verdict::Normalised { from, issuer } => {
+                new.issuer = issuer;
+                new.validate(env.allow_http).map_err(|m| bad(&m))?;
+                normalized_from = Some(from);
+            }
+            Verdict::Rejected(found) if new.enabled => {
+                let mut body = found.to_json();
+                body["error"] = json!("discovery_failed");
+                let tried = found.url.as_deref().map_or_else(String::new, |u| {
+                    let status = found
+                        .status
+                        .map_or_else(String::new, |s| format!(" (HTTP {s})"));
+                    format!(" Tried {u}{status}.")
+                });
+                body["message"] = json!(format!(
+                    "Nothing was saved: the provider could not be used with this issuer.{tried} {}",
+                    found.error.as_deref().unwrap_or("Discovery failed.")
+                ));
+                return Err(json_reply(StatusCode::BAD_REQUEST, &body));
+            }
+            Verdict::Rejected(_) => {
+                if let Some(hint) = endpoint_like {
+                    return Err(json_reply(
+                        StatusCode::BAD_REQUEST,
+                        &json!({
+                            "error": "issuer_is_endpoint",
+                            "message": hint.message,
+                            "suggested_issuer": hint.suggested,
+                        }),
+                    ));
+                }
+            }
+        }
     }
     // Password logins may only go away while somebody can still sign in as admin through OIDC.
     let switching_off = new.enabled && !new.local_login;
@@ -129,6 +171,7 @@ async fn put_inner(
         )
         .await;
     let mut body = view(state).await?;
+    body["normalized_from"] = json!(normalized_from);
     // Saved either way; an enabled configuration that cannot discover its provider is reported
     // next to it so the admin sees the problem now, not when the first person fails to sign in.
     body["discovery"] = if new.enabled {
@@ -149,14 +192,24 @@ async fn put_inner(
 
 /// Run discovery against the effective settings, enabled or not, and report what the provider
 /// says. Provider problems are an answer (`ok: false`), not an error status.
-pub(super) async fn test(State(state): State<AdminState>) -> Response {
-    flatten(test_inner(&state).await)
+pub(super) async fn test(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    flatten(test_inner(&state, &headers, &body).await)
 }
 
-async fn test_inner(state: &AdminState) -> Reply {
+async fn test_inner(state: &AdminState, headers: &HeaderMap, body: &Bytes) -> Reply {
     let auth = &state.auth;
-    let (settings, _) = auth.oidc_settings().await;
     let env = &auth.oidc().env;
+    // A body is a draft that is tested without saving it; no body tests what is in effect.
+    let settings: OidcSettings = if body.is_empty() {
+        auth.oidc_settings().await.0
+    } else {
+        guard_origin(auth, headers)?;
+        parse_json(headers, body)?
+    };
     settings.validate(env.allow_http).map_err(|m| bad(&m))?;
     if settings.issuer.trim().is_empty() {
         return Err(bad("issuer is not set"));

@@ -508,6 +508,16 @@ export interface OidcView {
   lastError: OidcLastError | null;
   /** Discovery run right after a save of an enabled configuration (only in the save answer). */
   discovery: OidcTestResult | null;
+  /** The issuer as entered when the server corrected it on save (only in the save answer). */
+  normalizedFrom: string | null;
+}
+
+/** The endpoints a provider advertised in its discovery document. */
+export interface OidcEndpoints {
+  authorization: string;
+  token: string | null;
+  jwks: string;
+  endSession: string | null;
 }
 
 export interface OidcLastError {
@@ -535,6 +545,10 @@ export interface OidcTestResult {
   hint: string | null;
   /** An issuer the provider's own document confirmed; offered, never applied. */
   suggestedIssuer: string | null;
+  /** What the provider advertised (a working discovery only). */
+  endpoints: OidcEndpoints | null;
+  /** Audiences an ID token may carry: the client ID and the configured extra ones. */
+  audiences: string[];
 }
 
 export const DEFAULT_OIDC_SETTINGS: OidcSettings = {
@@ -598,6 +612,7 @@ export function parseOidcView(raw: unknown): OidcView {
     keepLocalLogin: raw.keep_local_login === true,
     lastError: parseOidcLastError(raw.last_error),
     discovery: isJson(raw.discovery) ? parseOidcTest(raw.discovery) : null,
+    normalizedFrom: strOrNull(raw.normalized_from),
   };
 }
 
@@ -647,6 +662,15 @@ export function parseOidcTest(raw: unknown): OidcTestResult {
     url: strOrNull(raw.url),
     hint: strOrNull(raw.hint),
     suggestedIssuer: strOrNull(raw.suggested_issuer),
+    endpoints: isJson(raw.endpoints)
+      ? {
+          authorization: str(raw.endpoints.authorization),
+          token: strOrNull(raw.endpoints.token),
+          jwks: str(raw.endpoints.jwks),
+          endSession: strOrNull(raw.endpoints.end_session),
+        }
+      : null,
+    audiences: strList(raw.audiences),
   };
 }
 
@@ -882,9 +906,9 @@ export interface AdminApi {
   putClientReportPolicy(p: ClientReportPolicy): Promise<ClientReportPolicy>;
   getOidc(signal?: AbortSignal): Promise<OidcView>;
   /** `keepIssuer`: save an issuer that looks like an endpoint URL as entered. */
-  putOidc(s: OidcSettings, opts?: { keepIssuer?: boolean }): Promise<OidcView>;
-  /** Run discovery against the saved settings. */
-  testOidc(): Promise<OidcTestResult>;
+  putOidc(s: OidcSettings, opts?: { force?: boolean }): Promise<OidcView>;
+  /** Run discovery against the given draft (not saved), or the saved settings without one. */
+  testOidc(draft?: OidcSettings): Promise<OidcTestResult>;
 }
 
 export interface SelfApi {
@@ -1016,11 +1040,12 @@ export function createAdminApi(fetchImpl?: FetchLike): AdminApi {
       return parseOidcView((await call("GET", `${ADMIN}/oidc`, undefined, signal)).body);
     },
     async putOidc(s, opts) {
-      const query = opts?.keepIssuer ? "?keep_issuer=true" : "";
+      const query = opts?.force ? "?force=true" : "";
       return parseOidcView((await call("PUT", `${ADMIN}/oidc${query}`, oidcSettingsBody(s))).body);
     },
-    async testOidc() {
-      return parseOidcTest((await call("POST", `${ADMIN}/oidc/test`)).body);
+    async testOidc(draft) {
+      const body = draft ? oidcSettingsBody(draft) : undefined;
+      return parseOidcTest((await call("POST", `${ADMIN}/oidc/test`, body)).body);
     },
     async getLimits(signal) {
       return parseLimits((await call("GET", `${ADMIN}/limits`, undefined, signal)).body);

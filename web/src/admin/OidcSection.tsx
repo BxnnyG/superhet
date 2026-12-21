@@ -168,8 +168,10 @@ export function OidcSection({ api }: { api: AdminApi }) {
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<OidcTestResult | null>(null);
   const [testing, setTesting] = useState(false);
-  /** The server refused an issuer that looks like an endpoint; saving it needs a second click. */
-  const [refusedIssuer, setRefusedIssuer] = useState(false);
+  /** The server refused the issuer (endpoint-shaped, or discovery failed); saving anyway needs a second click. */
+  const [refusal, setRefusal] = useState<"endpoint" | "discovery" | null>(null);
+  /** The issuer as entered, when the server corrected it on save. */
+  const [normalizedFrom, setNormalizedFrom] = useState<string | null>(null);
   /** Discovery result of the last save of an enabled configuration. */
   const [afterSave, setAfterSave] = useState<OidcTestResult | null>(null);
   const s = draft.value;
@@ -183,24 +185,33 @@ export function OidcSection({ api }: { api: AdminApi }) {
       draft.set({ ...s, ...patch });
       setTest(null);
       setAfterSave(null);
-      setRefusedIssuer(false);
+      setRefusal(null);
+      setNormalizedFrom(null);
       setError(null);
     }
   };
 
-  const save = async (keepIssuer = false) => {
+  const save = async (force = false) => {
     if (!s || problem) return;
     setBusy(true);
     setError(null);
-    setRefusedIssuer(false);
+    setRefusal(null);
+    setNormalizedFrom(null);
     try {
-      const view = await api.putOidc(s, { keepIssuer });
+      const view = await api.putOidc(s, { force });
       setSaved(view);
       setAfterSave(view.discovery);
+      setNormalizedFrom(view.normalizedFrom);
       toasts.push({ tone: "success", title: "Single sign-on settings saved" });
     } catch (e) {
       setError(describeHttpError(e));
-      setRefusedIssuer(e instanceof HttpError && e.code === "issuer_is_endpoint");
+      setRefusal(
+        e instanceof HttpError && e.code === "issuer_is_endpoint"
+          ? "endpoint"
+          : e instanceof HttpError && e.code === "discovery_failed"
+            ? "discovery"
+            : null,
+      );
     } finally {
       setBusy(false);
     }
@@ -210,7 +221,7 @@ export function OidcSection({ api }: { api: AdminApi }) {
     setTesting(true);
     setTest(null);
     try {
-      setTest(await api.testOidc());
+      setTest(await api.testOidc(s ?? undefined));
     } catch (e) {
       setTest({
         ok: false,
@@ -221,6 +232,8 @@ export function OidcSection({ api }: { api: AdminApi }) {
         url: null,
         hint: null,
         suggestedIssuer: null,
+        endpoints: null,
+        audiences: [],
       });
     } finally {
       setTesting(false);
@@ -477,15 +490,22 @@ export function OidcSection({ api }: { api: AdminApi }) {
               <p className="mt-1">{describeFailure({ ...afterSave, message: afterSave.error })}</p>
             </Alert>
           )}
-          {refusedIssuer && (
+          {normalizedFrom && (
+            <Alert tone="info">
+              The issuer was corrected from {normalizedFrom} to {view.settings.issuer}. The provider
+              confirmed the corrected address.
+            </Alert>
+          )}
+          {refusal && (
             <Alert tone="warn">
               <p>
-                The issuer was not saved because it looks like an endpoint URL. If it really is the
-                issuer of your provider, save it as entered.
+                {refusal === "endpoint"
+                  ? "The issuer was not saved because it looks like an endpoint URL. If it really is the issuer of your provider, save it as entered."
+                  : "The settings were not saved because the provider cannot be used with this issuer (see the message below). If the provider is only temporarily down, save anyway."}
               </p>
               <p className="mt-2">
                 <Button size="sm" onClick={() => void save(true)} disabled={busy}>
-                  Save as entered
+                  {refusal === "endpoint" ? "Save as entered" : "Save anyway"}
                 </Button>
               </p>
             </Alert>
@@ -503,16 +523,40 @@ export function OidcSection({ api }: { api: AdminApi }) {
               {test.ok
                 ? `The provider answered. Issuer: ${test.issuer ?? ""}. ${test.endSession ? "It supports ending its session on sign-out." : "It does not advertise an end session endpoint, so signing out here leaves the provider session alone."}`
                 : `The provider could not be used: ${describeFailure({ ...test, message: test.error })}`}
+              {test.ok && test.endpoints && (
+                <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                  <dt>Authorization</dt>
+                  <dd className="break-all font-mono">{test.endpoints.authorization}</dd>
+                  <dt>Token</dt>
+                  <dd className="break-all font-mono">
+                    {test.endpoints.token ?? "not advertised"}
+                  </dd>
+                  <dt>Keys</dt>
+                  <dd className="break-all font-mono">{test.endpoints.jwks}</dd>
+                  <dt>End session</dt>
+                  <dd className="break-all font-mono">
+                    {test.endpoints.endSession ?? "not advertised"}
+                  </dd>
+                </dl>
+              )}
+              {test.ok && test.audiences.length > 0 && (
+                <p className="mt-2 text-xs">
+                  ID tokens are accepted with the audiences {test.audiences.join(", ")}. A test has
+                  no token to check, so a mismatch only shows at sign-in; if it says “not a trusted
+                  audience”, add the extra audience (for ZITADEL the project ID) under trusted
+                  audiences.
+                </p>
+              )}
             </Alert>
           )}
           <Card className="sticky bottom-4 z-10 shadow-pop">
             <div className="flex flex-col">
               <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-                <Button onClick={() => void runTest()} disabled={testing || draft.dirty}>
+                <Button onClick={() => void runTest()} disabled={testing || s.issuer.trim() === ""}>
                   {testing ? "Testing…" : "Test connection"}
                 </Button>
                 <span className="text-xs text-fg-subtle">
-                  {draft.dirty ? "Save first, the test uses the saved settings." : ""}
+                  {draft.dirty ? "Tests the settings above, saved or not." : ""}
                 </span>
               </div>
               {!readOnly && (
