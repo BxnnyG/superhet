@@ -43,9 +43,13 @@ pub struct Controller {
     scan_view: Mutex<Option<serde_json::Value>>,
     /// An exclusive claim took the device from the scanner.
     scan_preempt: AtomicBool,
+    /// The band survey's hooks (`survey.rs`): it holds no lock, it gives way to users.
+    survey: survey::SurveyGate,
 }
 
 mod scan;
+mod survey;
+pub use survey::{Busy, RetuneError};
 
 /// An exclusive claim: who holds it, until when, and what to go back to.
 struct Claim {
@@ -162,6 +166,7 @@ impl Controller {
             claim: Mutex::new(None),
             scan_view: Mutex::new(None),
             scan_preempt: AtomicBool::new(false),
+            survey: survey::SurveyGate::default(),
         }
     }
 
@@ -210,6 +215,7 @@ impl Controller {
             return Err(CtlError::new(ErrorCode::Invalid, "invalid claim request"));
         }
         let mut locks = self.gate();
+        self.survey.user_action(true);
         let mut claim = self.claim_slot();
         if let Some(held) = claim.as_mut() {
             if held.id != request.id {
@@ -354,7 +360,7 @@ impl Controller {
             self.overload.get(),
             crate::metrics::global().device_dropped_blocks()
                 + crate::metrics::global().vfo_dropped_blocks(),
-            self.scan_view_json().as_ref(),
+            (self.scan_view_json().as_ref(), self.survey.view().as_ref()),
         )
         .into();
         self.state.send_if_modified(|current| {
@@ -388,6 +394,8 @@ impl Controller {
     /// either way, because after a device error the hardware may be half-way applied.
     pub fn tune(&self, request: &TuneRequest) -> Result<Arc<str>, CtlError> {
         let locks = self.gate();
+        self.survey
+            .user_action(request.center_hz.is_some() || request.sample_rate.is_some());
         let current = self.control.state();
         if locks.is_locked()
             && (request.center_hz.is_some_and(|c| c != current.center_hz)
@@ -436,6 +444,7 @@ impl Controller {
     /// Apply a lock request (idempotent) and return the new state.
     pub fn change_lock(&self, request: &LockRequest) -> Arc<str> {
         let mut locks = self.gate();
+        self.survey.user_action(false);
         let changed = match request {
             LockRequest::Acquire { id, name } if id == "user" && name.is_none() => {
                 locks.acquire(Holder::user())
@@ -461,6 +470,7 @@ impl Controller {
     /// Validation errors of the request; see `docs/api-devices.md`.
     pub fn vfo(&self, command: &str, payload: &[u8]) -> Result<Vec<u8>, CtlError> {
         let locks = self.gate();
+        self.survey.user_action(true);
         let before = self.control.state();
         let rate = before.sample_rate;
         let (affected, moved) = match command {
@@ -543,6 +553,7 @@ impl Controller {
     /// `invalid` for a malformed profile or an unrealisable VFO, `locked` if the profile moves
     /// the tuning while a lock is held, `unsupported`/`device` from the device.
     pub fn load_profile(&self, payload: &[u8]) -> Result<Arc<str>, CtlError> {
+        self.survey.user_action(true);
         let wire: LoadWire = serde_json::from_slice(payload)
             .map_err(|e| CtlError::invalid(format!("malformed request: {e}")))?;
         if wire.v != VERSION {

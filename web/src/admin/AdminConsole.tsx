@@ -12,6 +12,7 @@ import { PHONE_QUERY, useMediaQuery } from "../shell/useMediaQuery";
 import {
   ActivityIcon,
   ArchiveIcon,
+  SignalIcon,
   ArrowLeftIcon,
   Badge,
   BanIcon,
@@ -61,6 +62,7 @@ import { ShareLinksSection } from "./ShareLinksSection";
 import { UpdatesSection } from "./UpdatesSection";
 import { useAvailableUpdate } from "../shell/useVersion";
 import { UsersSection } from "./UsersSection";
+import { SurveySection } from "../survey/SurveySection";
 
 interface NavItem {
   id: string;
@@ -75,6 +77,7 @@ export const ADMIN_SECTIONS: readonly NavItem[] = [
   { id: "bans", label: "Address bans", Icon: BanIcon },
   { id: "devices", label: "Device access", Icon: LockIcon },
   { id: "plugins", label: "Plugins", Icon: PlugIcon },
+  { id: "survey", label: "Band survey", Icon: SignalIcon },
   { id: "decoder-history", label: "Decoder history", Icon: SearchIcon },
   { id: "adsb-data", label: "ADS-B data", Icon: PlaneIcon },
   { id: "notifications", label: "Notifications", Icon: BellIcon },
@@ -326,6 +329,8 @@ function SectionBody({
       return <BackupSection />;
     case "updates":
       return <UpdatesSection />;
+    case "survey":
+      return <SurveySection deviceApi={deviceApi} />;
     default:
       return null;
   }

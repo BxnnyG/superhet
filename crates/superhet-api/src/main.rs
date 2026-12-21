@@ -244,6 +244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let web = web::Web::from_env().with_shares(Arc::clone(auth.share_links()));
     maintenance::spawn(auth.clone(), devices.clone());
+    admin::survey::spawn_presence(devices.clone());
     // Trims the weather gallery to its quota and refreshes element sets the admin allowed.
     weather::WeatherState::new(devices.clone(), db.clone()).spawn_background();
     share::spawn_upkeep(auth.clone(), devices.clone());

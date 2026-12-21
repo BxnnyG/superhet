@@ -3461,6 +3461,7 @@ dependencies = [
  "superhet-plugin-protocol",
  "superhet-recording",
  "superhet-satpass",
+ "superhet-survey",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -3513,6 +3514,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sqlx",
+ "superhet-survey",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -3637,11 +3639,23 @@ dependencies = [
  "superhet-bus",
  "superhet-device",
  "superhet-dsp",
+ "superhet-plugin-adapters",
+ "superhet-survey",
  "thiserror 2.0.21",
  "tokio",
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "superhet-survey"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "serde",
+ "serde_json",
+ "superhet-dsp",
 ]
 
 [[package]]
@@ -3677,6 +3691,7 @@ dependencies = [
  "superhet-bus",
  "superhet-db",
  "superhet-notify",
+ "superhet-survey",
  "tokio",
  "tower",
  "tracing",

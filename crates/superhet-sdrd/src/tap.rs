@@ -33,6 +33,8 @@ struct Entry {
 pub struct TapShared {
     entries: Mutex<Vec<Entry>>,
     generation: AtomicU64,
+    /// The band survey's in-process consumer of IQ blocks (decoder sync probes).
+    pub probe: crate::survey::probe::ProbeFeed,
 }
 
 impl TapShared {
@@ -109,7 +111,6 @@ impl TapShared {
     }
 
     /// Number of taps.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.lock().len()
     }

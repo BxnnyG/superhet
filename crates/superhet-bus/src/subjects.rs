@@ -21,6 +21,8 @@ pub const ALL_RDS: &str = "sh.v1.dev.*.rds.>";
 pub const ALL_TONES: &str = "sh.v1.dev.*.tones.>";
 /// Wildcard matching the scanner hits of every device.
 pub const ALL_SCANNER_HITS: &str = "sh.v1.dev.*.scanner.hit";
+/// Wildcard matching the band survey reports of every device.
+pub const ALL_SURVEY_REPORTS: &str = "sh.v1.dev.*.survey.report";
 /// Wildcard matching the plugin input taps of every device.
 pub const ALL_TAP: &str = "sh.v1.dev.*.tap.>";
 /// Wildcard matching every plugin event.
@@ -139,6 +141,27 @@ pub fn ctl_scanner(device: &str, action: &str) -> Result<String, InvalidToken> {
 pub fn scanner_hit(device: &str) -> Result<String, InvalidToken> {
     check(device)?;
     Ok(format!("{PREFIX}.dev.{device}.scanner.hit"))
+}
+
+/// Band survey control subject: `sh.v1.dev.<dev>.ctl.survey.<action>` with `action` one of
+/// `start`, `stop`, `status`, `presence`.
+///
+/// # Errors
+/// Fails if a token is invalid.
+pub fn ctl_survey(device: &str, action: &str) -> Result<String, InvalidToken> {
+    check(device)?;
+    check(action)?;
+    Ok(format!("{PREFIX}.dev.{device}.ctl.survey.{action}"))
+}
+
+/// Band survey report subject: `sh.v1.dev.<dev>.survey.report` (JSON, core NATS; the worker
+/// aggregates it into the survey tables).
+///
+/// # Errors
+/// Fails if `device` is not a valid token.
+pub fn survey_report(device: &str) -> Result<String, InvalidToken> {
+    check(device)?;
+    Ok(format!("{PREFIX}.dev.{device}.survey.report"))
 }
 
 /// Profile subject: `sh.v1.dev.<dev>.ctl.profile.<action>` with `action` `load`.
