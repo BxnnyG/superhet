@@ -475,6 +475,8 @@ export interface OidcSettings {
   adminGroups: string[];
   operatorGroups: string[];
   listenerGroups: string[];
+  /** ID token audiences accepted besides the client id. */
+  trustedAudiences: string[];
   /** "" (refuse users no group matches), "listener", "operator" or "admin". */
   defaultRole: "" | Role;
   autoProvision: boolean;
@@ -547,6 +549,7 @@ export const DEFAULT_OIDC_SETTINGS: OidcSettings = {
   adminGroups: [],
   operatorGroups: [],
   listenerGroups: [],
+  trustedAudiences: [],
   defaultRole: "",
   autoProvision: false,
   linkByEmail: false,
@@ -576,6 +579,7 @@ export function parseOidcView(raw: unknown): OidcView {
       adminGroups: strList(o.admin_groups),
       operatorGroups: strList(o.operator_groups),
       listenerGroups: strList(o.listener_groups),
+      trustedAudiences: strList(o.trusted_audiences),
       defaultRole: (role as Role | undefined) ?? "",
       autoProvision: o.auto_provision === true,
       linkByEmail: o.link_by_email === true,
@@ -621,6 +625,7 @@ export function oidcSettingsBody(s: OidcSettings): Json {
     admin_groups: s.adminGroups,
     operator_groups: s.operatorGroups,
     listener_groups: s.listenerGroups,
+    trusted_audiences: s.trustedAudiences,
     default_role: s.defaultRole,
     auto_provision: s.autoProvision,
     link_by_email: s.linkByEmail,
