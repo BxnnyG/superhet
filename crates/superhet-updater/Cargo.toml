@@ -1,0 +1,31 @@
+[package]
+name = "superhet-updater"
+description = "Optional privileged helper that applies Superhet updates through Docker Compose (ADR-0037)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "superhet-updater"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+superhet-buildinfo.workspace = true
+tokio = { workspace = true, features = ["time", "fs", "io-util", "process"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+tower.workspace = true
+http-body-util.workspace = true
+
+[lints]
+workspace = true

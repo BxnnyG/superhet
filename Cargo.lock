@@ -3454,6 +3454,7 @@ dependencies = [
  "sha2 0.11.1",
  "sqlx",
  "superhet-backup",
+ "superhet-buildinfo",
  "superhet-bus",
  "superhet-db",
  "superhet-notify",
@@ -3490,6 +3491,10 @@ dependencies = [
  "uuid",
  "zip",
 ]
+
+[[package]]
+name = "superhet-buildinfo"
+version = "0.1.0"
 
 [[package]]
 name = "superhet-bus"
@@ -3587,6 +3592,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "superhet-buildinfo",
  "superhet-bus",
  "superhet-db",
  "superhet-plugin-protocol",
@@ -3639,6 +3645,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "superhet-updater"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "superhet-buildinfo",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "superhet-worker"
 version = "0.1.0"
 dependencies = [
@@ -3649,6 +3673,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "superhet-backup",
+ "superhet-buildinfo",
  "superhet-bus",
  "superhet-db",
  "superhet-notify",

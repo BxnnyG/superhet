@@ -16,6 +16,7 @@ mod report;
 mod sessions;
 mod settings_routes;
 mod share_links;
+mod updates;
 mod users;
 
 use std::sync::Arc;
@@ -43,6 +44,7 @@ const MAX_EXPORTS: usize = 2;
 pub struct AdminState {
     pub(crate) auth: AuthState,
     pub(crate) devices: DevicesState,
+    pub(crate) updates: crate::updates::Updates,
     /// Decoder history exports running at once are capped (each holds a database connection
     /// between pages and a client's attention for minutes).
     pub(crate) exports: Arc<Semaphore>,
@@ -51,10 +53,11 @@ pub struct AdminState {
 impl AdminState {
     /// Create the state from the auth layer and the device routes' state (for VFO lookups).
     #[must_use]
-    pub fn new(auth: AuthState, devices: DevicesState) -> Self {
+    pub fn new(auth: AuthState, devices: DevicesState, updates: crate::updates::Updates) -> Self {
         Self {
             auth,
             devices,
+            updates,
             exports: Arc::new(Semaphore::new(MAX_EXPORTS)),
         }
     }
@@ -138,6 +141,17 @@ pub fn router(state: AdminState) -> Router {
             "/api/v1/admin/decoder-history/{id}",
             get(decoder_history::detail),
         )
+        .route("/api/v1/admin/updates", get(updates::get))
+        .route(
+            "/api/v1/admin/updates/settings",
+            axum::routing::put(updates::put_settings).layer(limit),
+        )
+        .route("/api/v1/admin/updates/check", post(updates::check))
+        .route(
+            "/api/v1/admin/updates/apply",
+            post(updates::apply).layer(limit),
+        )
+        .route("/api/v1/admin/updates/job", get(updates::job))
         .route("/api/v1/admin/audit", get(audit_routes::query))
         .route("/api/v1/admin/audit/export", get(audit_routes::export))
         .route(

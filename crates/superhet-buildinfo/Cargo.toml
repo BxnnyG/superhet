@@ -1,0 +1,13 @@
+[package]
+name = "superhet-buildinfo"
+description = "Version, git revision and build date baked into the Superhet binaries at image build time."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

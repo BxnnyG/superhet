@@ -33,6 +33,7 @@ mod settings;
 mod share;
 mod state_ws;
 mod tiles;
+mod updates;
 mod view;
 mod weather;
 mod web;
@@ -72,6 +73,8 @@ fn app(
     let panel_assets = plugin_ui::router(devices.clone());
     let adsb_state = adsb::AdsbState::new(devices.clone(), deps.db.clone());
     aircraft_auto::spawn(adsb_state.clone(), deps.db.clone());
+    let updates = updates::Updates::from_env(deps.db.clone());
+    updates::spawn(updates.clone());
     let protected = Router::new()
         .merge(ws::router(ws))
         .merge(audio_ws::router(audio))
@@ -96,6 +99,7 @@ fn app(
         .merge(admin::router(admin::AdminState::new(
             auth.clone(),
             devices.clone(),
+            updates,
         )))
         .merge(plugins::router(devices.clone()))
         .merge(map::router())
@@ -116,6 +120,7 @@ fn app(
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .with_state(deps)
+        .route("/api/v1/version", get(version))
         .merge(panel_assets)
         .merge(share::router(share))
         .merge(auth::router(auth.clone()))
@@ -123,6 +128,15 @@ fn app(
         .layer(middleware::from_fn_with_state(web, web::layer));
     // Outermost: banned addresses are turned away before login, guest entry and WS upgrades.
     auth::ban_gate(router, auth)
+}
+
+/// Public on purpose (the UI polls it while the api restarts after an update): the version and
+/// nothing else. Revision, build date and release status are admin-only (`/api/v1/admin/updates`).
+async fn version() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({"version": superhet_buildinfo::current().version})),
+    )
 }
 
 async fn healthz() -> &'static str {
@@ -206,6 +220,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen = std::env::var("SUPERHET_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
     let addr: SocketAddr = listen.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    {
+        let build = superhet_buildinfo::current();
+        tracing::info!(
+            version = build.version,
+            revision = build.short_sha(),
+            built = build.build_date,
+            "superhet-api starting"
+        );
+    }
     tracing::info!(%addr, "superhet-api listening");
     if let Some(metrics_addr) =
         metrics::listen_addr(std::env::var(metrics::ENV_LISTEN).ok().as_deref())?

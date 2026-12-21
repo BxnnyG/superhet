@@ -127,7 +127,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen = std::env::var("SUPERHET_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
     let addr: SocketAddr = listen.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, "superhet-pluginhost listening");
+    let build = superhet_buildinfo::current();
+    tracing::info!(
+        version = build.version,
+        revision = build.short_sha(),
+        built = build.build_date,
+        %addr,
+        "superhet-pluginhost listening"
+    );
     axum::serve(listener, app(supervisor.clone()))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
