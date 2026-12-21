@@ -17,6 +17,7 @@ import {
   BanIcon,
   BellIcon,
   Button,
+  DownloadIcon,
   ChevronDownIcon,
   GlobeIcon,
   LinkIcon,
@@ -57,6 +58,8 @@ import { OidcSection } from "./OidcSection";
 import { PluginsSection } from "./PluginsSection";
 import { SessionsSection } from "./SessionsSection";
 import { ShareLinksSection } from "./ShareLinksSection";
+import { UpdatesSection } from "./UpdatesSection";
+import { useAvailableUpdate } from "../shell/useVersion";
 import { UsersSection } from "./UsersSection";
 
 interface NavItem {
@@ -82,6 +85,7 @@ export const ADMIN_SECTIONS: readonly NavItem[] = [
   { id: "audit-settings", label: "Audit settings", Icon: ShieldIcon },
   { id: "limits", label: "Limits", Icon: SlidersIcon },
   { id: "backup", label: "Backup", Icon: ArchiveIcon },
+  { id: "updates", label: "About and updates", Icon: DownloadIcon },
 ];
 
 export function sectionPath(id: string): string {
@@ -121,6 +125,7 @@ export default function AdminConsole({
   const deviceApi = useMemo(() => injectedDevices ?? createDeviceListApi(), [injectedDevices]);
   const historyApi = useMemo(() => injectedHistory ?? createHistoryApi(), [injectedHistory]);
   const auth = useAuth();
+  const updateAvailable = useAvailableUpdate(true) !== null;
   const current = resolveSection(section);
   // Phones: the 15 sections are a list behind one button naming the current one.
   const phone = !useMediaQuery(PHONE_QUERY);
@@ -204,6 +209,11 @@ export default function AdminConsole({
                   <NavLink href={sectionPath(id)} active={active} onGo={() => setNavOpen(false)}>
                     <Icon size={16} className="shrink-0" />
                     <span>{label}</span>
+                    {id === "updates" && updateAvailable && (
+                      <Badge tone="accent" className="ml-auto">
+                        Update
+                      </Badge>
+                    )}
                   </NavLink>
                 </li>
               );
@@ -314,6 +324,8 @@ function SectionBody({
       return <LimitsSection api={api} />;
     case "backup":
       return <BackupSection />;
+    case "updates":
+      return <UpdatesSection />;
     default:
       return null;
   }

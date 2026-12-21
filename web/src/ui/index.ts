@@ -11,6 +11,7 @@ export { FrequencyReadout } from "./FrequencyReadout";
 export { IconButton } from "./IconButton";
 export * from "./icons";
 export { Logo } from "./Logo";
+export { MarkdownLite } from "./markdownLite";
 export { Meter, type MeterTick } from "./Meter";
 export { NumberField } from "./NumberField";
 export { Panel, Section } from "./Section";
