@@ -12,7 +12,7 @@ Optional single sign-on next to the local accounts; design in ADR-0019. Off by d
 
 The issuer is the base address under which the provider publishes its discovery document: Superhet requests `<issuer>/.well-known/openid-configuration` and the document's own `issuer` field must equal what you entered, character for character (so a trailing slash matters). It is **not** the authorization, token or discovery URL. Nothing is guessed at login time; a wrong issuer only fails there. Written from the providers' documentation, not verified against live installations (see `docs/oidc-providers.md`).
 
-- **ZITADEL**: the domain of the instance, `https://auth.example` (no path). `https://auth.example/oauth/v2/authorize` is the authorization endpoint and is *not* the issuer.
+- **ZITADEL**: the domain of the instance, `https://auth.example` (no path). `https://auth.example/oauth/v2/authorize` is the authorization endpoint and is *not* the issuer. ZITADEL also puts the project id into the ID token audience next to the client id; add that project id under **Extra trusted audiences** (`trusted_audiences`, env `SUPERHET_OIDC_TRUSTED_AUDIENCES`, comma separated), or logins fail with "is not a trusted audience".
 - **Authentik**: per application, `https://authentik.example/application/o/<slug>/` with the trailing slash, shown as "OpenID Configuration Issuer" on the provider page. `.../application/o/authorize/` is shared by all applications and is not an issuer.
 - **Keycloak**: per realm, `https://keycloak.example/realms/<realm>` (older versions `/auth/realms/<realm>`). `.../protocol/openid-connect/auth` is an endpoint of that realm.
 - **Pocket ID**: the address of the instance, `https://id.example` (no path).

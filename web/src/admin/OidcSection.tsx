@@ -295,6 +295,12 @@ export function OidcSection({ api }: { api: AdminApi }) {
                     onUse={(issuer) => update({ issuer })}
                   />
                 )}
+                <ListField
+                  label="Extra trusted audiences"
+                  hint="Only when the provider lists more than the client ID in the token audience. ZITADEL adds the project ID; enter it here."
+                  value={s.trustedAudiences}
+                  onChange={(trustedAudiences) => update({ trustedAudiences })}
+                />
                 <TextField
                   label="Public URL of this instance"
                   placeholder="https://sdr.example.org"

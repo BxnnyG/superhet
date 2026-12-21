@@ -13,6 +13,7 @@ mod notifications;
 mod plugin_events;
 mod recorder;
 mod scanner_events;
+mod survey;
 
 use std::net::SocketAddr;
 
@@ -88,6 +89,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .map(|pool| tokio::spawn(backup::run(pool, stop_rx.clone())));
 
+    // Band survey: aggregates the daemons' reports and runs the schedules.
+    let survey_retention =
+        survey::retention_days(std::env::var(survey::ENV_RETENTION_DAYS).ok().as_deref())?;
+    let survey_task = match (&db, &nats) {
+        (Some(pool), Some(client)) => {
+            let (pool, client, mut stop) = (pool.clone(), client.clone(), stop_rx.clone());
+            Some(tokio::spawn(async move {
+                let wait = async move {
+                    let _ = stop.wait_for(|stopped| *stopped).await;
+                };
+                survey::run(pool, client, survey_retention, wait).await;
+            }))
+        }
+        _ => None,
+    };
+
     let recorder = match (db, nats) {
         (Some(pool), Some(client)) => {
             let plugin_events = {
@@ -138,6 +155,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = task.await;
     }
     if let Some(task) = backups {
+        let _ = task.await;
+    }
+    if let Some(task) = survey_task {
         let _ = task.await;
     }
     Ok(())

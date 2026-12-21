@@ -84,6 +84,10 @@ pub struct OidcSettings {
     /// Accept the provider's back-channel logout requests, which end the matching Superhet
     /// sessions.
     pub backchannel_logout: bool,
+    /// Extra ID token audiences accepted besides the client id. Some providers (ZITADEL puts
+    /// the project id there) list more than one audience; OIDC Core 3.1.3.7 says a client
+    /// rejects audiences it does not trust, so they have to be named here.
+    pub trusted_audiences: Vec<String>,
 }
 
 impl Default for OidcSettings {
@@ -100,6 +104,7 @@ impl Default for OidcSettings {
             admin_groups: Vec::new(),
             operator_groups: Vec::new(),
             listener_groups: Vec::new(),
+            trusted_audiences: Vec::new(),
             default_role: String::new(),
             auto_provision: false,
             link_by_email: false,
@@ -197,6 +202,7 @@ impl OidcSettings {
         check_list("admin_groups", &self.admin_groups)?;
         check_list("operator_groups", &self.operator_groups)?;
         check_list("listener_groups", &self.listener_groups)?;
+        check_list("trusted_audiences", &self.trusted_audiences)?;
         if !self.default_role.is_empty() && Role::parse(&self.default_role).is_none() {
             return Err("default_role must be admin, operator, listener or empty".to_owned());
         }
@@ -431,6 +437,9 @@ impl OidcEnv {
             }
             if let Some(v) = var("SUPERHET_OIDC_LISTENER_GROUPS") {
                 s.listener_groups = split_list(&v, false);
+            }
+            if let Some(v) = var("SUPERHET_OIDC_TRUSTED_AUDIENCES") {
+                s.trusted_audiences = split_list(&v, false);
             }
             if let Some(v) = var("SUPERHET_OIDC_DEFAULT_ROLE") {
                 s.default_role = v.to_ascii_lowercase();

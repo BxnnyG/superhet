@@ -193,6 +193,8 @@ pub struct Provider {
     client: Client,
     issuer: String,
     client_id: String,
+    /// Audiences accepted in ID tokens besides the client id.
+    trusted_audiences: Vec<String>,
     /// The provider's `end_session_endpoint`, if it advertises one (RP-initiated logout).
     end_session: Option<Url>,
     /// The key set the provider published at discovery (back-channel logout tokens).
@@ -316,6 +318,11 @@ impl Provider {
             client,
             issuer,
             client_id,
+            trusted_audiences: settings
+                .trusted_audiences
+                .iter()
+                .map(|a| a.trim().to_owned())
+                .collect(),
             end_session,
             jwks,
             endpoints,
@@ -382,8 +389,13 @@ impl Provider {
             .id_token()
             .ok_or_else(|| OidcError::Token("the response has no id_token".to_owned()))?;
         let nonce = Nonce::new(nonce.to_owned());
+        let trusted = &self.trusted_audiences;
+        let verifier = self
+            .client
+            .id_token_verifier()
+            .set_other_audience_verifier_fn(|aud| trusted.iter().any(|t| t == aud.as_str()));
         let claims = id_token
-            .claims(&self.client.id_token_verifier(), &nonce)
+            .claims(&verifier, &nonce)
             .map_err(|e| OidcError::Token(chain(&e)))?;
         let subject = claims.subject().as_str().to_owned();
         let issuer = claims.issuer().as_str().to_owned();

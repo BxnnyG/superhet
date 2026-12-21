@@ -82,3 +82,5 @@ bookmarks with a group or those marked for scanning, channel plan), settings, st
 channel, Start/Stop, Pause/Resume, Skip, Lock out, lockout list and the hit list (click tunes the
 active VFO). Keys: `G` start/stop (repeats the last scan), `P` pause/resume, `K` skip, `L` lock
 out the held channel. The settings and the last scan are remembered in the browser.
+
+See also the band survey (`docs/band-survey.md`): it reuses the same spectrum frames to sweep the whole tuning range while the device is idle and gives the device back at once when a user (or this scanner) wants it.
