@@ -186,6 +186,16 @@ fn bookmark(row: &sqlx::postgres::PgRow) -> Result<Bookmark, sqlx::Error> {
     })
 }
 
+/// Column list shared by the single-row and the multi-row insert ([`push_new`] must follow it).
+const INSERT_COLUMNS: &str = "INSERT INTO superhet.bookmarks \
+    (name, freq_hz, mode, bandwidth_hz, tags, color, notes, squelch_db, squelch_auto, step_hz, \
+     tone_mode, ctcss_hz, dcs_code, dcs_polarity, digital_protocol, digital_timeslot, \
+     digital_talkgroup, digital_colour_code, digital_mcc, digital_mnc, digital_decoder, \
+     group_id, favourite, scan_include, scan_priority, scan_dwell_ms) ";
+
+/// Rows per multi-row insert: 26 binds each, far below PostgreSQL's 65 535 parameter limit.
+const INSERT_CHUNK: usize = 1000;
+
 const INSERT: &str = "INSERT INTO superhet.bookmarks \
     (name, freq_hz, mode, bandwidth_hz, tags, color, notes, squelch_db, squelch_auto, step_hz, \
      tone_mode, ctcss_hz, dcs_code, dcs_polarity, digital_protocol, digital_timeslot, \
@@ -233,6 +243,41 @@ fn bind_new<'q>(query: Query<'q>, new: &'q NewBookmark) -> Query<'q> {
         .bind(new.scan_include)
         .bind(new.scan_priority)
         .bind(new.scan_dwell_ms)
+}
+
+/// The values of one row of [`INSERT_COLUMNS`], in the same order and types as [`bind_new`].
+fn push_new(
+    mut row: sqlx::query_builder::Separated<'_, sqlx::Postgres, &'static str>,
+    new: &NewBookmark,
+) {
+    let d = new.digital.as_ref();
+    row.push_bind(&new.name)
+        .push_bind(new.freq_hz)
+        .push_bind(new.mode.as_deref())
+        .push_bind(new.bandwidth_hz)
+        .push_bind(&new.tags)
+        .push_bind(new.color.as_deref())
+        .push_bind(new.notes.as_deref())
+        .push_bind(new.squelch_db)
+        .push_bind(new.squelch_auto)
+        .push_bind(new.step_hz)
+        .push_bind(new.tone_mode.as_deref())
+        .push_bind(new.ctcss_hz)
+        .push_bind(new.dcs_code)
+        .push_bind(new.dcs_polarity.as_deref())
+        .push_bind(d.map(|d| d.protocol.as_str()))
+        .push_bind(d.and_then(|d| d.timeslot))
+        .push_bind(d.and_then(|d| d.talkgroup))
+        .push_bind(d.and_then(|d| d.colour_code))
+        .push_bind(d.and_then(|d| d.mcc))
+        .push_bind(d.and_then(|d| d.mnc))
+        .push_bind(d.and_then(|d| d.decoder_plugin_id.as_deref()))
+        .push_bind(new.group_id.as_deref())
+        .push_unseparated("::uuid")
+        .push_bind(new.favourite)
+        .push_bind(new.scan_include)
+        .push_bind(new.scan_priority)
+        .push_bind(new.scan_dwell_ms);
 }
 
 /// All bookmarks, by frequency.
@@ -298,10 +343,12 @@ pub async fn create_many(
             .execute(&mut *tx)
             .await?;
     }
-    for item in items {
-        bind_new(sqlx::query(INSERT), item)
-            .execute(&mut *tx)
-            .await?;
+    // Multi-row statements: one round trip per chunk instead of one per row (a full table of
+    // 10 000 bookmarks took seconds, and far longer on a loaded host).
+    for chunk in items.chunks(INSERT_CHUNK) {
+        let mut insert = sqlx::QueryBuilder::<sqlx::Postgres>::new(INSERT_COLUMNS);
+        insert.push_values(chunk, push_new);
+        insert.build().execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(items.len())

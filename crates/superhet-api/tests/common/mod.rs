@@ -94,17 +94,40 @@ impl Drop for Proc {
 
 /// A TCP port that no other test (in this or any concurrently running test binary) hands out.
 ///
-/// Asking the OS for port 0 and releasing it again is racy: the service under test needs a while
-/// to start (migrations first) and binds late, so two tests can be given the same port and one
-/// would talk to the other's server. Every candidate is therefore claimed with an advisory lock
-/// file that is held until the test process exits.
+/// Asking the OS for port 0 and releasing it again is racy twice over. The service under test
+/// needs a while to start (migrations first) and binds late, so
+///  - two tests can be given the same port and one would talk to the other's server, and
+///  - the kernel itself may reuse the port in the meantime for an outgoing connection (every
+///    database or HTTP client socket draws its source port from the same ephemeral pool) or for
+///    another `bind(0)`; the service then fails to bind and exits, and `/readyz` never answers.
+///
+/// Ports are therefore drawn from below the kernel's ephemeral range, which nothing allocates
+/// implicitly, and each candidate is claimed with an advisory lock file that is held until the
+/// test process exits.
 pub fn free_port() -> u16 {
+    use std::hash::{BuildHasher, Hasher};
     static CLAIMED: std::sync::Mutex<Vec<std::fs::File>> = std::sync::Mutex::new(Vec::new());
+    // `/proc/sys/net/ipv4/ip_local_port_range` is "low high"; fall back to the Linux default.
+    let ephemeral_low: u16 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|r| r.split_whitespace().next()?.parse().ok())
+        .unwrap_or(32768);
+    const FLOOR: u16 = 20_000;
+    let ceiling = ephemeral_low.saturating_sub(1);
     loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("free port")
-            .port();
+        let port = if ceiling > FLOOR {
+            let random = std::hash::RandomState::new().build_hasher().finish();
+            FLOOR + u16::try_from(random % u64::from(ceiling - FLOOR)).unwrap_or(0)
+        } else {
+            // No room below the ephemeral range: the old, racy way is all that is left.
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .expect("free port")
+                .port()
+        };
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+            continue;
+        }
         let path = std::env::temp_dir().join(format!("superhet-test-port-{port}.lock"));
         let Ok(file) = std::fs::OpenOptions::new()
             .create(true)
@@ -160,7 +183,9 @@ impl Reply {
 pub fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
+        // Only a guard against a hung server: a 10 000-row answer takes seconds, not milliseconds,
+        // when the whole workspace's tests share a loaded machine.
+        .set_read_timeout(Some(Duration::from_secs(90)))
         .expect("timeout");
     let mut request = format!(
         "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n",
@@ -223,11 +248,28 @@ pub fn readyz_status(port: u16) -> Option<u16> {
 }
 
 pub async fn wait_ready(port: u16, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while readyz_status(port) != Some(200) {
-        assert!(Instant::now() < deadline, "{what} /readyz never became 200");
+        assert!(
+            Instant::now() < deadline,
+            "{what} /readyz never became 200; its output:\n{}",
+            api_log_tail(port)
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Where `spawn_api` keeps the output of the API listening on `port`.
+fn api_log_path(port: u16) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("superhet-test-api-{port}.log"))
+}
+
+/// The last lines the API on `port` wrote, for failure messages (a process that could not bind
+/// its port or reach the database says so here and nowhere else).
+pub fn api_log_tail(port: u16) -> String {
+    let log = std::fs::read_to_string(api_log_path(port)).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
 /// Spawn the API under test with the database and the fixed setup token; callers add more
@@ -238,9 +280,13 @@ pub fn spawn_api(db_url: &str, configure: impl FnOnce(&mut Command)) -> (Proc, u
     command
         .env("SUPERHET_LISTEN", format!("127.0.0.1:{port}"))
         .env("SUPERHET_DATABASE_URL", db_url)
-        .env("SUPERHET_SETUP_TOKEN", SETUP_TOKEN)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .env("SUPERHET_SETUP_TOKEN", SETUP_TOKEN);
+    // Keep the output (tracing goes to stdout, a failed start to stderr) for `wait_ready`'s
+    // failure message; discard it if the file is not writable.
+    match std::fs::File::create(api_log_path(port)).and_then(|log| Ok((log.try_clone()?, log))) {
+        Ok((out, err)) => command.stdout(Stdio::from(out)).stderr(Stdio::from(err)),
+        Err(_) => command.stdout(Stdio::null()).stderr(Stdio::null()),
+    };
     configure(&mut command);
     (Proc(command.spawn().expect("spawn api")), port)
 }

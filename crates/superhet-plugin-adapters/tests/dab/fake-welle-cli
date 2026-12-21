@@ -59,8 +59,12 @@ def read_iq():
             return
         received[0] += len(data)
         if log_dir:
-            with open(os.path.join(log_dir, "iq-bytes"), "w") as f:
+            # Replace atomically: opening with "w" truncates first, and the test, reading in
+            # between, saw an empty file.
+            tmp = os.path.join(log_dir, "iq-bytes.tmp")
+            with open(tmp, "w") as f:
                 f.write(str(received[0]))
+            os.replace(tmp, os.path.join(log_dir, "iq-bytes"))
 
 
 threading.Thread(target=read_iq, daemon=True).start()

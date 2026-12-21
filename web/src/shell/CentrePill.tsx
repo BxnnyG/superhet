@@ -128,7 +128,7 @@ export function CentrePill({ r }: { r: Receiver }) {
           }
           aria-label={`Centre ${centerHz === null ? "unknown" : formatFrequency(centerHz).slice(0, -4)}${locked ? ", locked" : ""}${overload ? ", ADC overload, reduce gain" : ""}${dropped && recentDrops ? ", dropping samples" : ""}, source settings`}
           className={cn(
-            "inline-flex h-8 items-center gap-2 rounded-full border border-border-strong",
+            "relative inline-flex h-8 items-center gap-2 rounded-full border border-border-strong",
             "bg-surface-1 px-3 text-xs text-fg-muted transition-colors duration-150",
             "hover:bg-surface-2 hover:text-fg",
           )}
@@ -139,22 +139,31 @@ export function CentrePill({ r }: { r: Receiver }) {
             {centerHz === null ? "–" : formatFrequency(centerHz).slice(0, -4)}
           </span>
           {locked && <LockIcon size={12} className="shrink-0 text-warn" />}
-          {overload && (
-            <span
-              data-testid="overload-chip"
-              className="inline-flex h-5 items-center gap-1 rounded-full bg-warn-soft px-1.5 text-[11px] font-medium text-warn ring-1 ring-warn/20 ring-inset"
-            >
-              <AlertIcon size={11} className="shrink-0" />
-              Overload
-            </span>
-          )}
-          {dropped && recentDrops && (
-            <span
-              data-testid="dropped-chip"
-              className="inline-flex h-5 items-center gap-1 rounded-full bg-warn-soft px-1.5 text-[11px] font-medium text-warn ring-1 ring-warn/20 ring-inset"
-            >
-              <AlertIcon size={11} className="shrink-0" />
-              Dropping
+          {/*
+            The notices sit on the pill's top edge instead of in its row: a chip in the row widens
+            the pill, the tuning strip wraps it onto a second line and the whole view jumps down
+            for as long as the notice is shown (it comes and goes with the ADC level).
+          */}
+          {(overload || (dropped && recentDrops)) && (
+            <span className="pointer-events-none absolute -top-2 right-3 flex gap-1">
+              {overload && (
+                <span
+                  data-testid="overload-chip"
+                  className="inline-flex h-5 items-center gap-1 rounded-full bg-warn-soft px-1.5 text-[11px] font-medium text-warn ring-1 ring-warn/20 ring-inset"
+                >
+                  <AlertIcon size={11} className="shrink-0" />
+                  Overload
+                </span>
+              )}
+              {dropped && recentDrops && (
+                <span
+                  data-testid="dropped-chip"
+                  className="inline-flex h-5 items-center gap-1 rounded-full bg-warn-soft px-1.5 text-[11px] font-medium text-warn ring-1 ring-warn/20 ring-inset"
+                >
+                  <AlertIcon size={11} className="shrink-0" />
+                  Dropping
+                </span>
+              )}
             </span>
           )}
         </PlainButton>

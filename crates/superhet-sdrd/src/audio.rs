@@ -1030,9 +1030,11 @@ mod tests {
         .expect("start");
         // 300 blocks of 4096 samples at 1.024 MS/s = 1.2 s of signal.
         feed(&engine.tap(), &fm_blocks(50_000.0, 300, 0, CENTER));
-        let started = now_ns();
         let frames = collect(&rx, Duration::from_millis(300));
         drop(engine);
+        // The engine thread keeps stamping blocks after `feed` returns (a loaded host lets it
+        // lag by seconds), so the "not in the future" bound is the time everything is done.
+        let finished = now_ns();
 
         assert!(frames.len() >= 50, "got {} frames", frames.len());
         let mut decoder = Decoder::new().expect("decoder");
@@ -1050,7 +1052,7 @@ mod tests {
                 frame.power_dbfs
             );
             assert!(
-                frame.capture_unix_ns <= started,
+                frame.capture_unix_ns <= finished,
                 "capture time in the future"
             );
             if i > 0 {

@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { FLEET, fleetLookup, fleetReply } from "./adsb-fleet";
 
 // Browser smoke test of the ADS-B plugin (docs/plugins-adsb.md): the operator starts the bundled
@@ -258,6 +258,21 @@ const PHOTO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="395" height="2
 <rect width="395" height="280" fill="url(#s)"/>
 <path d="M60 150 L330 120 L350 128 L330 136 L250 142 L290 200 L270 204 L200 150 L120 158 L90 175 L80 170 L96 156 L60 158 Z" fill="#f7fafc"/></svg>`;
 
+/**
+ * Make `icao` the selected aircraft. A click on a selected row deselects it, and whether the
+ * previous scenario's selection is still there (and its details drawn) depends on timing, so the
+ * row says what it is and a click is only sent when it is not selected.
+ */
+async function selectAircraft(view: Locator, icao: string) {
+  const row = view.getByTestId(`adsb-row-${icao}`);
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await expect(async () => {
+    if ((await row.getAttribute("aria-selected")) !== "true") await row.click();
+    await expect(row).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
+    await expect(view.getByTestId("adsb-details")).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+}
+
 test("the aircraft panel: enable online details, then photo, route, charts and seen-before", async () => {
   let online: unknown = ONLINE_OFF;
   let polls = 0;
@@ -276,12 +291,8 @@ test("the aircraft panel: enable online details, then photo, route, charts and s
   await page.route(/\/api\/v1\/adsb\/history\?/, (route) => route.fulfill({ json: HISTORY }));
 
   const view = page.getByRole("dialog", { name: "ADS-B aircraft" });
-  await expect(view.getByTestId("adsb-row-3c64a1")).toBeVisible({ timeout: 20_000 });
-  // The previous scenario left this aircraft selected; a second click would deselect it.
-  if ((await view.getByTestId("adsb-details").count()) === 0) {
-    await view.getByTestId("adsb-row-3c64a1").click();
-  }
   const details = view.getByTestId("adsb-details");
+  await selectAircraft(view, "3c64a1");
 
   // Off by default: the local facts are there, and the admin gets the action with the explanation.
   await expect(details).toContainText("DLH400");
@@ -306,8 +317,7 @@ test("the aircraft panel: enable online details, then photo, route, charts and s
     .getByTestId("adsb-panel")
     .getByRole("button", { name: "Open the aircraft map and table" })
     .click();
-  await expect(view.getByTestId("adsb-row-3c64a1")).toBeVisible({ timeout: 20_000 });
-  await view.getByTestId("adsb-row-3c64a1").click();
+  await selectAircraft(view, "3c64a1");
 
   // Seen before, from the (here faked) decoder history; answers from before the reload are gone.
   await expect(details.getByTestId("adsb-seen")).toContainText("14 history entries on 3 days");
