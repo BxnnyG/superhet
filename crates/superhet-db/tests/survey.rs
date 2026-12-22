@@ -339,3 +339,128 @@ async fn a_decoder_probe_lifts_the_confidence_and_a_later_failure_does_not_undo_
     assert_eq!(total, 1);
     survey::clear(&pool, dev).await.expect("clear");
 }
+
+#[tokio::test]
+async fn ingest_reports_new_channels_and_the_changes_view_tells_new_from_silent() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping database integration test");
+        return;
+    };
+    let pool = superhet_db::connect(&url).await.expect("connect");
+    superhet_db::migrate(&pool).await.expect("migrate");
+    let dev = "survey-changes-test";
+    survey::clear(&pool, dev).await.expect("clear");
+    let t0 = 1_700_000_000_000u64;
+    let hour = 3_600_000u64;
+
+    // A is found first, B an hour later; the second report is a long watch of the same hop.
+    let created = survey::ingest(
+        &pool,
+        dev,
+        &report(
+            t0,
+            Phase::Discovery,
+            2.0,
+            vec![detection(466_075_000, 12_000, 0.3, false)],
+        ),
+    )
+    .await
+    .expect("ingest A");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].freq_hz, 466_075_000);
+    assert!(!created[0].class.is_empty());
+    let again = survey::ingest(
+        &pool,
+        dev,
+        &report(
+            t0 + hour,
+            Phase::Watch,
+            120.0,
+            vec![
+                detection(466_075_000, 12_000, 0.3, false),
+                detection(466_500_000, 12_000, 0.3, false),
+            ],
+        ),
+    )
+    .await
+    .expect("ingest B");
+    assert_eq!(again.len(), 1, "only B is new: {again:?}");
+    assert_eq!(again[0].freq_hz, 466_500_000);
+    // A signal cut by the hop edge never creates a channel.
+    let clipped = survey::ingest(
+        &pool,
+        dev,
+        &report(
+            t0 + hour,
+            Phase::Watch,
+            1.0,
+            vec![detection(465_050_000, 40_000, 0.3, true)],
+        ),
+    )
+    .await
+    .expect("ingest clipped");
+    assert!(clipped.is_empty());
+
+    // Since 30 minutes after the start: B is new. A was seen in the watch after that, so it did
+    // not go silent.
+    let since = i64::try_from(t0 + hour / 2).expect("ms");
+    let (new, silent) = survey::changes(&pool, dev, since, 50)
+        .await
+        .expect("changes");
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0]["freq_hz"], 466_500_000);
+    assert!(silent.is_empty(), "{silent:?}");
+
+    // Later: the hop was watched again and only B showed up, so A went quiet.
+    let created = survey::ingest(
+        &pool,
+        dev,
+        &report(
+            t0 + 3 * hour,
+            Phase::Watch,
+            120.0,
+            vec![detection(466_500_000, 12_000, 0.3, false)],
+        ),
+    )
+    .await
+    .expect("ingest later");
+    assert!(created.is_empty());
+    let since = i64::try_from(t0 + 2 * hour).expect("ms");
+    let (new, silent) = survey::changes(&pool, dev, since, 50)
+        .await
+        .expect("changes");
+    assert!(new.is_empty());
+    assert_eq!(silent.len(), 1);
+    assert_eq!(silent[0]["freq_hz"], 466_075_000);
+
+    // Not watched since: silence that was not observed is not reported.
+    let since = i64::try_from(t0 + 4 * hour).expect("ms");
+    let (new, silent) = survey::changes(&pool, dev, since, 50)
+        .await
+        .expect("changes");
+    assert!(new.is_empty() && silent.is_empty());
+
+    // The confirmed filter follows the decoder probe.
+    let (all, _) = survey::channels(&pool, dev, &ChannelFilter::default())
+        .await
+        .expect("channels");
+    assert!(all.iter().all(|c| c["confirmed"] == false));
+    let mut r = report(t0 + 3 * hour + 1000, Phase::Watch, 1.0, Vec::new());
+    r.probes = vec![probe(466_075_000, true)];
+    survey::ingest(&pool, dev, &r).await.expect("probe");
+    let (confirmed, total) = survey::channels(
+        &pool,
+        dev,
+        &ChannelFilter {
+            confirmed: Some(true),
+            limit: 50,
+            ..ChannelFilter::default()
+        },
+    )
+    .await
+    .expect("confirmed");
+    assert_eq!(total, 1);
+    assert_eq!(confirmed[0]["freq_hz"], 466_075_000);
+    assert_eq!(confirmed[0]["confirmed"], true);
+    survey::clear(&pool, dev).await.expect("clear");
+}

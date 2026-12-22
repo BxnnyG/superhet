@@ -13,7 +13,9 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use superhet_bus::subjects;
 use superhet_db::PgPool;
-use superhet_survey::{Config, Report, Settings};
+use superhet_db::decoder_events::{self, NewEvent};
+use superhet_db::survey::NewChannel;
+use superhet_survey::{Config, Phase, Report, Settings};
 
 /// Environment variable: days the frequency x time view is kept (`0` = forever).
 pub const ENV_RETENTION_DAYS: &str = "SUPERHET_SURVEY_RETENTION_DAYS";
@@ -90,6 +92,81 @@ async fn start(client: &Client, device: &str, config: &Config) -> bool {
         tracing::warn!(device, "survey start refused or unanswered");
     }
     ok
+}
+
+/// `source` of the rows that announce new transmitters.
+pub const SOURCE: &str = "survey";
+/// `kind` of the rows that announce new transmitters (a notification rule matches on it).
+pub const KIND_NEW_CHANNEL: &str = "survey.new-channel";
+
+fn mhz(freq_hz: i64) -> String {
+    let text = format!("{:.6}", freq_hz as f64 / 1e6);
+    let text = text.trim_end_matches('0');
+    format!("{} MHz", text.trim_end_matches('.'))
+}
+
+/// The service range a frequency lies in, narrowest first (`"POCSAG paging"`, `"70 cm amateur"`),
+/// empty when the band plan knows none.
+fn band_of(freq_hz: i64) -> String {
+    let Ok(hz) = u64::try_from(freq_hz) else {
+        return String::new();
+    };
+    superhet_survey::bandplan::covering(hz)
+        .min_by_key(|e| e.hi_hz() - e.lo_hz())
+        .map(|e| e.label.clone())
+        .unwrap_or_default()
+}
+
+/// The decoder-history row that announces a newly found channel. It carries the classification
+/// and nothing from inside a transmission; notification rules match on `data.class`,
+/// `data.band` or `freq_hz` (`docs/notifications.md`).
+#[must_use]
+pub fn new_channel_event(device: &str, c: &NewChannel) -> NewEvent {
+    let band = band_of(c.freq_hz);
+    NewEvent {
+        ts_ms: c.ts_ms,
+        device: device.to_owned(),
+        vfo: None,
+        freq_hz: Some(c.freq_hz),
+        mode: None,
+        kind: KIND_NEW_CHANNEL.to_owned(),
+        source: SOURCE.to_owned(),
+        value: format!(
+            "New transmitter {}: {} ({:.0} %)",
+            mhz(c.freq_hz),
+            c.label,
+            f64::from(c.confidence) * 100.0
+        ),
+        meta: json!({
+            "channel_id": c.id,
+            "class": c.class,
+            "label": c.label,
+            "band": band,
+            "confidence": c.confidence,
+            "bandwidth_hz": c.bandwidth_hz,
+            "peak_dbfs": c.peak_db,
+        }),
+    }
+}
+
+/// Store and announce the events of channels a report created. Channels found in the discovery
+/// sweep are the baseline (a first survey would announce every transmitter in range); only what
+/// turns up during the long watch is news.
+async fn announce_new(pool: &PgPool, client: &Client, device: &str, found: &[NewChannel]) {
+    for channel in found {
+        let new = new_channel_event(device, channel);
+        match decoder_events::insert(pool, &new).await {
+            Ok(stored) => {
+                if let Ok(subject) = subjects::decoder_events(device) {
+                    let payload = stored.to_json().to_string();
+                    if let Err(err) = client.publish(subject, payload.into()).await {
+                        tracing::debug!(%err, "survey event announce failed");
+                    }
+                }
+            }
+            Err(err) => tracing::warn!(%err, "storing a new-channel event failed"),
+        }
+    }
 }
 
 /// Starts and stops the surveys by their schedule.
@@ -175,8 +252,12 @@ pub async fn run(
                     tracing::debug!(device, "implausible survey report dropped");
                     continue;
                 }
-                if let Err(err) = superhet_db::survey::ingest(&pool, device, &report).await {
-                    tracing::warn!(device, %err, "storing a survey report failed");
+                match superhet_db::survey::ingest(&pool, device, &report).await {
+                    Ok(found) if report.phase == Phase::Watch && !found.is_empty() => {
+                        announce_new(&pool, &client, device, &found).await;
+                    }
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!(device, %err, "storing a survey report failed"),
                 }
             }
             _ = reconcile.tick() => scheduler.reconcile(&pool, &client).await,
@@ -196,6 +277,37 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_channel_becomes_a_rule_matchable_event_without_content() {
+        let event = new_channel_event(
+            "dev0",
+            &NewChannel {
+                id: 12,
+                freq_hz: 466_075_000,
+                bandwidth_hz: 12_500,
+                class: "pocsag".into(),
+                label: "POCSAG paging".into(),
+                confidence: 0.85,
+                peak_db: -41.5,
+                ts_ms: 1_760_000_000_000,
+            },
+        );
+        assert_eq!(event.source, SOURCE);
+        assert_eq!(event.kind, KIND_NEW_CHANNEL);
+        assert!(decoder_events::is_plugin_kind(&event.kind));
+        assert_eq!(event.freq_hz, Some(466_075_000));
+        assert_eq!(
+            event.value,
+            "New transmitter 466.075 MHz: POCSAG paging (85 %)"
+        );
+        assert_eq!(event.meta["class"], "pocsag");
+        assert_eq!(event.meta["channel_id"], 12);
+        assert!(event.meta["band"].as_str().is_some_and(|b| !b.is_empty()));
+        // The context a notification rule sees: `data` is the meta object.
+        let ctx = superhet_notify::rule::context(&json!({"meta": event.meta}));
+        assert_eq!(ctx["data"]["class"], "pocsag");
+    }
 
     #[test]
     fn subject_and_retention_parsing() {

@@ -270,6 +270,11 @@ struct Session {
     states: Vec<HopState>,
     phase: Phase,
     disc_next: usize,
+    /// Watch rounds: when the current one began (unix ms), its number (0 = still discovering)
+    /// and when the one before it began.
+    pass_started_ms: u64,
+    pass_no: u32,
+    prev_pass_started_ms: Option<u64>,
     run: Option<Run>,
     /// Holding the device (otherwise waiting for it to become free).
     holding: bool,
@@ -328,6 +333,9 @@ fn handle(ctx: &Ctx, session: &mut Option<Session>, command: Command) -> Result<
                 cfg: *cfg,
                 phase: Phase::Discovery,
                 disc_next: 0,
+                pass_started_ms: 0,
+                pass_no: 0,
+                prev_pass_started_ms: None,
                 run: None,
                 holding: false,
                 restore: None,
@@ -429,6 +437,8 @@ fn next_hop(ctx: &Ctx, s: &mut Session) -> bool {
     let idx = if s.phase == Phase::Discovery {
         if s.disc_next >= s.hops.len() {
             s.phase = Phase::Watch;
+            s.pass_no = 1;
+            s.pass_started_ms = now_ms;
             tracing::info!("survey discovery sweep finished, watching");
             return true;
         }
@@ -436,6 +446,13 @@ fn next_hop(ctx: &Ctx, s: &mut Session) -> bool {
         s.disc_next += 1;
         i
     } else {
+        // A round is over when every hop was long-dwelled once since it began.
+        let round = plan::watch_progress(&s.hops, &s.states, s.pass_started_ms);
+        if round.done >= round.total {
+            s.prev_pass_started_ms = Some(s.pass_started_ms);
+            s.pass_started_ms = now_ms;
+            s.pass_no += 1;
+        }
         match plan::pick_watch(&s.states, now_ms, s.cfg.activity_boost) {
             Some(i) => i,
             None => return true,
@@ -671,6 +688,7 @@ fn view(s: &Session) -> Value {
     if let Some(reason) = s.waiting.filter(|_| !s.holding) {
         v["waiting_for"] = json!(reason);
     }
+    v["pass"] = pass_view(s);
     if let Some(info) = s.prober.info() {
         v["probe"] = json!({
             "freq_hz": info.freq_hz,
@@ -691,6 +709,44 @@ fn view(s: &Session) -> Value {
         });
     }
     v
+}
+
+/// Where the current pass stands: hops done, time left, and when it should finish. The hop being
+/// observed counts in full in the remaining time, less what it already got.
+fn pass_view(s: &Session) -> Value {
+    let (kind, number, progress) = if s.phase == Phase::Discovery {
+        (
+            "discovery",
+            0,
+            plan::discovery_progress(&s.hops, &s.cfg, s.disc_next),
+        )
+    } else {
+        (
+            "watch",
+            s.pass_no,
+            plan::watch_progress(&s.hops, &s.states, s.pass_started_ms),
+        )
+    };
+    let elapsed = s
+        .run
+        .as_ref()
+        .and_then(|r| r.first_frame)
+        .map_or(0.0, |t| t.elapsed().as_secs_f64());
+    // The hop under observation is counted as not done; the discovery counter already moved on.
+    let in_progress = s.run.is_some() && s.phase == Phase::Watch;
+    let remaining = (progress.remaining_s - if in_progress { elapsed } else { 0.0 }).max(0.0);
+    let waiting = !s.holding;
+    json!({
+        "kind": kind,
+        "number": number,
+        "done": progress.done,
+        "total": progress.total,
+        "remaining_s": remaining.round(),
+        // Unknown while the survey waits for the device: the time left depends on when it comes.
+        "eta_ms": (!waiting).then(|| unix_ms() + (remaining * 1000.0) as u64),
+        "started_ms": (kind == "watch").then_some(s.pass_started_ms),
+        "previous_started_ms": s.prev_pass_started_ms,
+    })
 }
 
 /// Remember a finished probe and queue it for the next report.

@@ -350,6 +350,7 @@ pub const RULES: &[Rule] = &[
     rule("GET", "/api/v1/admin/survey/{device}/hops", Admin),
     rule("GET", "/api/v1/admin/survey/{device}/heatmap", Admin),
     rule("GET", "/api/v1/admin/survey/{device}/export", Admin),
+    rule("GET", "/api/v1/admin/survey/{device}/changes", Admin),
     rule("DELETE", "/api/v1/admin/survey/{device}/data", Admin),
     rule("GET", "/api/v1/admin/limits", Admin),
     rule("PUT", "/api/v1/admin/limits", Admin),

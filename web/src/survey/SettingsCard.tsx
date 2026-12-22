@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { Card } from "../admin/common";
 import { Button, PlusIcon, Select, TextField, Toggle, TrashIcon } from "../ui";
-import type { Schedule, SurveyRange, SurveySettings } from "./api";
+import { Chip } from "../ui/Chip";
+import type { Schedule, ScheduleWindow, SurveyRange, SurveySettings } from "./api";
+import { ALL_DAYS, DAY_NAMES, daysText, minutesText, parseMinutes } from "./model";
 
 const SCHEDULES = [
   { value: "continuous", label: "Continuously, whenever the device is free" },
   { value: "nightly", label: "Only at night (time window)" },
+  { value: "windows", label: "Weekly time windows" },
   { value: "manual", label: "Only when started by hand" },
 ];
 
@@ -106,7 +109,91 @@ function scheduleOf(kind: string, old: Schedule): Schedule {
           utcOffsetMin: -new Date().getTimezoneOffset(),
         };
   }
+  if (kind === "windows") {
+    return old.kind === "windows"
+      ? old
+      : {
+          kind: "windows",
+          windows: [{ days: ALL_DAYS, startMin: 22 * 60, endMin: 6 * 60 }],
+          utcOffsetMin: -new Date().getTimezoneOffset(),
+        };
+  }
   return kind === "manual" ? { kind: "manual" } : { kind: "continuous" };
+}
+
+/** Weekly windows: the survey runs while any of them is open (local time of this browser). */
+function WindowRows({
+  windows,
+  onChange,
+}: {
+  windows: ScheduleWindow[];
+  onChange: (rows: ScheduleWindow[]) => void;
+}) {
+  const set = (i: number, patch: Partial<ScheduleWindow>) =>
+    onChange(windows.map((w, k) => (k === i ? { ...w, ...patch } : w)));
+  return (
+    <div className="grid gap-2 sm:col-span-2">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-medium">Windows (local time)</h3>
+        <Button
+          size="sm"
+          icon={<PlusIcon size={14} />}
+          disabled={windows.length >= 14}
+          onClick={() => onChange([...windows, { days: ALL_DAYS, startMin: 0, endMin: 6 * 60 }])}
+        >
+          Add window
+        </Button>
+      </div>
+      {windows.map((w, i) => (
+        <div
+          key={i}
+          className="grid items-end gap-2 rounded-lg border border-border p-2 sm:grid-cols-[1fr_8rem_8rem_auto]"
+        >
+          <div className="flex flex-wrap gap-1" role="group" aria-label={`Days of window ${i + 1}`}>
+            {DAY_NAMES.map((name, d) => (
+              <Chip
+                key={name}
+                selected={(w.days & (1 << d)) !== 0}
+                onClick={() => set(i, { days: w.days ^ (1 << d) })}
+                aria-label={name}
+              >
+                {name}
+              </Chip>
+            ))}
+          </div>
+          <TextField
+            label="From"
+            type="time"
+            defaultValue={minutesText(w.startMin)}
+            onBlur={(e) => {
+              const v = parseMinutes(e.target.value);
+              if (v !== null && v < 1440) set(i, { startMin: v });
+            }}
+          />
+          <TextField
+            label="Until"
+            type="time"
+            defaultValue={minutesText(w.endMin === 1440 ? 0 : w.endMin)}
+            onBlur={(e) => {
+              const v = parseMinutes(e.target.value);
+              if (v !== null) set(i, { endMin: v });
+            }}
+          />
+          <Button
+            size="sm"
+            aria-label={`Remove window ${i + 1}`}
+            icon={<TrashIcon size={14} />}
+            disabled={windows.length <= 1}
+            onClick={() => onChange(windows.filter((_, k) => k !== i))}
+          />
+          <p className="text-xs text-fg-muted sm:col-span-4">
+            {daysText(w.days)}, {minutesText(w.startMin)} to {minutesText(w.endMin)}
+            {w.endMin <= w.startMin ? " (runs past midnight into the next day)" : ""}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** The editable survey configuration of one device. */
@@ -153,6 +240,15 @@ export function SettingsCard({
             value={c.mode}
             onChange={(m) => patch({ mode: m === "dedicated" ? "dedicated" : "idle" })}
           />
+          {draft.schedule.kind === "windows" && (
+            <WindowRows
+              windows={draft.schedule.windows}
+              onChange={(windows) =>
+                draft.schedule.kind === "windows" &&
+                setDraft({ ...draft, schedule: { ...draft.schedule, windows } })
+              }
+            />
+          )}
           {draft.schedule.kind === "nightly" && (
             <>
               <TextField

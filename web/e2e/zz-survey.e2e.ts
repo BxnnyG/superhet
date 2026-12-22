@@ -62,6 +62,25 @@ test("the admin starts and stops a band survey and can export the map", async ()
   expect(csv.type).toContain("text/csv");
   expect(csv.text.split("\n")[0]).toContain("freq_hz,bandwidth_hz,class");
 
+  // The same export as JSON Lines, and the "what changed" view of the API and the console.
+  const more = await page.evaluate(async () => {
+    const dev = new URL(location.href).searchParams.get("dev") ?? "dev0";
+    const lines = await fetch(
+      `/api/v1/admin/survey/${dev}/export?format=jsonl&delimiter=semicolon`,
+    );
+    const changes = await fetch(`/api/v1/admin/survey/${dev}/changes?since_s=3600`);
+    return {
+      lines: { status: lines.status, type: lines.headers.get("content-type") },
+      changes: { status: changes.status, body: await changes.json() },
+    };
+  });
+  expect(more.lines.status).toBe(200);
+  expect(more.lines.type).toContain("application/x-ndjson");
+  expect(more.changes.status).toBe(200);
+  expect(Array.isArray(more.changes.body.new)).toBe(true);
+  expect(Array.isArray(more.changes.body.silent)).toBe(true);
+  await expect(page.getByRole("heading", { name: "What changed" })).toBeVisible();
+
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByRole("button", { name: "Start" })).toBeVisible();
 });
