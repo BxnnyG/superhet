@@ -1,0 +1,50 @@
+# DRM (Digital Radio Mondiale) on long, medium and short wave, received with Dream (GPL-2.0-or-later),
+# a separate process that ships in the image (ADR-0038, docs/plugins-drm.md). Non-exclusive: bind it
+# to a VFO centred on the DRM channel and give the VFO the width of the signal (4.5, 5, 9, 10, 18 or
+# 20 kHz; 10 kHz is the common one on shortwave and 9 kHz on medium wave). The plugin takes the VFO's
+# complex baseband; the decoded audio goes to the listener like DAB audio (pseudo VFO,
+# `InstanceInfo.audio_vfo`), station and signal information are events (`drm.signal`, `drm.mode`,
+# `drm.service`, `drm.text`) and the status document carries what is on the air. Config keys (all
+# optional):
+#   audio = true             # false: decode and report, play nothing
+#   invert = false           # the spectrum is mirrored (a receiver chain that inverts it)
+#   mlc_iterations = 1       # iterations of the multilevel decoder, 0 to 4 (more costs CPU)
+#
+# Receiving DRM needs a receiver that reaches the bands: an RTL-SDR does not without an upconverter
+# or direct sampling. AAC services are decoded; xHE-AAC only by a Dream built with fdk-aac, which
+# the image does not contain (docs/plugins-drm.md).
+
+[plugin]
+id = "org.superhet.decoder.drm"
+name = "DRM (Dream)"
+version = "0.1.0"
+protocol = 1
+license = "AGPL-3.0-only"
+type = "decoder"
+description = "Digital Radio Mondiale on long, medium and short wave: station label, text messages, mode, bit rate, signal quality and the audio"
+homepage = "https://github.com/BxnnyG/superhet"
+
+[runtime]
+kind = "process"
+transport = "framed"
+command = ["superhet-plugin-adapter", "drm"]
+heartbeat_timeout_s = 15
+
+[input]
+kind = "iq"
+sample_rate = 48000
+format = "cs16"
+bandwidth_hz = 10000
+
+[output]
+events_schema = "schema/events.json"
+
+[output.audio]
+sample_rate = 48000
+channels = 1
+
+[config]
+schema = "schema/config.json"
+
+[install]
+acknowledge = { text = "Runs Dream (GPL-2.0-or-later) as a separate process; it decodes DRM audio with FAAD2 (GPL-2.0-or-later, DRM branch). AAC audio codecs are covered by patents in some countries and Superhet takes no position on that. xHE-AAC services need a Dream built with the Fraunhofer fdk-aac library, whose licence is not GPL-compatible; the image does not contain it. Receive only; DRM broadcasts are public, and receiving them is allowed in Germany.", url = "https://github.com/Drm-tools/dream" }

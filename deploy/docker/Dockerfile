@@ -274,6 +274,51 @@ COPY --from=rust /src/target/release/superhet-updater /usr/local/bin/superhet-up
 EXPOSE 8077
 ENTRYPOINT ["superhet-updater"]
 
+# ---- Stage 8d: Dream (DRM receiver) and FAAD2 with DRM support, built from source ----
+# The DRM plugin wraps Dream (GPL-2.0-or-later; ADR-0038), the console receiver since 2.4 can read
+# the baseband on stdin, write the audio to stdout and the receiver status to a JSON file. Debian
+# does not package Dream 2.4 (not at all in bookworm), so it is compiled from the pinned tag
+# 2.4.0pre9 (commit below). The AAC decoder is FAAD2 with its DRM code, which upstream FAAD2
+# removed: Dream loads `libfaad_drm` at run time, built here from the DRM branch (GPL-2.0-or-later,
+# unmodified). NOT built: fdk-aac (xHE-AAC; its licence is not GPL-compatible, so no Dream with
+# fdk-aac is distributed) and the GUI. libsndfile and speexdsp (LGPL / BSD) are linked as Dream requires them.
+# `-DUSE_CONSOLEIO` switches on the console interface, which Dream's project file leaves off for the
+# console build and which writes the status file.
+FROM debian:bookworm-slim AS dream
+ARG DREAM_COMMIT=0431305ecb49b30cce04093fb58b7bc96d8f2bf2
+ARG FAAD2_DRM_COMMIT=602a6a8cc10f30334718b5bec090823a979bb2fc
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config \
+        qt5-qmake qtbase5-dev libfftw3-dev libpcap-dev libopus-dev zlib1g-dev libsndfile1-dev libspeexdsp-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src/faad2
+RUN git init -q . \
+    && git fetch -q --depth 1 https://github.com/Drm-tools/faad2_drm "$FAAD2_DRM_COMMIT" \
+    && git checkout -q FETCH_HEAD \
+    && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFAAD_BUILD_CLI=OFF -DCMAKE_INSTALL_PREFIX=/usr/local \
+    && cmake --build build --target faad_drm -j"$(nproc)" \
+    && cp -a build/libfaad_drm.so* /usr/local/lib/ \
+    && strip --strip-unneeded /usr/local/lib/libfaad_drm.so.*.*.* \
+    && ldconfig
+WORKDIR /src/dream
+RUN git init -q . \
+    && git fetch -q --depth 1 https://github.com/Drm-tools/dream "$DREAM_COMMIT" \
+    && git checkout -q FETCH_HEAD \
+    && mkdir /tmp/dream-build && cd /tmp/dream-build \
+    && qmake CONFIG+=console CONFIG+=release CONFIG+=sound "DEFINES+=USE_CONSOLEIO" /src/dream/dream.pro \
+    && make -j"$(nproc)" \
+    && strip dream
+# Self-test: the binary has to answer --help with the status option the adapter relies on, and it
+# has to decode a committed synthetic DRM recording (made with Dream's own transmitter: station
+# label, AAC, audio) through the exact command line of the adapter. It runs in real time, 10 s.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/docker/dream-selftest.py /tmp/dream-selftest.py
+COPY crates/superhet-plugin-adapters/tests/drm/mode-b-10khz.cs8 /tmp/mode-b-10khz.cs8
+RUN /tmp/dream-build/dream --help 2>&1 | grep -q -- '--status-file' \
+    && python3 -I /tmp/dream-selftest.py /tmp/dream-build/dream /tmp/mode-b-10khz.cs8
+
 # ---- Stage 9: runtime ----
 FROM debian:bookworm-slim
 # multimon-ng, direwolf and rtl-433 are the external decoders of the first-party plugins
@@ -284,10 +329,11 @@ FROM debian:bookworm-slim
 # tetra-rx (TETRA plugin) needs libosmocore; dumpvdl2 (VDL2 plugin) needs GLib and acarsdec (ACARS
 # plugin) cJSON; jt9 / wsprd (FT8 plugin) need Qt5Core, libgfortran and
 # libgomp (libfftw3-single3 above); SatDump (weather plugin) needs VOLK, nng, jemalloc, libpng,
-# libtiff and libcurl (about 14 MiB; SatDump itself is about 53 MiB with its resources).
+# libtiff and libcurl (about 14 MiB; SatDump itself is about 53 MiB with its resources); Dream
+# (DRM plugin) needs libfftw3-double3, libpcap0.8, libsndfile1 and libspeexdsp1 (libopus0 is above).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends librtlsdr0 libopus0 multimon-ng direwolf rtl-433 \
-        libfaad2 libfftw3-single3 libmp3lame0 libmpg123-0 libasound2 libairspy0 libsoapysdr0.8 libusb-1.0-0 libzstd1 ca-certificates \
+        libfaad2 libfftw3-single3 libfftw3-double3 libpcap0.8 libsndfile1 libspeexdsp1 libmp3lame0 libmpg123-0 libasound2 libairspy0 libsoapysdr0.8 libusb-1.0-0 libzstd1 ca-certificates \
         libcodec2-1.0 libboost-program-options1.74.0 libosmocore19 libglib2.0-0 libcjson1 \
         libqt5core5a libgfortran5 libgomp1 \
         libvolk2.5 libnng1 libjemalloc2 libpng16-16 libtiff6 libcurl4 \
@@ -335,6 +381,12 @@ COPY --from=weather /usr/local/lib/libsatdump_core.so /usr/local/lib/libsatdump_
 COPY --from=weather /usr/local/lib/satdump /usr/local/lib/satdump
 COPY --from=weather /usr/local/share/satdump /usr/local/share/satdump
 COPY --from=weather /src/satdump/LICENSE /usr/share/doc/satdump/copyright
+# Dream (console receiver, GPL-2.0-or-later) and FAAD2 with DRM support (libfaad_drm, GPL-2.0-or-later) as
+# compiled above, with their licence texts. No fdk-aac, so no xHE-AAC (docs/plugins-drm.md).
+COPY --from=dream /tmp/dream-build/dream /usr/bin/dream
+COPY --from=dream /src/dream/COPYING /usr/share/doc/dream/copyright
+COPY --from=dream /usr/local/lib/libfaad_drm.so* /usr/local/lib/
+COPY --from=dream /src/faad2/README /usr/share/doc/faad2-drm/copyright
 RUN ldconfig
 
 COPY --from=rust /usr/local/lib/libsuperhet-loopback-bind.so /usr/local/lib/superhet/libsuperhet-loopback-bind.so
@@ -364,6 +416,8 @@ COPY plugins/ft8 /usr/share/superhet/plugins/ft8
 # Weather satellites (Meteor-M LRPT): SatDump is in the image, the images go to the recordings volume
 # (docs/plugins-weather.md).
 COPY plugins/weather /usr/share/superhet/plugins/weather
+# DRM (Dream is in the image, docs/plugins-drm.md).
+COPY plugins/drm /usr/share/superhet/plugins/drm
 # The API does not serve the frontend yet; the build output is shipped for later use.
 COPY --from=web /src/web/dist /usr/share/superhet/web
 
