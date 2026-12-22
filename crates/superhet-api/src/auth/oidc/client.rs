@@ -195,6 +195,8 @@ pub struct Provider {
     client_id: String,
     /// Audiences accepted in ID tokens besides the client id.
     trusted_audiences: Vec<String>,
+    /// Any further audience is accepted when `azp` names this client.
+    accept_audiences_with_azp: bool,
     /// The provider's `end_session_endpoint`, if it advertises one (RP-initiated logout).
     end_session: Option<Url>,
     /// The key set the provider published at discovery (back-channel logout tokens).
@@ -323,6 +325,7 @@ impl Provider {
                 .iter()
                 .map(|a| a.trim().to_owned())
                 .collect(),
+            accept_audiences_with_azp: settings.accept_audiences_with_azp,
             end_session,
             jwks,
             endpoints,
@@ -390,13 +393,24 @@ impl Provider {
             .ok_or_else(|| OidcError::Token("the response has no id_token".to_owned()))?;
         let nonce = Nonce::new(nonce.to_owned());
         let trusted = &self.trusted_audiences;
+        let any_with_azp = self.accept_audiences_with_azp;
         let verifier = self
             .client
             .id_token_verifier()
-            .set_other_audience_verifier_fn(|aud| trusted.iter().any(|t| t == aud.as_str()));
+            .set_other_audience_verifier_fn(|aud| {
+                any_with_azp || trusted.iter().any(|t| t == aud.as_str())
+            });
         let claims = id_token
             .claims(&verifier, &nonce)
             .map_err(|e| OidcError::Token(chain(&e)))?;
+        if any_with_azp {
+            check_azp(
+                claims.audiences().iter().map(|a| a.as_str()),
+                claims.authorized_party().map(|a| a.as_str()),
+                &self.client_id,
+                trusted,
+            )?;
+        }
         let subject = claims.subject().as_str().to_owned();
         let issuer = claims.issuer().as_str().to_owned();
         // The signature is checked; the remaining claims are read from the same token.
@@ -574,5 +588,40 @@ impl ProviderCache {
             status: failure.status,
             message: failure.message.clone(),
         }));
+    }
+}
+
+/// With `accept_audiences_with_azp`, a token that names audiences beyond the client id and the
+/// trusted list must carry `azp` equal to the client id (OIDC Core 3.1.3.7, items 4 and 5).
+fn check_azp<'a>(
+    audiences: impl Iterator<Item = &'a str>,
+    azp: Option<&str>,
+    client_id: &str,
+    trusted: &[String],
+) -> Result<(), OidcError> {
+    let foreign = audiences
+        .filter(|a| *a != client_id && !trusted.iter().any(|t| t == a))
+        .count();
+    if foreign == 0 || azp == Some(client_id) {
+        return Ok(());
+    }
+    Err(OidcError::Token(format!(
+        "{foreign} audience(s) besides the client id and azp is {} instead of the client id",
+        azp.unwrap_or("missing")
+    )))
+}
+
+#[cfg(test)]
+mod azp_tests {
+    use super::check_azp;
+
+    #[test]
+    fn extra_audiences_need_azp_of_this_client() {
+        let trusted = vec!["p1".to_owned()];
+        assert!(check_azp(["c", "p1"].into_iter(), None, "c", &trusted).is_ok());
+        assert!(check_azp(["c", "p9"].into_iter(), Some("c"), "c", &trusted).is_ok());
+        assert!(check_azp(["c", "p9"].into_iter(), None, "c", &trusted).is_err());
+        assert!(check_azp(["c", "p9"].into_iter(), Some("other"), "c", &trusted).is_err());
+        assert!(check_azp(["c"].into_iter(), None, "c", &trusted).is_ok());
     }
 }
