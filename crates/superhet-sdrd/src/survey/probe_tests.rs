@@ -271,6 +271,77 @@ fn a_silent_decoder_gives_a_recorded_failure_after_the_time_box() {
 }
 
 #[test]
+fn a_decoder_that_stops_reading_cannot_hold_the_probe_past_its_time_box() {
+    let dir = scratch("stuck");
+    let pid = dir.join("pid");
+    // Never reads stdin: the pipe fills and a blocking write would hang the probe forever.
+    let tool = install(
+        &dir,
+        "multimon-ng",
+        &format!("echo $$ > \"{}\"\nexec sleep 60", pid.display()),
+    );
+    let taps = Arc::new(TapShared::default());
+    let mut prober = prober_with(&taps, Tool::MultimonNg, &tool);
+    let blocks = modulate(&recording("pocsag-mixed", 4.0));
+    let started = Instant::now();
+    assert!(prober.start(
+        CENTER,
+        CHANNEL_HZ,
+        short(spec_for("pocsag").expect("spec"), 2)
+    ));
+    let outcome = run(&mut prober, &taps, &blocks, Duration::from_secs(10)).expect("outcome");
+    assert!(!outcome.synced);
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "took {:?}",
+        started.elapsed()
+    );
+    // The decoder is gone with the probe.
+    let pid: u32 = std::fs::read_to_string(&pid)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let end = Instant::now() + Duration::from_secs(2);
+    while Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "decoder {pid} is still running"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_decoder_printing_endless_lines_is_read_with_bounded_memory() {
+    let dir = scratch("longline");
+    // A 3 MB line without a break, then a proper line.
+    let tool = install(
+        &dir,
+        "multimon-ng",
+        "head -c 3000000 /dev/zero | tr '\\0' 'x'\necho\necho 'POCSAG512: Address: 1'\ncat > /dev/null",
+    );
+    let taps = Arc::new(TapShared::default());
+    let mut prober = prober_with(&taps, Tool::MultimonNg, &tool);
+    let blocks = modulate(&recording("pocsag-mixed", 2.0));
+    assert!(prober.start(
+        CENTER,
+        CHANNEL_HZ,
+        short(spec_for("pocsag").expect("spec"), 4)
+    ));
+    let outcome = run(&mut prober, &taps, &blocks, Duration::from_secs(10)).expect("outcome");
+    // The overlong line is skipped, the following one still counts.
+    assert!(outcome.synced, "{outcome:?}");
+    assert!(
+        outcome.detail.contains("POCSAG 512 baud"),
+        "{}",
+        outcome.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cancelling_or_retuning_ends_the_probe_without_an_outcome() {
     let dir = scratch("cancel");
     let tool = install(&dir, "multimon-ng", "cat > /dev/null");
