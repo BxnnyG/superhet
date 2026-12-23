@@ -43,7 +43,8 @@ use crate::outputs::{NoOutputs, Outputs};
 /// `SUPERHET_TETRA_RX_PATH` an alternative location of `tetra-rx` (`docs/plugins-tetra.md`);
 /// `SUPERHET_WEATHER_DIR` is where the weather-satellite plugin stores its images (the API's
 /// gallery reads the same directory) and `SUPERHET_SATDUMP_PATH` an alternative `satdump`
-/// (`docs/plugins-weather.md`). They are paths, not secrets.
+/// (`docs/plugins-weather.md`); `SUPERHET_DREAM_PATH` an alternative `dream` for the DRM plugin,
+/// for example one built with fdk-aac (`docs/plugins-drm.md`). They are paths, not secrets.
 const PASSTHROUGH_ENV: &[&str] = &[
     "PATH",
     "LANG",
@@ -55,6 +56,7 @@ const PASSTHROUGH_ENV: &[&str] = &[
     "SUPERHET_TETRA_RX_PATH",
     "SUPERHET_WEATHER_DIR",
     "SUPERHET_SATDUMP_PATH",
+    "SUPERHET_DREAM_PATH",
 ];
 
 /// Restart and shutdown behaviour.

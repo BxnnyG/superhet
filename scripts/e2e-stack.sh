@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Throwaway stack for the browser smoke tests (web/e2e): superhet-api + two superhet-sdrd (file
 # backend with a noise capture) + superhet-worker + superhet-pluginhost on loopback test ports,
-# serving web/dist. The plugin host seeds the first-party plugins (plugins/pocsag, aprs, rtl433, dab, adsb;
+# serving web/dist. The plugin host seeds the first-party plugins (plugins/pocsag, aprs, rtl433, dab, adsb, ais;
 # their tools are not needed until an instance starts) and gets a private plugin directory;
 # the plugin smoke test installs plugins/example-echo (python3) from its path.
 # Runs in the foreground until it gets a signal (Playwright's webServer does that), then stops
@@ -46,7 +46,7 @@ trap cleanup EXIT INT TERM
 
 # The bundled plugins as the image has them: copies of the first-party plugin directories.
 mkdir -p "$work/bundled" "$work/plugins"
-for name in pocsag aprs rtl433 dab adsb; do cp -r "plugins/$name" "$work/bundled/$name"; done
+for name in pocsag aprs rtl433 dab adsb ais; do cp -r "plugins/$name" "$work/bundled/$name"; done
 
 # The DAB plugin runs the real adapter against a stand-in welle-cli (python3): blocks 5C and 6A
 # carry the "DR Deutschland" ensemble, a tone plays as audio, the slide is a tiny PNG.
@@ -87,6 +87,13 @@ cat >/dev/null
 kill "$loop" 2>/dev/null
 FAKE
 chmod +x "$work/tools/multimon-ng"
+# And one for AIS-catcher (python3): a small fleet as NMEA, one cycle every 1.5 s until stdin
+# closes (the AIS vessel panel scenario, web/e2e/zz-ais.e2e.ts).
+cat >"$work/tools/AIS-catcher" <<WRAP
+#!/bin/sh
+exec python3 "$(pwd)/crates/superhet-plugin-adapters/tests/ais-fleet/fleet.py"
+WRAP
+chmod +x "$work/tools/AIS-catcher"
 # The plugin host passes PATH on to plugins: the adapter binary and the stand-in tool.
 case "$bins" in /*) bin_abs="$bins" ;; *) bin_abs="$PWD/$bins" ;; esac
 export PATH="$bin_abs:$work/tools:$PATH"

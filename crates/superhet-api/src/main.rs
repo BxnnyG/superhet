@@ -5,6 +5,7 @@ mod admin;
 mod adsb;
 mod aircraft_auto;
 mod aircraft_db;
+mod ais;
 mod audio_hub;
 mod audio_ws;
 mod audit;
@@ -105,6 +106,10 @@ fn app(
         .merge(map::router())
         .merge(online::router(online::OnlineState::new(devices.clone())))
         .merge(adsb::router(adsb_state))
+        .merge(ais::router(ais::AisState::new(
+            devices.clone(),
+            deps.db.clone(),
+        )))
         .merge(device_list::router(devices.clone()))
         .merge(scanner::router(devices.clone(), recorder.clone()))
         .merge(recordings::router(recordings::RecordingsState::new(

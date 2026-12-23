@@ -101,6 +101,7 @@ All decoders are plugins (separate processes). Without a codec plugin, voice dec
 | ISM sensors 433/868 MHz | v1 (P2) | ✅ | rtl_433 (GPL-2.0), reads cu8/cs16 IQ from stdin | Needs wider channel (250 kHz–1 MHz) |
 | ADS-B 1090 MHz (exclusive) | v1 (P2) | ✅ | readsb (GPL-3.0) | Pins the device; needs a 1090 MHz antenna for decent range |
 | DAB / DAB+ (exclusive, whole ensemble): service list, DLS, slideshow (MOT), AAC → Opus audio | v1 (P2) | ✅ (1.536 MHz ensemble fits the 2.4 MS/s window; Band III antenna needed) | welle-cli / welle.io (GPL-2.0+), fallback eti-cmdline + dablin (ADR-0013) | Pins the device; AAC decoder licence (faad2 vs fdk-aac) shown at install; nothing vendored |
+| DRM (DRM30) on LW / MW / SW | v1, **plugin with Dream in the image** (`docs/plugins-drm.md`, ADR-0038) | ✅ with an HF-capable receiver (RTL-SDR needs an upconverter or direct sampling) | Dream 2.4 (GPL-2.0-or-later) + FAAD2-DRM | AAC only; xHE-AAC needs a user-built Dream with fdk-aac; no Journaline / slideshow / service switching |
 | AIS 161.975/162.025 MHz | v1 (P2/P3) | ✅ | AIS-catcher (GPL-3.0) | – |
 | DMR Tier I/II (Tier III metadata) | v1 (P3), **plugin with user-installed dsd-fme** (`docs/plugins-dsd.md`) | ✅ | dsd-fme (ISC/GPL mix, verify; user-installed) or digiham (GPL-3.0) | dsd-fme links mbelib at build time → frame output needs patching or the plugin itself is "fetch & build locally" (ADR-0005) |
 | D-Star | v1 (P3) | ✅ | digiham / dsd-fme | AMBE codec |

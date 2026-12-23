@@ -70,6 +70,22 @@ pub struct Message {
     pub draught_m: Option<f64>,
     pub length_m: Option<u16>,
     pub beam_m: Option<u16>,
+    /// Distances from the position reference point to the bow, stern, port and starboard side,
+    /// metres (AIS dimensions A, B, C and D). `None` when the station sends none of them.
+    pub dims: Option<Dims>,
+    /// MMSI of the mother ship of an auxiliary craft (98xxxxxxx), from its static data.
+    pub mothership_mmsi: Option<u32>,
+    /// Rate of turn, degrees per minute (positive to starboard), from class A position reports.
+    pub rot_deg_min: Option<f64>,
+}
+
+/// The four reference-point distances of the ship's dimensions, metres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dims {
+    pub bow: u16,
+    pub stern: u16,
+    pub port: u16,
+    pub starboard: u16,
 }
 
 /// One checked `!AIVDM` sentence.
@@ -262,16 +278,37 @@ fn tenths(raw: Option<u64>, unavailable: u64) -> Option<f64> {
     raw.filter(|v| *v != unavailable).map(|v| v as f64 / 10.0)
 }
 
-/// Length and beam from the four reference-point distances at `start`.
-fn dimensions(bits: &Bits, start: usize) -> (Option<u16>, Option<u16>) {
-    let sum = |a: Option<u16>, b: Option<u16>| match (a, b) {
-        (Some(a), Some(b)) if a + b > 0 => Some(a + b),
-        _ => None,
+/// The four reference-point distances at `start` (A and B 9 bits, C and D 6 bits); `None` when
+/// the station sends none (all zero) or the message is cut short.
+fn dimensions(bits: &Bits, start: usize) -> Option<Dims> {
+    let d = Dims {
+        bow: bits.small(start, 9)?,
+        stern: bits.small(start + 9, 9)?,
+        port: bits.small(start + 18, 6)?,
+        starboard: bits.small(start + 24, 6)?,
     };
-    (
-        sum(bits.small(start, 9), bits.small(start + 9, 9)),
-        sum(bits.small(start + 18, 6), bits.small(start + 24, 6)),
-    )
+    (d.bow + d.stern + d.port + d.starboard > 0).then_some(d)
+}
+
+impl Message {
+    /// Length, beam and the reference point from the dimensions at `start`.
+    fn set_dimensions(&mut self, bits: &Bits, start: usize) {
+        self.dims = dimensions(bits, start);
+        if let Some(d) = self.dims {
+            self.length_m = Some(d.bow + d.stern).filter(|v| *v > 0);
+            self.beam_m = Some(d.port + d.starboard).filter(|v| *v > 0);
+        }
+    }
+}
+
+/// Degrees per minute from the transmitted ROT_AIS value (ITU-R M.1371-5, 3.1.1): `-128` is "no
+/// turn information", `+-127` is "turning at more than 5 degrees per 30 s" (reported as the
+/// formula's 720 degrees per minute, a lower bound), anything else is `(ROT_AIS / 4.733)^2`.
+fn rate_of_turn(raw: Option<i64>) -> Option<f64> {
+    let raw = raw.filter(|v| *v != -128)?;
+    let magnitude = (raw.abs() as f64 / 4.733).powi(2);
+    let signed = if raw < 0 { -magnitude } else { magnitude };
+    Some((signed * 10.0).round() / 10.0)
 }
 
 fn ship_type(raw: Option<u16>) -> Option<u8> {
@@ -315,16 +352,20 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
                 return None;
             }
             m.status = bits.small(38, 4).and_then(|v| u8::try_from(v).ok());
+            m.rot_deg_min = rate_of_turn(bits.i(42, 8));
             m.sog_kn = tenths(bits.u(50, 10), 1023);
             (m.lon, m.lat) = position(&bits, 61, 89);
             m.cog_deg = tenths(bits.u(116, 12), 3600);
             m.heading_deg = heading(bits.small(128, 9));
         }
+        // 11 is the UTC response of a mobile station: its position, but not what it is.
         4 | 11 => {
             if bits.len() < 134 {
                 return None;
             }
-            m.class = Class::Base;
+            if msg_type == 4 {
+                m.class = Class::Base;
+            }
             (m.lon, m.lat) = position(&bits, 79, 107);
         }
         5 => {
@@ -338,7 +379,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.callsign = bits.text(70, 7);
             m.name = bits.text(112, 20);
             m.ship_type = ship_type(bits.small(232, 8));
-            (m.length_m, m.beam_m) = dimensions(&bits, 240);
+            m.set_dimensions(&bits, 240);
             m.eta = eta(&bits, 274);
             m.draught_m = tenths(bits.u(294, 8), 0);
             m.destination = bits.text(302, 20);
@@ -365,7 +406,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             if msg_type == 19 && bits.len() >= 300 {
                 m.name = bits.text(143, 20);
                 m.ship_type = ship_type(bits.small(263, 8));
-                (m.length_m, m.beam_m) = dimensions(&bits, 271);
+                m.set_dimensions(&bits, 271);
             }
         }
         21 => {
@@ -376,7 +417,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.ship_type = bits.small(38, 5).and_then(|v| u8::try_from(v).ok());
             m.name = bits.text(43, 20);
             (m.lon, m.lat) = position(&bits, 164, 192);
-            (m.length_m, m.beam_m) = dimensions(&bits, 219);
+            m.set_dimensions(&bits, 219);
             // A name longer than 20 characters continues after the fixed part.
             if bits.len() > 272
                 && let Some(name) = m.name.as_mut()
@@ -401,7 +442,15 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
                     }
                     m.ship_type = ship_type(bits.small(40, 8));
                     m.callsign = bits.text(90, 7);
-                    (m.length_m, m.beam_m) = dimensions(&bits, 132);
+                    // For an auxiliary craft these 30 bits are the mother ship, not a size.
+                    if mmsi / 10_000_000 == 98 {
+                        m.mothership_mmsi = bits
+                            .u(132, 30)
+                            .and_then(|v| u32::try_from(v).ok())
+                            .filter(|v| *v != 0);
+                    } else {
+                        m.set_dimensions(&bits, 132);
+                    }
                 }
                 _ => return None,
             }
@@ -585,6 +634,35 @@ pub(crate) mod testing {
         sentences(&b, "", 60).remove(0)
     }
 
+    /// A type 24 part B (class B static data) with `dims` in the dimension bits.
+    pub fn class_b_static(mmsi: u32, dims: u64) -> String {
+        let mut b = Vec::new();
+        push(&mut b, 24, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, u64::from(mmsi), 30);
+        push(&mut b, 1, 2);
+        push(&mut b, 36, 8);
+        push_text(&mut b, "", 7);
+        push_text(&mut b, "DD1234", 7);
+        push(&mut b, dims, 30);
+        push(&mut b, 0, 6);
+        sentences(&b, "", 60).remove(0)
+    }
+
+    /// A type 4 (base station) or 11 (UTC response of a mobile) report.
+    pub fn utc_report(msg_type: u64, mmsi: u32, lat: f64, lon: f64) -> String {
+        let mut b = Vec::new();
+        push(&mut b, msg_type, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, u64::from(mmsi), 30);
+        push(&mut b, 0, 40);
+        push(&mut b, 0, 1);
+        push_signed(&mut b, (lon * 600_000.0).round() as i64, 28);
+        push_signed(&mut b, (lat * 600_000.0).round() as i64, 27);
+        push(&mut b, 0, 34);
+        sentences(&b, "", 60).remove(0)
+    }
+
     /// The two sentences of a type 5 message.
     pub fn static_report(mmsi: u32, name: &str, destination: &str) -> Vec<String> {
         let mut b = Vec::new();
@@ -699,9 +777,59 @@ mod tests {
         assert_eq!(m.imo, Some(9_321_483));
         assert_eq!(m.ship_type, Some(70));
         assert_eq!((m.length_m, m.beam_m), (Some(400), Some(58)));
+        assert_eq!(
+            m.dims,
+            Some(Dims {
+                bow: 300,
+                stern: 100,
+                port: 20,
+                starboard: 38
+            })
+        );
         assert_eq!(m.destination.as_deref(), Some("NLRTM"));
         assert_eq!(m.eta.as_deref(), Some("11-24 18:30"));
         assert_eq!(m.draught_m, Some(14.5));
+    }
+
+    #[test]
+    fn rate_of_turn_follows_the_itu_formula() {
+        assert_eq!(rate_of_turn(Some(0)), Some(0.0));
+        assert_eq!(rate_of_turn(Some(-128)), None);
+        assert_eq!(rate_of_turn(None), None);
+        // 4.733 * sqrt(1) = 4.733: one degree per minute to starboard, then to port.
+        assert_eq!(rate_of_turn(Some(5)), Some(1.1));
+        assert_eq!(rate_of_turn(Some(-10)), Some(-4.5));
+        // The saturated value is the formula's maximum.
+        assert_eq!(rate_of_turn(Some(127)), Some(720.0));
+        assert_eq!(rate_of_turn(Some(-127)), Some(-720.0));
+    }
+
+    #[test]
+    fn position_reports_carry_a_rate_of_turn_of_zero() {
+        let m = decode_one(&position_report(244_670_316, 52.0, 4.0, 100, 900)).expect("message");
+        assert_eq!(m.rot_deg_min, Some(0.0));
+        assert_eq!(m.dims, None);
+    }
+
+    #[test]
+    fn an_auxiliary_craft_sends_its_mother_ship_instead_of_a_size() {
+        let mother = 244_670_316;
+        let m = decode_one(&class_b_static(982_440_001, mother)).expect("message");
+        assert_eq!(m.mothership_mmsi, Some(244_670_316));
+        assert_eq!((m.dims, m.length_m, m.beam_m), (None, None, None));
+        // Anybody else's bits are dimensions.
+        let m = decode_one(&class_b_static(211_123_456, mother)).expect("message");
+        assert_eq!(m.mothership_mmsi, None);
+        assert!(m.dims.is_some());
+    }
+
+    #[test]
+    fn only_type_4_makes_a_base_station() {
+        let m = decode_one(&utc_report(4, 2_111_000, 54.0, 8.0)).expect("message");
+        assert_eq!(m.class, Class::Base);
+        let m = decode_one(&utc_report(11, 211_123_456, 54.0, 8.0)).expect("message");
+        assert_eq!(m.class, Class::A);
+        assert_eq!(m.lat, Some(54.0));
     }
 
     #[test]
