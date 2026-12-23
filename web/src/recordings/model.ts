@@ -72,14 +72,33 @@ export function endReason(r: Recording): string | null {
       return "Ended after the signal stopped.";
     case "error":
       return "Stopped by a storage error.";
+    case "gap":
+      return "Incomplete: samples are missing.";
+    case "overrun":
+      return "Incomplete: the disk was too slow and the IQ ring overwrote the rest.";
     default:
       return null;
   }
 }
 
-/** The IQ lengths offered for saving, limited to what the ring holds now. */
+/**
+ * The IQ lengths offered for saving, limited to what the ring holds now. A ring that holds less
+ * than the shortest step offers all it has.
+ */
 export function iqRingChoices(dumpableSeconds: number): number[] {
-  return [10, 30, 60, 120].filter((s) => s <= Math.floor(dumpableSeconds));
+  const whole = Math.floor(dumpableSeconds);
+  const steps = [10, 30, 60, 120].filter((s) => s <= whole);
+  return steps.length === 0 && whole >= 1 ? [whole] : steps;
+}
+
+/** Seconds a full ring can save: the configured window, less when the memory cap cuts it. */
+export function iqRingWindow(
+  status: Pick<IqRingStatus, "seconds" | "capacityBytes" | "bytesPerSecond">,
+): number {
+  if (status.bytesPerSecond <= 0) return status.seconds;
+  // The daemon hands out at most 80 % of the buffer.
+  const fits = Math.floor((status.capacityBytes * 4) / 5 / status.bytesPerSecond);
+  return Math.min(status.seconds, fits);
 }
 
 /** `4.8 MB/s`, `1.2 GB` etc. in one line: what the ring costs, for the settings hint. */

@@ -153,7 +153,9 @@ export function RecordingsPanel({
                   {isRunning(r) ? (
                     <Badge tone="danger">Recording</Badge>
                   ) : r.state !== "done" ? (
-                    <Badge tone="warn">{STATE_TEXT[r.state]}</Badge>
+                    <Badge tone="warn">
+                      {r.meta.incomplete === true ? "Incomplete" : STATE_TEXT[r.state]}
+                    </Badge>
                   ) : null}
                 </div>
                 <p className="text-xs text-fg-subtle">

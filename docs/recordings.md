@@ -63,17 +63,27 @@ sized for the rate the device runs at then; if you later raise the rate, the sam
 fewer seconds (the Receiver tab shows what a save returns right now). A retune or rate change
 starts a new run: a save returns the newest stretch with one centre and rate only. The default cap
 (512 MB) cuts windows above about 85 s at 2.4 MS/s; raise `SUPERHET_IQ_RING_MAX_MB` for more.
-Plan 4 GB hosts accordingly (60 s at 2.4 MS/s is 360 MB).
+
+**What a setting costs:** `seconds x sample rate x 2 bytes x 1.25`, at most
+`SUPERHET_IQ_RING_MAX_MB`, resident for as long as the daemon runs, per device daemon. At
+2.4 MS/s that is 6 MB per second of window: 30 s = 180 MB, 60 s = 360 MB, 120 s = 720 MB (capped
+to 512 MB, which holds 89 s). Saving adds less than 1 MB in the API, whatever the window.
+
+**On a 2 GB host** use 30 s (180 MB), or 60 s (360 MB) if nothing else heavy runs next to
+Superhet. Do not go higher, and count each extra device daemon with a ring again. 120 s needs a
+4 GB host.
 
 How it works: the DSP thread hands every IQ block, shared and not copied, to a thread of its own
 (`sdrd-iqring`) that converts it into a reused scratch buffer and copies it into the
 pre-allocated ring; nothing is allocated per sample, and a lagging ring thread drops blocks
-instead of delaying the spectrum or the VFOs. A save (`POST /devices/{dev}/iq-ring/save`) asks
-the daemon (`ctl.iqring.dump`), which publishes the bytes in 64 KiB chunks on a tap subject
-(about 24 MB/s, one dump at a time) while the API writes the SigMF files. Like all IQ over core
-NATS it is best effort: `meta.completeness_percent` compares the samples in the file with the
-wall time the ring covered, and `meta.end_reason` is `complete` when every announced byte
-arrived. `GET /devices/{dev}/iq-ring` shows what the ring holds.
+instead of delaying the spectrum or the VFOs. A save (`POST /devices/{dev}/iq-ring/save`) claims
+the dump on the daemon (`ctl.iqring.dump`, one at a time) and pulls it in 256 KiB chunks
+(`ctl.iqring.read`, then `ctl.iqring.done`): only one chunk is in flight, so a slow disk does not
+pile data up in memory. A disk slower than the IQ rate can be overtaken by the ring; a save that
+lost data that way (or to dropped blocks, a full disk or a lost daemon) keeps the unbroken part
+and ends as `failed` with `meta.incomplete` and `meta.end_reason` (`overrun`, `gap`, `error`,
+`stream_ended`), also noted in the SigMF description. After a retune or rate change the first
+50 ms are not stored, because they may have been captured with the old tuning.
 
 ## Access
 
@@ -99,7 +109,8 @@ arrived. `GET /devices/{dev}/iq-ring` shows what the ring holds.
 - `POST /devices/{dev}/vfos/{id}/replay/save` `{"seconds"?,"gated"?,"title"?}` -> 201.
 - `POST /devices/{dev}/replay/save-all` `{"seconds"?,"gated"?}` -> 201
   `{"v":1,"group","recordings":[...],"skipped":[vfo ids with nothing buffered]}`; 404 `empty` when
-  no VFO has audio. The clips carry `meta.group`.
+  no VFO has audio, 409 `too_many` while a save-all of this device is running. Receivers of public
+  share links are never saved; those of other users only if the caller could replay them alone. The clips carry `meta.group`.
 - `GET /devices/{dev}/iq-ring` -> `{enabled, seconds, datatype:"cu8", capacity_bytes,
   dumpable_seconds, rate, center_hz, dumping, bytes_per_second}`.
 - `POST /devices/{dev}/iq-ring/save` `{"seconds"?,"title"?}` (default 30, at most what the ring

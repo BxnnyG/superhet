@@ -701,16 +701,11 @@ async fn the_iq_ring_dumps_the_last_seconds_over_the_bus() {
     write_tone(&path);
 
     let client = connect(&url).await;
-    let mut data = client
-        .subscribe(format!("sh.v1.dev.{device_id}.tap.dump1"))
-        .await
-        .expect("subscribe");
-    client.flush().await.expect("flush");
     let _daemon = start_daemon_with(
         &url,
         &device_id,
         &path,
-        &[("SUPERHET_IQ_RING_SECONDS", "2")],
+        &[("SUPERHET_IQ_RING_SECONDS", "4")],
     )
     .await;
     let _off = start_daemon(&url, &off_id, &path).await;
@@ -731,16 +726,19 @@ async fn the_iq_ring_dumps_the_last_seconds_over_the_bus() {
     .await;
     assert_eq!(refused["code"], "unsupported");
 
-    // The file backend is paced to real time: after ~1.5 s the ring holds about that much.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let status = request_json(&client, ctl(&device_id, "iqring.status"), r#"{"v":1}"#).await;
+    // The file backend is paced to real time (or slower on a busy host): wait for the data.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        let status = request_json(&client, ctl(&device_id, "iqring.status"), r#"{"v":1}"#).await;
+        if status["dumpable_seconds"].as_f64().unwrap_or(0.0) > 1.0 {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the ring did not fill: {status}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(status["enabled"], true, "{status}");
     assert_eq!(status["datatype"], "cu8");
     assert_eq!(status["rate"], RATE);
-    assert!(
-        status["dumpable_seconds"].as_f64().unwrap_or(0.0) > 0.5,
-        "{status}"
-    );
     let bad = request_json(
         &client,
         ctl(&device_id, "iqring.dump"),
@@ -760,27 +758,41 @@ async fn the_iq_ring_dumps_the_last_seconds_over_the_bus() {
     assert_eq!(reply["center_hz"], 433_920_000);
     let expected = usize::try_from(reply["bytes"].as_u64().expect("bytes")).expect("fits");
     assert!(
-        expected > 500_000 && expected <= 2 * RATE as usize,
+        expected > RATE as usize && expected <= 2 * RATE as usize,
         "{expected}"
     );
     assert_eq!(expected % 2, 0);
-    // A second dump while one is running is refused.
-    let busy = request_json(
-        &client,
-        ctl(&device_id, "iqring.dump"),
-        r#"{"v":1,"id":"dump2","seconds":1}"#,
-    )
-    .await;
+    // A second dump is refused until the first one is released.
+    let second = r#"{"v":1,"id":"dump2","seconds":1}"#;
+    let busy = request_json(&client, ctl(&device_id, "iqring.dump"), second).await;
     assert_eq!(busy["code"], "conflict", "{busy}");
-    // All planned bytes arrive in order (the dump is paced, so wait generously).
+    // All planned bytes are pulled chunk by chunk, each with its offset.
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while got.len() < expected && Instant::now() < deadline {
-        if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(2), data.next()).await {
-            got.extend_from_slice(&msg.payload);
-        }
+    while got.len() < expected {
+        let body = format!(r#"{{"v":1,"id":"dump1","offset":{}}}"#, got.len());
+        let chunk = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.request(ctl(&device_id, "iqring.read"), body.into()),
+        )
+        .await
+        .expect("read timed out")
+        .expect("read");
+        let (offset, bytes) =
+            superhet_bus::iqring::decode_chunk(&chunk.payload).expect("data reply");
+        assert_eq!(offset, got.len() as u64);
+        assert!(!bytes.is_empty());
+        got.extend_from_slice(bytes);
     }
     assert_eq!(got.len(), expected);
+    let done = request_json(
+        &client,
+        ctl(&device_id, "iqring.done"),
+        r#"{"v":1,"id":"dump1"}"#,
+    )
+    .await;
+    assert_eq!(done["ok"], true);
+    let free = request_json(&client, ctl(&device_id, "iqring.dump"), second).await;
+    assert_eq!(free["ok"], true, "{free}");
     // The tone: I and Q stay around the middle of the 8-bit range and move.
     assert!(got.iter().any(|b| *b > 200) && got.iter().any(|b| *b < 55));
 }

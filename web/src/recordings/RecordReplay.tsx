@@ -5,11 +5,13 @@ import {
   formatBytes,
   formatClock,
   iqRingChoices,
+  iqRingWindow,
   replayChoices,
   ringCost,
   runningFor,
 } from "./model";
 import { saveAllReplays } from "./saveAll";
+import { saveIqReplay } from "./saveIq";
 import { useRecordings } from "./useRecordings";
 
 type What = "audio" | "iq-vfo" | "iq-window";
@@ -39,6 +41,7 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
   const [what, setWhat] = useState<What>("audio");
   const [skipSilence, setSkipSilence] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [savingIq, setSavingIq] = useState(false);
   const [bufferSeconds, setBufferSeconds] = useState(60);
   const [playing, setPlaying] = useState<number | null>(null);
   const [ring, setRing] = useState<IqRingStatus | null>(null);
@@ -150,15 +153,10 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
   };
 
   const saveIq = async (seconds: number) => {
-    setBusy(true);
-    try {
-      const rec = await api.saveIqRing(device, seconds);
-      toasts.push({ tone: "success", title: "IQ replay saved", body: rec.title });
-    } catch (e) {
-      fail("Cannot save the IQ replay", e);
-    } finally {
-      setBusy(false);
-    }
+    // Its own flag: a long save must not lock the record and stop buttons.
+    setSavingIq(true);
+    await saveIqReplay(device, seconds, api);
+    setSavingIq(false);
   };
 
   const choices = replayChoices(bufferSeconds);
@@ -257,7 +255,9 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
           {ring.enabled ? (
             <>
               <p className="text-xs text-fg-subtle">
-                Holds the last {ring.seconds} s of the band in memory ({ringCost(ring)}).
+                Holds the last {iqRingWindow(ring)} s of the band in memory ({ringCost(ring)}).
+                {iqRingWindow(ring) < ring.seconds &&
+                  ` The memory cap cuts the configured ${ring.seconds} s.`}
                 {ring.rate > 0 && ` Saving ${formatBytes(ring.bytesPerSecond)} per second.`}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -266,7 +266,7 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
                     key={s}
                     variant="secondary"
                     size="sm"
-                    disabled={busy || ring.dumping}
+                    disabled={savingIq || ring.dumping}
                     aria-label={`Save last ${s} seconds of IQ`}
                     onClick={() => void saveIq(s)}
                   >

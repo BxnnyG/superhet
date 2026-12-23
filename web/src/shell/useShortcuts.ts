@@ -184,6 +184,8 @@ export function useShortcuts(ctx: ShortcutContext): void {
       }
       const action = shortcutFor(e);
       if (!action || ignoresShortcuts(e.target)) return;
+      // A held key must not save the same replay over and over.
+      if (e.repeat && action.type === "saveReplayAll") return;
       if (runShortcut(action, ref.current)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);

@@ -58,8 +58,10 @@ roles or device policies; the API service does, and it already serves files and 
   `SUPERHET_IQ_RING_MAX_MB`, window plus 25 % slack, 2 bytes per sample = 4.8 MB/s at
   2.4 MS/s). A dedicated thread fills it from the shared IQ blocks (no per-sample allocation,
   bounded queue, drops instead of blocking). Saving is a request to the daemon
-  (`ctl.iqring.status` / `ctl.iqring.dump`); the daemon publishes the bytes on a tap subject,
-  paced, and the API writes them as a SigMF recording like a window tap. Off by default because
+  (`ctl.iqring.status` / `dump` / `read` / `done`); the API pulls the dump chunk by chunk (one in
+  flight, so its memory stays bounded) and writes it as a SigMF recording. The file is one
+  unbroken stretch; anything less than the whole dump ends as `failed` and marked incomplete. A
+  paced publish on a tap subject was dropped: a slow disk queued the data in the API. Off by default because
   it is RAM the user has to opt into; the UI states the cost before use. Rejected: a ring in the
   API fed by a permanent window tap (full-rate IQ over NATS all the time, lossy, constant load)
   and a disk ring (wear, and the quota would have to account for it).

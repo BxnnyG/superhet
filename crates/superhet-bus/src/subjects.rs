@@ -111,7 +111,8 @@ pub fn ctl_tap(device: &str, action: &str) -> Result<String, InvalidToken> {
     Ok(format!("{PREFIX}.dev.{device}.ctl.tap.{action}"))
 }
 
-/// IQ ring subject: `sh.v1.dev.<dev>.ctl.iqring.<action>` with `action` `status` or `dump`
+/// IQ ring subject: `sh.v1.dev.<dev>.ctl.iqring.<action>` with `action` `status`, `dump`,
+/// `read` or `done`
 /// (wideband IQ instant replay, `docs/recordings.md`).
 ///
 /// # Errors

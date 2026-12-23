@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use superhet_device::IqBlock;
 
@@ -85,6 +85,9 @@ pub enum RingError {
     /// The requested data was overwritten while reading.
     #[error("the dumped data was overwritten")]
     Overwritten,
+    /// No dump with this id (never planned, finished or expired).
+    #[error("no such IQ dump")]
+    NoDump,
 }
 
 /// One block as stored: where it sits in the byte stream and what it was.
@@ -97,6 +100,20 @@ struct Seg {
     end_ns: u64,
     center_hz: u64,
     rate: u32,
+    /// Tuning epoch: a change (retune, rate or gain) ends a run.
+    epoch: u64,
+    /// Blocks were lost between the previous segment and this one.
+    after_gap: bool,
+}
+
+/// What [`IqRing::store`] needs to know about a block.
+#[derive(Debug, Clone, Copy)]
+struct BlockMeta {
+    center_hz: u64,
+    rate: u32,
+    epoch: u64,
+    after_gap: bool,
+    end_ns: u64,
 }
 
 struct Inner {
@@ -121,6 +138,8 @@ pub struct DumpPlan {
     pub start_unix_ns: u64,
     /// Wall time the data spans, milliseconds (more than the sample time when blocks were lost).
     pub wall_ms: u64,
+    /// Places inside the data where blocks were lost.
+    pub gaps: u32,
 }
 
 impl DumpPlan {
@@ -151,7 +170,7 @@ pub struct IqRing {
     config: IqRingConfig,
     capacity: usize,
     inner: Mutex<Inner>,
-    dumping: AtomicBool,
+    dump: Mutex<Option<Dump>>,
     dropped: AtomicU64,
 }
 
@@ -161,14 +180,15 @@ fn now_ns() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
-/// Resets the dump flag when a dump ends.
-pub struct DumpGuard(Arc<IqRing>);
-
-impl Drop for DumpGuard {
-    fn drop(&mut self) {
-        self.0.dumping.store(false, Ordering::Release);
-    }
+/// The one dump the API is reading.
+struct Dump {
+    id: String,
+    plan: DumpPlan,
+    last: Instant,
 }
+
+/// A dump nobody read for this long is forgotten, so a crashed reader cannot block the ring.
+const DUMP_LEASE: Duration = Duration::from_secs(15);
 
 impl IqRing {
     /// Allocate a ring for a device running at `rate`.
@@ -184,7 +204,7 @@ impl IqRing {
                 total: 0,
                 segs: VecDeque::new(),
             }),
-            dumping: AtomicBool::new(false),
+            dump: Mutex::new(None),
             dropped: AtomicU64::new(0),
         })
     }
@@ -206,7 +226,7 @@ impl IqRing {
     }
 
     /// Store encoded `cu8` bytes of one block (even length).
-    fn store(&self, data: &[u8], center_hz: u64, rate: u32, end_ns: u64) {
+    fn store(&self, data: &[u8], meta: BlockMeta) {
         let capacity = self.capacity;
         // A block larger than the ring keeps its newest part.
         let data = &data[data.len().saturating_sub(capacity) & !1..];
@@ -220,9 +240,11 @@ impl IqRing {
         inner.segs.push_back(Seg {
             abs,
             len: data.len(),
-            end_ns,
-            center_hz,
-            rate,
+            end_ns: meta.end_ns,
+            center_hz: meta.center_hz,
+            rate: meta.rate,
+            epoch: meta.epoch,
+            after_gap: meta.after_gap,
         });
         let oldest = inner.total.saturating_sub(capacity as u64);
         while inner
@@ -251,7 +273,7 @@ impl IqRing {
             dumpable_seconds: seconds,
             rate,
             center_hz,
-            dumping: self.dumping.load(Ordering::Acquire),
+            dumping: self.dumping(),
         }
     }
 
@@ -264,7 +286,10 @@ impl IqRing {
         let mut first = inner.segs.len() - 1;
         while first > 0 {
             let before = &inner.segs[first - 1];
-            if before.center_hz != last.center_hz || before.rate != last.rate {
+            if before.center_hz != last.center_hz
+                || before.rate != last.rate
+                || before.epoch != last.epoch
+            {
                 break;
             }
             first -= 1;
@@ -274,19 +299,36 @@ impl IqRing {
         (last.rate, last.center_hz, Some((start, first)))
     }
 
-    /// Claim the single dump slot and describe the last `seconds` of the current tuning.
+    fn dump_lock(&self) -> MutexGuard<'_, Option<Dump>> {
+        self.dump.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn dumping(&self) -> bool {
+        self.dump_lock()
+            .as_ref()
+            .is_some_and(|d| d.last.elapsed() < DUMP_LEASE)
+    }
+
+    /// Claim the single dump slot under `id` and describe the last `seconds` of the current
+    /// tuning.
     ///
     /// # Errors
     /// [`RingError::Busy`] while another dump runs, [`RingError::Empty`] without data.
-    pub fn plan(self: &Arc<Self>, seconds: u32) -> Result<(DumpPlan, DumpGuard), RingError> {
-        if self
-            .dumping
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+    pub fn begin(&self, id: &str, seconds: u32) -> Result<DumpPlan, RingError> {
+        let mut slot = self.dump_lock();
+        if slot.as_ref().is_some_and(|d| d.last.elapsed() < DUMP_LEASE) {
             return Err(RingError::Busy);
         }
-        let guard = DumpGuard(Arc::clone(self));
+        let plan = self.plan(seconds)?;
+        *slot = Some(Dump {
+            id: id.to_owned(),
+            plan,
+            last: Instant::now(),
+        });
+        Ok(plan)
+    }
+
+    fn plan(&self, seconds: u32) -> Result<DumpPlan, RingError> {
         let inner = self.lock();
         let (rate, center_hz, run) = Self::run(&inner, self.capacity);
         let (run_start, first) = run.ok_or(RingError::Empty)?;
@@ -313,24 +355,56 @@ impl IqRing {
         let seg_start_ns = seg.end_ns.saturating_sub(dur_ns(seg.len as u64));
         let start_unix_ns = seg_start_ns + dur_ns(abs_start - seg.abs);
         let wall_ms = end_ns.saturating_sub(start_unix_ns) / 1_000_000;
-        Ok((
-            DumpPlan {
-                abs_start,
-                abs_end,
-                rate,
-                center_hz,
-                start_unix_ns,
-                wall_ms,
-            },
-            guard,
-        ))
+        // A gap before the first sample sent does not concern the file.
+        let gaps = inner
+            .segs
+            .iter()
+            .skip(first)
+            .filter(|s| s.after_gap && s.abs > abs_start)
+            .count();
+        Ok(DumpPlan {
+            abs_start,
+            abs_end,
+            rate,
+            center_hz,
+            start_unix_ns,
+            wall_ms,
+            gaps: u32::try_from(gaps).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Up to `max` bytes of dump `id`, starting `offset` bytes into it.
+    ///
+    /// # Errors
+    /// [`RingError::NoDump`] for an unknown dump or an offset outside it,
+    /// [`RingError::Overwritten`] when the writer has already reused that part of the buffer.
+    pub fn read_dump(&self, id: &str, offset: u64, max: usize) -> Result<Vec<u8>, RingError> {
+        let mut slot = self.dump_lock();
+        let dump = slot
+            .as_mut()
+            .filter(|d| d.id == id && d.last.elapsed() < DUMP_LEASE)
+            .ok_or(RingError::NoDump)?;
+        if offset >= dump.plan.bytes() || !offset.is_multiple_of(SAMPLE_BYTES) {
+            return Err(RingError::NoDump);
+        }
+        dump.last = Instant::now();
+        let abs = dump.plan.abs_start + offset;
+        let left = usize::try_from(dump.plan.abs_end - abs).unwrap_or(usize::MAX);
+        let mut out = Vec::new();
+        self.read(abs, max.min(left), &mut out)?;
+        Ok(out)
+    }
+
+    /// Release dump `id`.
+    pub fn end(&self, id: &str) {
+        let mut slot = self.dump_lock();
+        if slot.as_ref().is_some_and(|d| d.id == id) {
+            *slot = None;
+        }
     }
 
     /// Copy up to `max` bytes starting at absolute offset `abs` into `out` (cleared first).
-    ///
-    /// # Errors
-    /// [`RingError::Overwritten`] when the writer has already reused that part of the buffer.
-    pub fn read(&self, abs: u64, max: usize, out: &mut Vec<u8>) -> Result<(), RingError> {
+    fn read(&self, abs: u64, max: usize, out: &mut Vec<u8>) -> Result<(), RingError> {
         out.clear();
         let inner = self.lock();
         let oldest = inner.total.saturating_sub(self.capacity as u64);
@@ -350,14 +424,16 @@ impl IqRing {
 /// Sending end for the ring thread; cloneable and never blocking.
 #[derive(Clone)]
 pub struct RingFeed {
-    tx: SyncSender<Arc<IqBlock>>,
+    tx: SyncSender<(u64, Arc<IqBlock>)>,
     ring: Arc<IqRing>,
+    offered: Arc<AtomicU64>,
 }
 
 impl RingFeed {
     /// Offer a block; dropped and counted when the ring thread lags.
     pub fn send(&self, block: &Arc<IqBlock>) {
-        if let Err(TrySendError::Full(_)) = self.tx.try_send(Arc::clone(block)) {
+        let seq = self.offered.fetch_add(1, Ordering::Relaxed);
+        if let Err(TrySendError::Full(_)) = self.tx.try_send((seq, Arc::clone(block))) {
             self.ring.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -375,11 +451,12 @@ impl IqRecorder {
     /// # Errors
     /// Fails if the thread cannot be spawned.
     pub fn start(ring: Arc<IqRing>) -> std::io::Result<(Self, RingFeed)> {
-        let (tx, rx) = mpsc::sync_channel::<Arc<IqBlock>>(QUEUE_BLOCKS);
+        let (tx, rx) = mpsc::sync_channel::<(u64, Arc<IqBlock>)>(QUEUE_BLOCKS);
         let stop = Arc::new(AtomicBool::new(false));
         let feed = RingFeed {
             tx,
             ring: Arc::clone(&ring),
+            offered: Arc::new(AtomicU64::new(0)),
         };
         let thread = {
             let stop = Arc::clone(&stop);
@@ -387,11 +464,26 @@ impl IqRecorder {
                 .name("sdrd-iqring".into())
                 .spawn(move || {
                     let mut scratch: Vec<u8> = Vec::new();
+                    let mut filter = Filter::default();
                     while !stop.load(Ordering::Acquire) {
                         match rx.recv_timeout(POLL) {
-                            Ok(block) => {
+                            Ok((seq, block)) => {
+                                let device_drops = crate::metrics::global().device_dropped_blocks();
+                                let Some(after_gap) = filter.accept(seq, device_drops, &block)
+                                else {
+                                    continue;
+                                };
                                 encode_cu8(&block, &mut scratch);
-                                ring.store(&scratch, block.center_hz, block.sample_rate, now_ns());
+                                ring.store(
+                                    &scratch,
+                                    BlockMeta {
+                                        center_hz: block.center_hz,
+                                        rate: block.sample_rate,
+                                        epoch: block.tuning_epoch,
+                                        after_gap,
+                                        end_ns: now_ns(),
+                                    },
+                                );
                             }
                             Err(RecvTimeoutError::Timeout) => {}
                             Err(RecvTimeoutError::Disconnected) => break,
@@ -420,49 +512,41 @@ impl Drop for IqRecorder {
     }
 }
 
-/// Bytes per published dump chunk (NATS allows 1 MiB messages).
-const DUMP_CHUNK: usize = 64 * 1024;
-/// Dump pace in bytes per second. Core NATS is lossy and a slow subscriber is cut off by the
-/// server, so the dump is paced well below what the bus can carry (about 5x real time at
-/// 2.4 MS/s).
-const DUMP_BYTES_PER_SECOND: u64 = 24 * 1024 * 1024;
+/// After a retune, rate or gain change the ring ignores this fraction of a second: the first
+/// samples may have been captured with the old tuning (USB buffers still in flight).
+const SETTLE_PER_SECOND: u32 = 20;
 
-/// Publish the planned part of the ring on `subject` in order, paced. `guard` keeps the dump
-/// slot until the last chunk is out. Returns the bytes sent (less than the plan when the writer
-/// overran the reader or the bus failed).
-pub async fn publish_dump(
-    client: async_nats::Client,
-    subject: String,
-    ring: Arc<IqRing>,
-    plan: DumpPlan,
-    guard: DumpGuard,
-) -> u64 {
-    let started = tokio::time::Instant::now();
-    let mut pos = plan.abs_start;
-    while pos < plan.abs_end {
-        let want = usize::try_from(plan.abs_end - pos)
-            .unwrap_or(usize::MAX)
-            .min(DUMP_CHUNK);
-        // One 64 KiB buffer per chunk, handed to NATS without a second copy.
-        let mut chunk = Vec::with_capacity(want);
-        if let Err(err) = ring.read(pos, want, &mut chunk) {
-            tracing::warn!(%err, sent = pos - plan.abs_start, "IQ dump aborted");
-            break;
+/// Decides which blocks go into the ring and whether samples are missing before them.
+#[derive(Default)]
+struct Filter {
+    /// Epoch and rate of the previous block; `None` before the first.
+    tuning: Option<(u64, u32)>,
+    next_seq: u64,
+    device_drops: u64,
+    /// Samples still to ignore after a change.
+    settle: usize,
+    gap: bool,
+}
+
+impl Filter {
+    /// `None`: do not store. `Some(after_gap)`: store.
+    fn accept(&mut self, seq: u64, device_drops: u64, block: &IqBlock) -> Option<bool> {
+        let tuning = (block.tuning_epoch, block.sample_rate);
+        if self.tuning.is_some() && (seq != self.next_seq || device_drops != self.device_drops) {
+            self.gap = true;
         }
-        if chunk.is_empty() {
-            break;
+        if self.tuning.is_some_and(|t| t != tuning) {
+            self.settle = usize::try_from(block.sample_rate / SETTLE_PER_SECOND).unwrap_or(0);
         }
-        pos += chunk.len() as u64;
-        if let Err(err) = client.publish(subject.clone(), chunk.into()).await {
-            tracing::warn!(%err, "IQ dump publish failed");
-            break;
+        self.tuning = Some(tuning);
+        self.next_seq = seq + 1;
+        self.device_drops = device_drops;
+        if self.settle > 0 {
+            self.settle = self.settle.saturating_sub(block.samples.len());
+            return None;
         }
-        let due = started
-            + Duration::from_secs_f64((pos - plan.abs_start) as f64 / DUMP_BYTES_PER_SECOND as f64);
-        tokio::time::sleep_until(due).await;
+        Some(std::mem::take(&mut self.gap))
     }
-    drop(guard);
-    pos - plan.abs_start
 }
 
 /// Convert a block to interleaved `cu8` in `out` (its capacity is reused between blocks).
@@ -497,9 +581,35 @@ mod tests {
         ring(1, 400_000, 1) // 400k * 2 * 1.25 = 1 MB -> capped at 1 MiB
     }
 
+    fn meta(center_hz: u64, rate: u32, end_ns: u64) -> BlockMeta {
+        BlockMeta {
+            center_hz,
+            rate,
+            epoch: 0,
+            after_gap: false,
+            end_ns,
+        }
+    }
+
     fn push(ring: &IqRing, samples: usize, fill: u8, center: u64, rate: u32, end_ns: u64) {
-        let data = vec![fill; samples * 2];
-        ring.store(&data, center, rate, end_ns);
+        ring.store(&vec![fill; samples * 2], meta(center, rate, end_ns));
+    }
+
+    fn read_all(ring: &IqRing, id: &str, plan: DumpPlan) -> Result<Vec<u8>, RingError> {
+        let mut all = Vec::new();
+        while (all.len() as u64) < plan.bytes() {
+            all.extend(ring.read_dump(id, all.len() as u64, 65_536)?);
+        }
+        Ok(all)
+    }
+
+    fn block(epoch: u64, samples: usize) -> IqBlock {
+        IqBlock {
+            center_hz: 1,
+            sample_rate: 400_000,
+            tuning_epoch: epoch,
+            samples: vec![Complex32::new(0.0, 0.0); samples],
+        }
     }
 
     #[test]
@@ -531,19 +641,12 @@ mod tests {
             n = n.wrapping_add(1);
             written += 100_000;
         }
-        let (plan, _guard) = ring.plan(1).expect("plan");
+        let plan = ring.begin("a", 1).expect("plan");
         assert_eq!(plan.rate, 400_000);
         assert_eq!(plan.center_hz, 100);
         // 1 s at 400 kS/s = 800 kB, limited to 80 % of the ring.
         assert_eq!(plan.bytes(), (cap as u64 * 4 / 5).min(800_000));
-        let mut out = Vec::new();
-        let mut all = Vec::new();
-        let mut pos = plan.abs_start;
-        while pos < plan.abs_end {
-            ring.read(pos, 65_536, &mut out).expect("read");
-            pos += out.len() as u64;
-            all.extend_from_slice(&out);
-        }
+        let all = read_all(&ring, "a", plan).expect("read");
         assert_eq!(all.len() as u64, plan.bytes());
         // Blocks are constant-filled with an incrementing byte: the tail must match.
         let last_block = (written / 100_000 - 1) as u8;
@@ -557,7 +660,7 @@ mod tests {
         push(&ring, 100_000, 1, 100, 400_000, 1_000_000_000);
         push(&ring, 100_000, 2, 200, 400_000, 1_250_000_000);
         push(&ring, 100_000, 3, 200, 400_000, 1_500_000_000);
-        let (plan, _g) = ring.plan(60).expect("plan");
+        let plan = ring.plan(60).expect("plan");
         assert_eq!(plan.center_hz, 200);
         assert_eq!(plan.bytes(), 400_000);
         let mut out = Vec::new();
@@ -571,31 +674,60 @@ mod tests {
     #[test]
     fn one_dump_at_a_time_and_empty_ring() {
         let ring = small();
-        assert_eq!(ring.plan(1).err(), Some(RingError::Empty));
+        assert_eq!(ring.begin("a", 1), Err(RingError::Empty));
         push(&ring, 1000, 7, 1, 400_000, 10);
-        let first = ring.plan(1).expect("plan");
-        assert_eq!(ring.plan(1).err(), Some(RingError::Busy));
+        let plan = ring.begin("a", 1).expect("plan");
+        assert_eq!(ring.begin("b", 1), Err(RingError::Busy));
         assert!(ring.status().dumping);
-        drop(first);
-        assert!(ring.plan(1).is_ok());
+        assert_eq!(ring.read_dump("b", 0, 10), Err(RingError::NoDump));
+        assert_eq!(
+            ring.read_dump("a", plan.bytes(), 10),
+            Err(RingError::NoDump)
+        );
+        ring.end("b");
+        assert!(ring.status().dumping);
+        ring.end("a");
+        assert!(!ring.status().dumping);
+        assert!(ring.begin("b", 1).is_ok());
     }
 
     #[test]
     fn reading_overwritten_data_is_refused() {
         let ring = small();
         push(&ring, 1000, 7, 1, 400_000, 10);
-        let (plan, _g) = ring.plan(1).expect("plan");
+        ring.begin("a", 1).expect("plan");
         let cap = ring.capacity;
         let mut written = 0;
         while written < cap + 1000 {
             push(&ring, 50_000, 9, 1, 400_000, 20);
             written += 100_000;
         }
-        let mut out = Vec::new();
-        assert_eq!(
-            ring.read(plan.abs_start, 10, &mut out),
-            Err(RingError::Overwritten)
-        );
+        assert_eq!(ring.read_dump("a", 0, 10), Err(RingError::Overwritten));
+    }
+
+    #[test]
+    fn lost_blocks_are_counted_and_a_retune_settles() {
+        let ring = small();
+        let mut filter = Filter::default();
+        assert_eq!(filter.accept(0, 0, &block(0, 4096)), Some(false));
+        // Block 1 never arrived: the next one follows a gap, the one after does not.
+        assert_eq!(filter.accept(2, 0, &block(0, 4096)), Some(true));
+        assert_eq!(filter.accept(3, 0, &block(0, 4096)), Some(false));
+        // The device itself lost a block.
+        assert_eq!(filter.accept(4, 1, &block(0, 4096)), Some(true));
+        // New epoch: 50 ms (20 000 samples) are not stored under the new tuning.
+        for seq in 5..10 {
+            assert_eq!(filter.accept(seq, 1, &block(1, 4096)), None, "{seq}");
+        }
+        assert_eq!(filter.accept(10, 1, &block(1, 4096)), Some(false));
+        // A dump reports the gaps inside it.
+        push(&ring, 1000, 1, 1, 400_000, 10);
+        let gap = BlockMeta {
+            after_gap: true,
+            ..meta(1, 400_000, 20)
+        };
+        ring.store(&[0; 2000], gap);
+        assert_eq!(ring.begin("a", 1).expect("plan").gaps, 1);
     }
 
     #[test]
@@ -623,9 +755,8 @@ mod tests {
         while ring.status().rate == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let (plan, _g) = ring.plan(1).expect("plan");
-        let mut out = Vec::new();
-        ring.read(plan.abs_start, 16, &mut out).expect("read");
+        ring.begin("a", 1).expect("plan");
+        let out = ring.read_dump("a", 0, 16).expect("read");
         // Full scale: +1.0 -> 255, -1.0 -> 0.
         assert_eq!(&out[..4], &[255, 0, 255, 0]);
         drop(recorder);

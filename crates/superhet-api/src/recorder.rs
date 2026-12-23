@@ -7,7 +7,7 @@
 //! re-encoding). An IQ recording opens a tap at the daemon (`docs/plugin-contract.md`, taps) and
 //! appends the bytes it receives to a SigMF data file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -267,7 +267,21 @@ pub struct Manager {
     feeds: Mutex<Feeds>,
     active: Mutex<HashMap<i64, Active>>,
     hooks: Mutex<HashMap<String, Hook>>,
+    /// Devices whose "save all receivers" is running.
+    saving_all: Mutex<HashSet<String>>,
     over_quota: AtomicBool,
+}
+
+/// Holds the "save all" slot of a device until dropped.
+pub struct SaveAllGuard {
+    mgr: Arc<Manager>,
+    device: String,
+}
+
+impl Drop for SaveAllGuard {
+    fn drop(&mut self) {
+        lock(&self.mgr.saving_all).remove(&self.device);
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -325,6 +339,7 @@ impl Manager {
             feeds: Mutex::default(),
             active: Mutex::default(),
             hooks: Mutex::default(),
+            saving_all: Mutex::default(),
             over_quota: AtomicBool::new(false),
         })
     }
@@ -367,6 +382,17 @@ impl Manager {
     #[must_use]
     pub fn quota_exhausted(&self) -> bool {
         self.over_quota.load(Ordering::Relaxed)
+    }
+
+    /// Claim the "save all receivers" slot of `device`; `None` while one is running.
+    #[must_use]
+    pub fn begin_save_all(self: &Arc<Self>, device: &str) -> Option<SaveAllGuard> {
+        lock(&self.saving_all)
+            .insert(device.to_owned())
+            .then(|| SaveAllGuard {
+                mgr: Arc::clone(self),
+                device: device.to_owned(),
+            })
     }
 
     /// Live size and duration of a running recording.

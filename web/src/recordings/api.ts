@@ -165,7 +165,7 @@ export function parseConfig(raw: unknown): RecordingsConfig {
 const TEXT: Record<string, string> = {
   quota_full: "The recordings quota is used up. Delete recordings or raise the quota.",
   empty: "Nothing is buffered yet.",
-  too_many: "Too many recordings are running.",
+  too_many: "Busy: a save or too many recordings are already running.",
   recording_active: "Stop the recording first.",
   not_running: "That recording is not running any more.",
   device_read_only: "This device is read-only for your account.",

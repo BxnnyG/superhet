@@ -6,6 +6,7 @@ import {
   formatClock,
   groupRecordings,
   iqRingChoices,
+  iqRingWindow,
   listRows,
   replayChoices,
   ringCost,
@@ -105,7 +106,12 @@ describe("grouped replays and the IQ ring", () => {
 
   it("offers IQ lengths the ring holds and states its cost", () => {
     expect(iqRingChoices(45.9)).toEqual([10, 30]);
-    expect(iqRingChoices(3)).toEqual([]);
+    expect(iqRingChoices(3.9)).toEqual([3]);
+    expect(iqRingChoices(0.9)).toEqual([]);
+    // 512 MB cap at 2.4 MS/s: 120 s configured, 85 s fit. Without a cut, the configured window.
+    const rate = { bytesPerSecond: 4_800_000 };
+    expect(iqRingWindow({ ...rate, seconds: 120, capacityBytes: 512 * 1024 * 1024 })).toBe(89);
+    expect(iqRingWindow({ ...rate, seconds: 60, capacityBytes: 360_000_000 })).toBe(60);
     expect(ringCost({ bytesPerSecond: 4_800_000, capacityBytes: 360_000_000 })).toBe(
       "343 MB of memory, 4.58 MB/s of IQ",
     );

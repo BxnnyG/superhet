@@ -158,6 +158,19 @@ describe("input focus", () => {
     expect(calls.createVfoAt).toHaveBeenCalledWith(100_000_000);
     expect(calls.resetZoom).toHaveBeenCalled();
   });
+
+  it("saves all replays once per key press, not per auto-repeat", () => {
+    const saveReplayAll = vi.fn();
+    const { ctx } = context([vfo(1)], 1, { saveReplayAll });
+    function Harness() {
+      useShortcuts(ctx);
+      return null;
+    }
+    render(<Harness />);
+    fireEvent.keyDown(document.body, { key: "c" });
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(document.body, { key: "c", repeat: true });
+    expect(saveReplayAll).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("actions", () => {

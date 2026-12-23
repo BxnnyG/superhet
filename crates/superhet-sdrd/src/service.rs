@@ -26,7 +26,7 @@ use crate::control::{
     self, CtlError, DEBOUNCE, MAX_BATCH_WAIT, TuneJob, collect_batch, error_reply, ok_reply,
 };
 use crate::controller::Controller;
-use crate::iqring::{self, IqRing, RingError};
+use crate::iqring::{IqRing, RingError};
 use crate::overload::OverloadStatus;
 use crate::scanner::{ScanProbe, Scanner};
 use crate::survey::Survey;
@@ -360,7 +360,7 @@ struct PluginInput {
 #[serde(deny_unknown_fields)]
 struct DumpRequest {
     v: u32,
-    /// Subject token of the data (`sh.v1.dev.<dev>.tap.<id>`), chosen by the requester.
+    /// Name of the dump, chosen by the requester.
     id: String,
     seconds: u32,
 }
@@ -418,8 +418,8 @@ impl PluginInput {
         .into_bytes()
     }
 
-    /// `iqring.dump`: plan the dump, start publishing it in the background and describe it.
-    fn ring_dump(&self, client: &Client, payload: &[u8]) -> Result<Vec<u8>, CtlError> {
+    /// `iqring.dump`: claim the dump slot and describe what `iqring.read` will return.
+    fn ring_dump(&self, payload: &[u8]) -> Result<Vec<u8>, CtlError> {
         let request: DumpRequest = serde_json::from_slice(payload)
             .map_err(|err| CtlError::invalid(format!("malformed dump request: {err}")))?;
         if request.v != control::VERSION || request.seconds == 0 {
@@ -430,33 +430,48 @@ impl PluginInput {
                 "id must be 1-64 characters of [A-Za-z0-9_-]",
             ));
         }
-        let Some(ring) = &self.iq_ring else {
-            return Err(CtlError::new(
-                control::ErrorCode::Unsupported,
-                "the IQ ring is off (SUPERHET_IQ_RING_SECONDS)",
-            ));
-        };
-        let subject = subjects::tap(&self.device, &request.id)
-            .map_err(|err| CtlError::invalid(err.to_string()))?;
-        let (plan, guard) = ring.plan(request.seconds).map_err(|err| match err {
-            RingError::Busy => CtlError::new(control::ErrorCode::Conflict, err.to_string()),
-            _ => CtlError::new(control::ErrorCode::NotFound, err.to_string()),
-        })?;
-        tokio::spawn(iqring::publish_dump(
-            client.clone(),
-            subject.clone(),
-            Arc::clone(ring),
-            plan,
-            guard,
-        ));
+        let ring = self.ring()?;
+        let plan = ring
+            .begin(&request.id, request.seconds)
+            .map_err(ring_error)?;
         tracing::info!(id = %request.id, bytes = plan.bytes(), "IQ ring dump started");
         Ok(serde_json::json!({
-            "v": control::VERSION, "ok": true, "subject": subject, "datatype": "cu8",
+            "v": control::VERSION, "ok": true, "datatype": "cu8",
             "rate": plan.rate, "center_hz": plan.center_hz, "bytes": plan.bytes(),
-            "start_unix_ns": plan.start_unix_ns, "wall_ms": plan.wall_ms,
+            "start_unix_ns": plan.start_unix_ns, "wall_ms": plan.wall_ms, "gaps": plan.gaps,
         })
         .to_string()
         .into_bytes())
+    }
+
+    /// `iqring.read`: one chunk of a planned dump.
+    fn ring_read(&self, payload: &[u8]) -> Result<Vec<u8>, CtlError> {
+        let request: ReadRequest = serde_json::from_slice(payload)
+            .map_err(|err| CtlError::invalid(format!("malformed read request: {err}")))?;
+        let ring = self.ring()?;
+        let data = ring
+            .read_dump(&request.id, request.offset, superhet_bus::iqring::CHUNK)
+            .map_err(ring_error)?;
+        Ok(superhet_bus::iqring::encode_chunk(request.offset, &data))
+    }
+
+    /// `iqring.done`: release the dump.
+    fn ring_done(&self, payload: &[u8]) -> Result<Vec<u8>, CtlError> {
+        let request: ById = serde_json::from_slice(payload)
+            .map_err(|err| CtlError::invalid(format!("malformed done request: {err}")))?;
+        self.ring()?.end(&request.id);
+        Ok(serde_json::json!({"v": control::VERSION, "ok": true})
+            .to_string()
+            .into_bytes())
+    }
+
+    fn ring(&self) -> Result<&Arc<IqRing>, CtlError> {
+        self.iq_ring.as_ref().ok_or_else(|| {
+            CtlError::new(
+                control::ErrorCode::Unsupported,
+                "the IQ ring is off (SUPERHET_IQ_RING_SECONDS)",
+            )
+        })
     }
 
     /// `tap.close`.
@@ -470,6 +485,24 @@ impl PluginInput {
             .to_string()
             .into_bytes())
     }
+}
+
+/// `iqring.read` request.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRequest {
+    #[allow(dead_code)]
+    v: u32,
+    id: String,
+    offset: u64,
+}
+
+fn ring_error(err: RingError) -> CtlError {
+    let code = match err {
+        RingError::Busy | RingError::Overwritten => control::ErrorCode::Conflict,
+        RingError::Empty | RingError::NoDump => control::ErrorCode::NotFound,
+    };
+    CtlError::new(code, err.to_string())
 }
 
 /// Drop taps and claims whose lease ran out (their owner died or lost the bus).
@@ -576,8 +609,13 @@ async fn handle_message(
             respond(client, &message, reply).await;
         }
         "iqring.status" => respond(client, &message, input.ring_status()).await,
-        "iqring.dump" => {
-            let reply = match input.ring_dump(client, &message.payload) {
+        "iqring.dump" | "iqring.read" | "iqring.done" => {
+            let result = match command {
+                "iqring.dump" => input.ring_dump(&message.payload),
+                "iqring.read" => input.ring_read(&message.payload),
+                _ => input.ring_done(&message.payload),
+            };
+            let reply = match result {
                 Ok(reply) => reply,
                 Err(err) => error_reply(&err),
             };
