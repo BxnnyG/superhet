@@ -618,6 +618,7 @@ mod tests {
             include_str!("adsb.rs"),
             include_str!("online.rs"),
             include_str!("channel_plans.rs"),
+            include_str!("ais.rs"),
             include_str!("admin/mod.rs"),
         ];
         let mut paths = Vec::new();
