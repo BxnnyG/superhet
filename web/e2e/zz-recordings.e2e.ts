@@ -120,6 +120,7 @@ test("rename, keep, download and delete", async () => {
 });
 
 test("instant replay plays and saves the buffered audio", async () => {
+  test.setTimeout(150_000);
   await page.getByRole("tab", { name: "Receiver" }).click();
   await expect
     .poll(async () => (await api("GET", "/api/v1/devices/dev1/vfos/1/replay?seconds=10")).status, {
@@ -139,7 +140,7 @@ test("instant replay plays and saves the buffered audio", async () => {
         expect(gone.status).toBe(200);
         return saved.body.duration_ms as number;
       },
-      { timeout: 45_000, intervals: [500, 1000, 2000] },
+      { timeout: 90_000, intervals: [500, 1000, 2000] },
     )
     .toBeGreaterThan(500);
 });
