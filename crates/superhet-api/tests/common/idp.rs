@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 pub const CLIENT_ID: &str = "superhet-test";
 pub const CLIENT_SECRET: &str = "mock-client-secret";
+const ACCESS_TOKEN: &str = "mock-access-token";
 
 /// What is wrong with the ID token the provider issues (none: nothing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +62,10 @@ struct Inner {
     end_session: bool,
     /// The ID token handed out last.
     last_id_token: Option<String>,
+    /// The UserInfo endpoint's HTTP status and body; `None`: the provider has no such endpoint.
+    userinfo: Option<(u16, Value)>,
+    /// Number of UserInfo requests received.
+    userinfo_requests: u64,
 }
 
 pub struct MockIdp {
@@ -121,11 +126,14 @@ impl MockIdp {
             token_requests: 0,
             end_session: true,
             last_id_token: None,
+            userinfo: None,
+            userinfo_requests: 0,
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/jwks", get(jwks))
             .route("/token", post(token))
+            .route("/userinfo", get(userinfo))
             .with_state(Arc::clone(&inner));
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -134,6 +142,16 @@ impl MockIdp {
     }
 
     /// Number of token requests the provider has received.
+    /// Advertise a UserInfo endpoint that answers with this (discovery is cached by the API, so
+    /// set it before the settings are saved).
+    pub fn set_userinfo(&self, status: u16, body: Value) {
+        self.inner.lock().expect("lock").userinfo = Some((status, body));
+    }
+
+    pub fn userinfo_requests(&self) -> u64 {
+        self.inner.lock().expect("lock").userinfo_requests
+    }
+
     pub fn token_requests(&self) -> u64 {
         self.inner.lock().expect("lock").token_requests
     }
@@ -232,9 +250,13 @@ impl MockIdp {
 }
 
 async fn discovery(State(inner): State<Arc<Mutex<Inner>>>) -> Response {
-    let (base, end_session) = {
+    let (base, end_session, has_userinfo) = {
         let inner = inner.lock().expect("lock");
-        (inner.base.clone(), inner.end_session)
+        (
+            inner.base.clone(),
+            inner.end_session,
+            inner.userinfo.is_some(),
+        )
     };
     let mut doc = json!({
         "issuer": base,
@@ -251,6 +273,9 @@ async fn discovery(State(inner): State<Arc<Mutex<Inner>>>) -> Response {
     if end_session {
         doc["end_session_endpoint"] = json!(format!("{base}/logout"));
     }
+    if has_userinfo {
+        doc["userinfo_endpoint"] = json!(format!("{base}/userinfo"));
+    }
     axum::Json(doc).into_response()
 }
 
@@ -264,6 +289,25 @@ async fn jwks(State(inner): State<Arc<Mutex<Inner>>>) -> Response {
         "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
     }]}))
     .into_response()
+}
+
+async fn userinfo(State(inner): State<Arc<Mutex<Inner>>>, headers: HeaderMap) -> Response {
+    let mut inner = inner.lock().expect("lock");
+    inner.userinfo_requests += 1;
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if bearer != Some(format!("Bearer {ACCESS_TOKEN}").as_str()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match &inner.userinfo {
+        Some((status, body)) => (
+            StatusCode::from_u16(*status).expect("status"),
+            axum::Json(body.clone()),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn oauth_error(code: &str) -> Response {
@@ -354,7 +398,7 @@ async fn token(
             (header::CACHE_CONTROL, "no-store"),
         ],
         json!({
-            "access_token": "mock-access-token",
+            "access_token": ACCESS_TOKEN,
             "token_type": "Bearer",
             "expires_in": 300,
             "id_token": id_token,

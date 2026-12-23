@@ -13,13 +13,14 @@ use openidconnect::url::Url;
 use openidconnect::{
     AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
     DiscoveryError, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, HttpResponse,
-    IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadataWithLogout, RedirectUrl,
-    Scope, TokenResponse,
+    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    ProviderMetadataWithLogout, RedirectUrl, Scope, TokenResponse,
 };
 use serde_json::Value;
 
 use super::config::{OidcSettings, Secret};
 use super::logout::{self, Expect, LogoutClaims, Rejection};
+use super::userinfo::{self, UserInfoError};
 
 /// Discovery documents and key sets are reused this long.
 const PROVIDER_TTL: Duration = Duration::from_secs(15 * 60);
@@ -43,6 +44,9 @@ pub enum OidcError {
     /// The ID token is missing or did not verify.
     #[error("ID token rejected: {0}")]
     Token(String),
+    /// The provider's UserInfo answer is needed and could not be used.
+    #[error(transparent)]
+    UserInfo(#[from] UserInfoError),
 }
 
 /// Why discovery failed, with the address and HTTP status where there were any.
@@ -214,6 +218,8 @@ pub struct Endpoints {
     pub token: Option<String>,
     /// `jwks_uri`.
     pub jwks: String,
+    /// `userinfo_endpoint`, if advertised.
+    pub userinfo: Option<String>,
     /// `end_session_endpoint`, if advertised.
     pub end_session: Option<String>,
 }
@@ -241,6 +247,10 @@ pub struct Verified {
     pub payload: Value,
     /// The ID token as received (kept as `id_token_hint` for the provider logout).
     pub id_token: String,
+    /// The access token of the same answer, for the UserInfo endpoint.
+    pub access_token: Secret,
+    /// The provider's UserInfo answer about the same user, if it was asked.
+    pub userinfo: Option<Value>,
 }
 
 fn require_https(label: &str, url: &str, allow_plain: bool) -> Result<(), OidcError> {
@@ -293,6 +303,9 @@ impl Provider {
         if let Some(token) = metadata.token_endpoint() {
             require_https("token endpoint", token.as_str(), plain_ok)?;
         }
+        if let Some(userinfo) = metadata.userinfo_endpoint() {
+            require_https("UserInfo endpoint", userinfo.as_str(), plain_ok)?;
+        }
         let end_session = metadata
             .additional_metadata()
             .end_session_endpoint
@@ -305,6 +318,7 @@ impl Provider {
             authorization: metadata.authorization_endpoint().as_str().to_owned(),
             token: metadata.token_endpoint().map(|t| t.as_str().to_owned()),
             jwks: metadata.jwks_uri().as_str().to_owned(),
+            userinfo: metadata.userinfo_endpoint().map(|u| u.as_str().to_owned()),
             end_session: end_session.as_ref().map(|e| e.as_str().to_owned()),
         };
         let issuer = metadata.issuer().as_str().to_owned();
@@ -424,7 +438,32 @@ impl Provider {
             subject,
             payload,
             id_token: raw.to_owned(),
+            access_token: Secret::new(response.access_token().secret().clone()),
+            userinfo: None,
         })
+    }
+
+    /// What the provider's UserInfo endpoint says about the user of `verified`. `None` if it has
+    /// no such endpoint, or one that cannot be used; the login then goes on with the ID token.
+    ///
+    /// # Errors
+    /// The endpoint gave no answer, or one about another user.
+    pub async fn userinfo(
+        &self,
+        http: &Http,
+        verified: &Verified,
+    ) -> Result<Option<Value>, OidcError> {
+        let Some(endpoint) = &self.endpoints.userinfo else {
+            return Ok(None);
+        };
+        match userinfo::fetch(http, endpoint, &verified.access_token, &verified.subject).await {
+            Ok(answer) => Ok(Some(answer)),
+            Err(err @ UserInfoError::Unusable(_)) => {
+                tracing::warn!(%err, "OIDC login continues with the ID token alone");
+                Ok(None)
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Whether the provider advertised an `end_session_endpoint` at discovery.

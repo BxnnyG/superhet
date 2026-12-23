@@ -21,6 +21,8 @@ use super::client::OidcError;
 use super::config::{self, Identity, OidcSettings};
 use super::flow::{self, FlowError};
 use super::link::{self, Decision, Denial, Facts};
+use super::refusal;
+use super::userinfo::UserInfoError;
 use crate::auth::routes::{account_who, check_rate, record_failure, start_oidc_session};
 use crate::auth::{AuthState, ClientInfo, token};
 
@@ -195,6 +197,11 @@ async fn finish(
             json!({"error": code}),
         )
         .await;
+        oidc.refusal.note(
+            "provider_denied",
+            &format!("The provider refused the request: {code}."),
+            Vec::new(),
+        );
         return Err("provider_denied");
     }
     let Some(code) = query.code.as_deref().filter(|c| !c.is_empty()) else {
@@ -202,31 +209,32 @@ async fn finish(
         return Err("invalid_state");
     };
 
-    let verified = verify(auth, settings, code, &pending).await.map_err(|err| {
-        tracing::warn!(%err, "OIDC login failed");
-        match err {
-            OidcError::Token(_) => "token_invalid",
-            _ => "unavailable",
-        }
-    });
-    let verified = match verified {
+    let verified = match verify(auth, settings, code, &pending).await {
         Ok(v) => v,
-        Err(code) => {
+        Err(err) => {
+            tracing::warn!(%err, "OIDC login failed");
+            let code = failure_code(&err);
+            let detail = refusal::bounded(&err.to_string(), 600);
+            // The provider cache keeps discovery failures itself (`last_error`).
+            if !matches!(err, OidcError::Discovery(_)) {
+                oidc.refusal.note(code, &detail, Vec::new());
+            }
             audit_failure(
                 auth,
                 client,
                 "oidc",
                 "provider_failed",
-                json!({"stage": code}),
+                json!({"stage": code, "detail": detail}),
             )
             .await;
             return Err(code);
         }
     };
-    let identity = Identity::from_payload(
+    let identity = Identity::from_claims(
         &verified.issuer,
         &verified.subject,
         &verified.payload,
+        verified.userinfo.as_ref(),
         settings,
     );
     let name = identity
@@ -239,12 +247,19 @@ async fn finish(
     let outcome = match resolve(auth, client, settings, &identity, role).await {
         Ok(user) => user,
         Err(Resolve::Denied(denial)) => {
+            let claims = refusal::user_claims(&verified.payload, verified.userinfo.as_ref());
+            let detail = refusal::explain(denial, settings, &identity, &claims);
+            oidc.refusal.note(denial.code(), &detail, claims);
             audit_failure(
                 auth,
                 client,
                 &name,
                 denial.code(),
-                json!({"issuer": identity.issuer, "subject": identity.subject}),
+                json!({
+                    "issuer": identity.issuer,
+                    "subject": identity.subject,
+                    "detail": detail,
+                }),
             )
             .await;
             return Err(denial.code());
@@ -253,6 +268,7 @@ async fn finish(
     };
 
     auth.0.limiter.record_success(client.ip);
+    oidc.refusal.clear();
     let sid = verified
         .payload
         .get("sid")
@@ -297,6 +313,15 @@ async fn finish(
     Ok(cookie)
 }
 
+/// The login page's code for a failed exchange or an answer that was not accepted.
+fn failure_code(err: &OidcError) -> &'static str {
+    match err {
+        OidcError::Token(_) | OidcError::UserInfo(UserInfoError::OtherSubject) => "token_invalid",
+        _ => "unavailable",
+    }
+}
+
+/// Redeem the code, verify the ID token and complete it from UserInfo where it is not enough.
 async fn verify(
     auth: &AuthState,
     settings: &OidcSettings,
@@ -309,7 +334,7 @@ async fn verify(
         .providers
         .get(settings, secret, oidc.env.allow_http, false)
         .await?;
-    match provider
+    let mut verified = match provider
         .complete(
             oidc.providers.http(),
             code,
@@ -325,10 +350,14 @@ async fn verify(
                 .providers
                 .get(settings, secret, oidc.env.allow_http, true)
                 .await;
-            Err(OidcError::Token(reason))
+            return Err(OidcError::Token(reason));
         }
-        other => other,
+        other => other?,
+    };
+    if config::lacks_claims(&verified.payload, settings) {
+        verified.userinfo = provider.userinfo(oidc.providers.http(), &verified).await?;
     }
+    Ok(verified)
 }
 
 /// The account a login resolved to.
