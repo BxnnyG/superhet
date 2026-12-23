@@ -114,6 +114,8 @@ export interface Vessel {
   dims: HullDims | null;
   /** Rate of turn, degrees per minute, positive to starboard. */
   rotDegMin: number | null;
+  /** The mother ship of an auxiliary craft (MMSI 98...). */
+  mothershipMmsi: number | null;
   /** AIS message types heard from this vessel, ascending (1 = class A position report ...). */
   msgTypes: number[];
   /** Messages the decoder counted for it since it started; null for older events. */
@@ -176,6 +178,7 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
         beamM: null,
         dims: null,
         rotDegMin: null,
+        mothershipMmsi: null,
         msgTypes: [],
         messages: null,
         firstHeardMs: e.tsMs,
@@ -208,6 +211,7 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
     // An exact reference point is not replaced by a guess.
     if (hull !== null && (hull.exact || v.dims === null || !v.dims.exact)) v.dims = hull;
     v.messages = num(d.messages) ?? v.messages;
+    v.mothershipMmsi = num(d.mothership_mmsi) ?? v.mothershipMmsi;
     if (Array.isArray(d.msg_types)) {
       for (const t of d.msg_types) {
         if (typeof t === "number" && Number.isInteger(t) && !v.msgTypes.includes(t)) {

@@ -29,7 +29,8 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
   `destination`, `eta` (UTC, `MM-DD HH:MM`), `draught_m`, `length_m`, `beam_m`, the antenna's
   place in the hull `dim_bow_m`, `dim_stern_m`, `dim_port_m`, `dim_starboard_m` (AIS dimensions A,
   B, C, D), `rot_deg_min` (rate of turn, positive to starboard), `msg_types` (AIS message types
-  heard since the decoder started), `messages` (messages decoded) and `summary`.
+  heard since the decoder started), `messages` (messages decoded), `mothership_mmsi` (auxiliary
+  craft, MMSI 98xxxxxxx, instead of dimensions) and `summary`.
 - **Map and list.** In the output dock of the receiver, **List / Map**. The map has one symbol per
   vessel: an arrow in the heading (else the course) for vessels under way, a dot for vessels at
   rest, a diamond for aids to navigation, a square for base stations, a small aircraft for SAR
@@ -73,7 +74,7 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
 - **No online photos.** Unlike the ADS-B panel this one has no opt-in online source: none of the
   vessel data services has free terms for photos or registry details (the paid APIs forbid
   scraping, Equasis forbids automated queries), and Wikidata/Commons covers only a few thousand
-  notable ships. ADR-0038 has the list and why.
+  notable ships. ADR-0039 has the list and why.
 - **Map tiles** come through the server's caching tile proxy like the ADS-B map
   (`docs/plugins-adsb.md`, `SUPERHET_MAP_TILE_URL`).
 

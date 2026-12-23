@@ -37,6 +37,7 @@
             "dim_port_m": { "type": "integer", "minimum": 0, "maximum": 63 },
             "dim_starboard_m": { "type": "integer", "minimum": 0, "maximum": 63 },
             "rot_deg_min": { "type": "number" },
+            "mothership_mmsi": { "type": "integer", "minimum": 1, "maximum": 999999999 },
             "msg_types": {
               "type": "array",
               "items": { "type": "integer", "minimum": 1, "maximum": 27 },

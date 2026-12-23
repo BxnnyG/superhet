@@ -1,4 +1,4 @@
-# ADR-0038: AIS vessel panel
+# ADR-0039: AIS vessel panel
 
 **Status:** accepted (2026-12-22)
 

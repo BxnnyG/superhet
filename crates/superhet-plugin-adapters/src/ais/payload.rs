@@ -73,6 +73,8 @@ pub struct Message {
     /// Distances from the position reference point to the bow, stern, port and starboard side,
     /// metres (AIS dimensions A, B, C and D). `None` when the station sends none of them.
     pub dims: Option<Dims>,
+    /// MMSI of the mother ship of an auxiliary craft (98xxxxxxx), from its static data.
+    pub mothership_mmsi: Option<u32>,
     /// Rate of turn, degrees per minute (positive to starboard), from class A position reports.
     pub rot_deg_min: Option<f64>,
 }
@@ -356,11 +358,14 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.cog_deg = tenths(bits.u(116, 12), 3600);
             m.heading_deg = heading(bits.small(128, 9));
         }
+        // 11 is the UTC response of a mobile station: its position, but not what it is.
         4 | 11 => {
             if bits.len() < 134 {
                 return None;
             }
-            m.class = Class::Base;
+            if msg_type == 4 {
+                m.class = Class::Base;
+            }
             (m.lon, m.lat) = position(&bits, 79, 107);
         }
         5 => {
@@ -437,7 +442,15 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
                     }
                     m.ship_type = ship_type(bits.small(40, 8));
                     m.callsign = bits.text(90, 7);
-                    m.set_dimensions(&bits, 132);
+                    // For an auxiliary craft these 30 bits are the mother ship, not a size.
+                    if mmsi / 10_000_000 == 98 {
+                        m.mothership_mmsi = bits
+                            .u(132, 30)
+                            .and_then(|v| u32::try_from(v).ok())
+                            .filter(|v| *v != 0);
+                    } else {
+                        m.set_dimensions(&bits, 132);
+                    }
                 }
                 _ => return None,
             }
@@ -621,6 +634,35 @@ pub(crate) mod testing {
         sentences(&b, "", 60).remove(0)
     }
 
+    /// A type 24 part B (class B static data) with `dims` in the dimension bits.
+    pub fn class_b_static(mmsi: u32, dims: u64) -> String {
+        let mut b = Vec::new();
+        push(&mut b, 24, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, u64::from(mmsi), 30);
+        push(&mut b, 1, 2);
+        push(&mut b, 36, 8);
+        push_text(&mut b, "", 7);
+        push_text(&mut b, "DD1234", 7);
+        push(&mut b, dims, 30);
+        push(&mut b, 0, 6);
+        sentences(&b, "", 60).remove(0)
+    }
+
+    /// A type 4 (base station) or 11 (UTC response of a mobile) report.
+    pub fn utc_report(msg_type: u64, mmsi: u32, lat: f64, lon: f64) -> String {
+        let mut b = Vec::new();
+        push(&mut b, msg_type, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, u64::from(mmsi), 30);
+        push(&mut b, 0, 40);
+        push(&mut b, 0, 1);
+        push_signed(&mut b, (lon * 600_000.0).round() as i64, 28);
+        push_signed(&mut b, (lat * 600_000.0).round() as i64, 27);
+        push(&mut b, 0, 34);
+        sentences(&b, "", 60).remove(0)
+    }
+
     /// The two sentences of a type 5 message.
     pub fn static_report(mmsi: u32, name: &str, destination: &str) -> Vec<String> {
         let mut b = Vec::new();
@@ -767,6 +809,27 @@ mod tests {
         let m = decode_one(&position_report(244_670_316, 52.0, 4.0, 100, 900)).expect("message");
         assert_eq!(m.rot_deg_min, Some(0.0));
         assert_eq!(m.dims, None);
+    }
+
+    #[test]
+    fn an_auxiliary_craft_sends_its_mother_ship_instead_of_a_size() {
+        let mother = 244_670_316;
+        let m = decode_one(&class_b_static(982_440_001, mother)).expect("message");
+        assert_eq!(m.mothership_mmsi, Some(244_670_316));
+        assert_eq!((m.dims, m.length_m, m.beam_m), (None, None, None));
+        // Anybody else's bits are dimensions.
+        let m = decode_one(&class_b_static(211_123_456, mother)).expect("message");
+        assert_eq!(m.mothership_mmsi, None);
+        assert!(m.dims.is_some());
+    }
+
+    #[test]
+    fn only_type_4_makes_a_base_station() {
+        let m = decode_one(&utc_report(4, 2_111_000, 54.0, 8.0)).expect("message");
+        assert_eq!(m.class, Class::Base);
+        let m = decode_one(&utc_report(11, 211_123_456, 54.0, 8.0)).expect("message");
+        assert_eq!(m.class, Class::A);
+        assert_eq!(m.lat, Some(54.0));
     }
 
     #[test]

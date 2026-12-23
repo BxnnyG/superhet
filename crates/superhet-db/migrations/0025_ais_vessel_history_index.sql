@@ -1,4 +1,4 @@
--- "Seen before" in the AIS vessel panel (ADR-0038): first and last time a vessel was heard, how
+-- "Seen before" in the AIS vessel panel (ADR-0039): first and last time a vessel was heard, how
 -- often and under which names, read from the decoder history. The plugin's events carry the MMSI
 -- inside `meta.data`; this partial expression index keeps that lookup instant however large the
 -- history is (without it every lookup scans all AIS events).

@@ -46,6 +46,7 @@ struct Record {
     length_m: Option<u16>,
     beam_m: Option<u16>,
     dims: Option<Dims>,
+    mothership_mmsi: Option<u32>,
     rot_deg_min: Option<f64>,
     /// Bit `n` set: a message of type `n` was heard (types go up to 27).
     msg_types: u32,
@@ -68,7 +69,13 @@ struct Delta {
 impl Record {
     fn merge(&mut self, m: &Message) -> Delta {
         let had_position = self.lat.is_some();
-        self.class = m.class;
+        // Type 11 does not say what kind of station sends it (nor how it moves).
+        if m.msg_type != 11 {
+            self.class = m.class;
+        }
+        if m.mothership_mmsi.is_some() {
+            self.mothership_mmsi = m.mothership_mmsi;
+        }
         self.messages += 1;
         if m.msg_type < 32 {
             self.msg_types |= 1 << m.msg_type;
@@ -104,7 +111,7 @@ impl Record {
         if m.status.is_some() {
             self.status = m.status;
         }
-        if m.sog_kn.is_some() || m.lat.is_some() {
+        if m.msg_type != 11 && (m.sog_kn.is_some() || m.lat.is_some()) {
             self.sog_kn = m.sog_kn;
             self.cog_deg = m.cog_deg;
             self.heading_deg = m.heading_deg;
@@ -175,6 +182,7 @@ impl Record {
         put("dim_stern_m", self.dims.map(|d| json!(d.stern)));
         put("dim_port_m", self.dims.map(|d| json!(d.port)));
         put("dim_starboard_m", self.dims.map(|d| json!(d.starboard)));
+        put("mothership_mmsi", self.mothership_mmsi.map(|v| json!(v)));
         put("rot_deg_min", self.rot_deg_min.map(|v| json!(v)));
         let types: Vec<u32> = (0..32).filter(|n| self.msg_types & (1 << n) != 0).collect();
         put("msg_types", (!types.is_empty()).then(|| json!(types)));
@@ -282,7 +290,9 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
-    use super::super::payload::testing::{position_report, static_report};
+    use super::super::payload::testing::{
+        class_b_static, position_report, static_report, utc_report,
+    };
     use super::*;
 
     const INTERVAL: Duration = Duration::from_secs(60);
@@ -353,6 +363,21 @@ mod tests {
         let e = feed(&mut t, &report, t0 + Duration::from_secs(1)).expect("first position");
         assert_eq!(e["data"]["lat"], 51.9);
         assert_eq!(e["data"]["name"], "NO FIX YET");
+    }
+
+    #[test]
+    fn a_utc_response_changes_neither_class_nor_movement() {
+        let mut t = Tracker::new(INTERVAL);
+        let t0 = Instant::now();
+        let mmsi = 211_123_456;
+        assert!(feed(&mut t, &class_b_static(mmsi, 0), t0).is_some());
+        let report = position_report(244_670_316, 52.0, 4.0, 100, 900);
+        assert!(feed(&mut t, &report, t0).is_some());
+        let e = feed(&mut t, &utc_report(11, mmsi, 54.0, 8.0), t0).expect("first position");
+        assert_eq!(e["data"]["class"], "B");
+        let later = t0 + INTERVAL;
+        let e = feed(&mut t, &utc_report(11, 244_670_316, 52.1, 4.0), later).expect("due");
+        assert_eq!(e["data"]["sog_kn"], 10.0);
     }
 
     #[test]

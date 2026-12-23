@@ -1,4 +1,4 @@
-//! AIS extras over REST (ADR-0038, `docs/plugins-ais.md`): the "seen before" statistics of one
+//! AIS extras over REST (ADR-0039, `docs/plugins-ais.md`): the "seen before" statistics of one
 //! vessel, a local query over the decoder history.
 //!
 //! ```text

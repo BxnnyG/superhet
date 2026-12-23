@@ -398,3 +398,40 @@ describe("the vessel panel", () => {
     expect(panel).toHaveTextContent("antenna position unknown");
   });
 });
+
+describe("AisMapView full screen keyboard and focus", () => {
+  const events = [report(1000, { mmsi: 211000001, name: "ANNA", lat: 54, lon: 8 })];
+
+  it("leaves Escape to a text field", async () => {
+    render(<AisMapView events={events} startExpanded />);
+    await flush();
+    fireEvent.keyDown(screen.getByRole("searchbox", { name: "Search vessels" }), {
+      key: "Escape",
+    });
+    expect(screen.getByRole("dialog", { name: "AIS vessels" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("takes the focus and gives it back", async () => {
+    const outside = document.body.appendChild(document.createElement("button"));
+    outside.focus();
+    render(<AisMapView events={events} startExpanded />);
+    await flush();
+    expect(screen.getByRole("dialog", { name: "AIS vessels" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(outside).toHaveFocus();
+    outside.remove();
+  });
+
+  it("keeps the focus when a row turns into the panel and back", async () => {
+    render(<AisMapView events={events} api={noHistory} />);
+    await flush();
+    const row = screen.getByTestId("ais-row-211000001");
+    row.focus();
+    fireEvent.click(row);
+    expect(document.activeElement).not.toBe(document.body);
+    fireEvent.click(screen.getByRole("button", { name: /back|close/i }));
+    expect(screen.getByTestId("ais-row-211000001")).toHaveFocus();
+  });
+});

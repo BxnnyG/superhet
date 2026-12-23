@@ -1,5 +1,5 @@
 // "Seen before" for a vessel: what the decoder history knows about it, a local query
-// (`GET /api/v1/ais/history?mmsi=`, ADR-0038). The panel waits a moment after a selection so
+// (`GET /api/v1/ais/history?mmsi=`, ADR-0039). The panel waits a moment after a selection so
 // clicking through the list does not fire a request per row, and keeps answers for a while.
 
 import { useEffect, useSyncExternalStore } from "react";

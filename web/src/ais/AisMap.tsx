@@ -5,7 +5,9 @@
 import L from "leaflet";
 import { useEffect, useRef, useState } from "react";
 import { MapCanvas, useBaseMap } from "../map/BaseMap";
+import { centreLon, nearLon, unwrapTrack } from "../map/longitude";
 import type { MapConfig } from "../map/mapConfig";
+import { textNode } from "../map/safeHtml";
 import { hullLatLngs, speedColor } from "./info";
 import {
   GROUP_COLOR,
@@ -134,12 +136,14 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
     if (m === null) return;
     const drawn = positioned(vessels);
     const live = new Set<number>();
+    const centre = centreLon(drawn.map((v) => v.lon));
     for (const v of drawn) {
       live.add(v.mmsi);
-      const at: L.LatLngTuple = [v.lat, v.lon];
+      const lon = nearLon(v.lon, centre);
+      const at: L.LatLngTuple = [v.lat, lon];
       const isSelected = v.mmsi === selected;
       const { key, icon } = iconFor(v, isSelected);
-      const trackPoints = v.track.map((p): L.LatLngTuple => [p.lat, p.lon]);
+      const trackPoints = unwrapTrack(v.track, lon);
       const wantLabel = labels || isSelected;
       let entry = entries.current.get(v.mmsi);
       if (entry === undefined) {
@@ -161,7 +165,7 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
         }
       }
       if (wantLabel) {
-        const text = displayName(v);
+        const text = textNode(displayName(v));
         if (entry.labelled) entry.marker.setTooltipContent(text);
         else
           entry.marker.bindTooltip(text, {
@@ -205,23 +209,24 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
     const v = selected === null ? undefined : positioned(vessels).find((x) => x.mmsi === selected);
     if (m === null || v === undefined) return;
     const group = L.layerGroup();
-    const points = v.track;
+    // Where the marker is: the same turn of the world as the rest of the fleet.
+    const lon = nearLon(v.lon, centreLon(positioned(vessels).map((x) => x.lon)));
+    const points = unwrapTrack(v.track, lon);
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1];
       const b = points[i];
       if (a === undefined || b === undefined) continue;
-      L.polyline(
-        [
-          [a.lat, a.lon],
-          [b.lat, b.lon],
-        ],
-        { color: speedColor(b.sogKn), weight: 4, opacity: 0.9, interactive: false },
-      ).addTo(group);
+      L.polyline([a, b], {
+        color: speedColor(v.track[i]?.sogKn ?? null),
+        weight: 4,
+        opacity: 0.9,
+        interactive: false,
+      }).addTo(group);
     }
     const direction = v.headingDeg ?? v.cogDeg;
     const ship = v.cls === "A" || v.cls === "B";
     if (zoom >= HULL_ZOOM && ship && v.dims !== null && direction !== null) {
-      L.polygon(hullLatLngs(v.dims, v.lat, v.lon, direction), {
+      L.polygon(hullLatLngs(v.dims, v.lat, lon, direction), {
         color: GROUP_COLOR[groupOf(v)],
         weight: 2,
         fillOpacity: 0.35,
@@ -263,7 +268,8 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
 }
 
 function fitAll(m: L.Map, vessels: readonly { lat: number; lon: number }[]): void {
-  const points = vessels.map((s): L.LatLngTuple => [s.lat, s.lon]);
+  const centre = centreLon(vessels.map((s) => s.lon));
+  const points = vessels.map((s): L.LatLngTuple => [s.lat, nearLon(s.lon, centre)]);
   const first = points[0];
   if (first === undefined) return;
   if (points.length === 1) {

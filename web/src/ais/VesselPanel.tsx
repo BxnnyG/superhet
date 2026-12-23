@@ -197,6 +197,7 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
               "From the three country digits of the MMSI: the registry of the transponder",
             ),
             row("Station", kind.text),
+            row("Mother ship (MMSI)", v.mothershipMmsi === null ? null : String(v.mothershipMmsi)),
             row("Type", v.typeText),
             row("Cargo", cargo),
             ship ? null : row("Size", size),

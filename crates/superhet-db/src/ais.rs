@@ -1,4 +1,4 @@
-//! "Seen before" for AIS vessels (ADR-0038): when a vessel was first and last heard, how often and
+//! "Seen before" for AIS vessels (ADR-0039): when a vessel was first and last heard, how often and
 //! under which names, read from the decoder history of the AIS plugin.
 
 use sqlx::Row;

@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
-// Browser smoke test of the AIS vessel panel (docs/plugins-ais.md, ADR-0038): the operator starts
+// Browser smoke test of the AIS vessel panel (docs/plugins-ais.md, ADR-0039): the operator starts
 // AIS from the Digital select, the map view lists the vessels of a stand-in AIS-catcher
 // (crates/superhet-plugin-adapters/tests/ais-fleet/fleet.py, python3, started by
 // scripts/e2e-stack.sh) through the real adapter, host, history and event path. The panel shows

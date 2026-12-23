@@ -3,7 +3,7 @@
 // expanded to the whole screen (the dock is small). Lazy (digital/DigitalDock.tsx) so Leaflet only
 // loads when the map is opened.
 
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { DecoderEvent } from "../decoders/events";
 import { useMapConfig } from "../map/mapConfig";
 import { Badge, Button, CloseIcon, ExpandIcon, IconButton, SegmentedControl, cn } from "../ui";
@@ -48,10 +48,30 @@ export function AisMapView({
   useEffect(() => {
     if (!expanded) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExpanded(false);
+      // In a text field Escape belongs to the field (it clears a search box).
+      if (e.key === "Escape" && !(e.target instanceof HTMLInputElement)) setExpanded(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
+  // The full-screen view takes the focus and hands it back when it closes.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const expandRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    const previous = document.activeElement;
+    rootRef.current?.focus();
+    return () => {
+      // The Expand button is not there while expanded, so it is found again afterwards.
+      const back =
+        previous instanceof HTMLElement && previous !== document.body && previous.isConnected
+          ? previous
+          : // Read late on purpose: the button is a new element by then.
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+            expandRef.current;
+      back?.focus();
+    };
   }, [expanded]);
 
   // The event log changes with every report; `now` only moves the fading along.
@@ -61,10 +81,27 @@ export function AisMapView({
   const onMap = positioned(filtered).length;
   const chosen = all.find((v) => v.mmsi === selected) ?? null;
 
+  // A row turning into the panel (and back) takes the focused element with it: put it back.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const lastChosen = useRef<number | null>(null);
+  const chosenMmsi = chosen?.mmsi ?? null;
+  useEffect(() => {
+    const previous = lastChosen.current;
+    lastChosen.current = chosenMmsi;
+    if (previous === chosenMmsi || document.activeElement !== document.body) return;
+    if (chosenMmsi !== null) panelRef.current?.focus();
+    else {
+      const row = `[data-testid="ais-row-${previous}"]`;
+      rootRef.current?.querySelector<HTMLElement>(row)?.focus();
+    }
+  }, [chosenMmsi]);
+
   return (
     <div
+      ref={rootRef}
+      tabIndex={-1}
       className={cn(
-        "flex flex-col",
+        "flex flex-col outline-none",
         expanded
           ? "fixed inset-0 z-40 bg-surface-0 pb-[env(safe-area-inset-bottom)] text-fg max-phone:z-[60]"
           : "h-[24rem] max-h-full min-h-48 flex-1",
@@ -126,6 +163,7 @@ export function AisMapView({
                 size="sm"
                 variant="secondary"
                 icon={<ExpandIcon />}
+                ref={expandRef}
                 onClick={() => setExpanded(true)}
               >
                 Expand
@@ -151,7 +189,11 @@ export function AisMapView({
           )}
         >
           {chosen !== null ? (
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div
+              ref={panelRef}
+              tabIndex={-1}
+              className="min-h-0 flex-1 overflow-y-auto outline-none"
+            >
               <VesselPanel
                 v={chosen}
                 nowMs={now}
