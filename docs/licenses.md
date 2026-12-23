@@ -25,6 +25,8 @@ External components run as **separate processes** (plugins) or are **dynamically
 | libacars | ACARS and VDL2 plugins (ARINC 622 decoding) | MIT | runtime image (built from a pinned upstream commit in the Dockerfile, dynamic library) | ADR-0031 |
 | redsea | RDS plugin | MIT | plugin image | – |
 | dsd-fme | DMR / dPMR / NXDN plugin (`docs/plugins-dsd.md`) | ISC/GPL mix – verify | **user-installed, not in the repository, image or releases** (links mbelib); the plugin only runs it as a separate process | ADR-0005, ADR-0018 |
+| Dream | DRM plugin (`docs/plugins-drm.md`) | GPL-2.0-or-later | runtime image (built from a pinned upstream commit in the Dockerfile, separate process, no fdk-aac, `docs/third-party.md`) | ADR-0038; pre-release tag |
+| FAAD2 (DRM branch, `faad2_drm`) | DRM plugin (AAC decoding, loaded by Dream) | GPL-2.0-or-later | runtime image (built from a pinned upstream commit in the Dockerfile, unmodified) | ADR-0038. "Code from FAAD2 is copyright (c) Nero AG, www.nero.com" |
 | digiham | digital voice plugin (candidate) | GPL-3.0 | plugin image | little maintenance since 2024 |
 | codecserver | optional codec backend | GPL-3.0 | separate | little maintenance since 2024 |
 | m17-cxx-demod (`m17-demod`) | M17 plugin | GPL-3.0 | runtime image (built from a pinned upstream commit in the Dockerfile, one-line sed patch, separate process, `docs/third-party.md`) | – |

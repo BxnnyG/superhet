@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DRM events",
+  "description": "Validated against the complete event object (envelope included). drm.signal says when a DRM signal is locked or lost; drm.mode when the transmission mode (robustness, bandwidth, modulation) is read or changes; drm.service once per service of the multiplex (again when its label, codec or bit rate changes); drm.text when the text message of the selected service changes.",
+  "$defs": {
+    "service": {
+      "type": "object",
+      "properties": {
+        "index": { "description": "Position in the multiplex, 1 to 4.", "type": "integer", "minimum": 1, "maximum": 4 },
+        "id": { "description": "Service identifier, hexadecimal.", "type": "string" },
+        "label": { "description": "Station label (up to 16 characters); empty when the broadcaster sends none.", "type": "string" },
+        "audio": { "description": "Audio service (false: data service).", "type": "boolean" },
+        "codec": { "description": "Audio coding: AAC, HE-AAC, HE-AAC v2, xHE-AAC or Opus; empty for data services.", "type": "string" },
+        "stereo": { "type": "boolean" },
+        "bitrate_kbps": { "description": "Net bit rate of the service in kbit/s.", "type": ["number", "null"] },
+        "selected": { "description": "The service the plugin decodes and plays.", "type": "boolean" },
+        "playable": { "description": "This Dream can decode the service's coding (xHE-AAC needs fdk-aac).", "type": "boolean" },
+        "summary": { "type": "string" }
+      },
+      "required": ["index", "id", "label", "audio", "codec", "playable", "summary"]
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "type": { "const": "drm.signal" },
+        "data": {
+          "type": "object",
+          "properties": {
+            "locked": { "type": "boolean" },
+            "snr_db": { "type": ["number", "null"] },
+            "mer_db": { "type": ["number", "null"] },
+            "mode": { "description": "Robustness mode A to D.", "type": "string" },
+            "bandwidth_khz": { "enum": [4.5, 5, 9, 10, 18, 20, null] },
+            "summary": { "type": "string" }
+          },
+          "required": ["locked", "summary"]
+        }
+      },
+      "required": ["type", "data"]
+    },
+    {
+      "properties": {
+        "type": { "const": "drm.mode" },
+        "data": {
+          "type": "object",
+          "properties": {
+            "robustness": { "enum": ["A", "B", "C", "D", "?"] },
+            "bandwidth_khz": { "enum": [4.5, 5, 9, 10, 18, 20, null] },
+            "interleaver": { "enum": ["long", "short", "?"] },
+            "sdc_mode": { "description": "Modulation of the SDC: 4-QAM or 16-QAM.", "type": "string" },
+            "msc_mode": { "description": "Modulation of the MSC: 16-QAM, 64-QAM, HMsym 64-QAM or HMmix 64-QAM.", "type": "string" },
+            "protection_a": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "protection_b": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "audio_services": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "data_services": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "summary": { "type": "string" }
+          },
+          "required": ["robustness", "msc_mode", "sdc_mode", "summary"]
+        }
+      },
+      "required": ["type", "data"]
+    },
+    {
+      "properties": {
+        "type": { "const": "drm.service" },
+        "data": { "$ref": "#/$defs/service" }
+      },
+      "required": ["type", "data"]
+    },
+    {
+      "properties": {
+        "type": { "const": "drm.text" },
+        "data": {
+          "type": "object",
+          "properties": {
+            "text": { "description": "Text message of the selected service.", "type": "string", "minLength": 1 },
+            "service": { "description": "Service identifier, hexadecimal.", "type": "string" },
+            "label": { "type": "string" }
+          },
+          "required": ["text"]
+        }
+      },
+      "required": ["type", "data"]
+    }
+  ]
+}
