@@ -101,6 +101,7 @@ describe("key map", () => {
     expect(shortcutFor(key("m"))).toEqual({ type: "listen" });
     expect(shortcutFor(key("S", { shiftKey: true }))).toEqual({ type: "autoSquelch" });
     expect(shortcutFor(key("b"))).toEqual({ type: "bookmark" });
+    expect(shortcutFor(key("c"))).toEqual({ type: "saveReplayAll" });
     expect(shortcutFor(key("+", { shiftKey: true }))).toEqual({ type: "zoom", factor: 0.5 });
     expect(shortcutFor(key("-"))).toEqual({ type: "zoom", factor: 2 });
     expect(shortcutFor(key("0"))).toEqual({ type: "zoomReset" });
@@ -238,6 +239,15 @@ describe("actions", () => {
     expect(calls.startBookmark).toHaveBeenCalled();
     expect(calls.toggle).toHaveBeenCalled();
     expect(calls.openHelp).toHaveBeenCalled();
+  });
+
+  it("saves all replays only where the role may record", () => {
+    const saveReplayAll = vi.fn();
+    expect(runShortcut({ type: "saveReplayAll" }, context(vfos, 1, { saveReplayAll }).ctx)).toBe(
+      true,
+    );
+    expect(saveReplayAll).toHaveBeenCalledTimes(1);
+    expect(runShortcut({ type: "saveReplayAll" }, context(vfos, 1).ctx)).toBe(false);
   });
 
   it("selects the nth VFO, types a frequency and opens the palette", () => {

@@ -26,6 +26,7 @@ use crate::control::{
     self, CtlError, DEBOUNCE, MAX_BATCH_WAIT, TuneJob, collect_batch, error_reply, ok_reply,
 };
 use crate::controller::Controller;
+use crate::iqring::{self, IqRing, RingError};
 use crate::overload::OverloadStatus;
 use crate::scanner::{ScanProbe, Scanner};
 use crate::survey::Survey;
@@ -86,6 +87,7 @@ pub async fn start(
     overload: Arc<OverloadStatus>,
     taps: Arc<TapShared>,
     scan_probe: Arc<ScanProbe>,
+    iq_ring: Option<Arc<IqRing>>,
 ) -> Result<Service, Box<dyn std::error::Error>> {
     let Identity { id: device, label } = identity;
     let ctl_subject = subjects::ctl_all(&device)?;
@@ -98,6 +100,7 @@ pub async fn start(
         device: device.clone(),
         vfos: Arc::clone(&vfos),
         taps,
+        iq_ring,
     });
     let scan_device = device.clone();
     let controller = Arc::new(
@@ -349,6 +352,17 @@ struct PluginInput {
     device: String,
     vfos: Arc<VfoShared>,
     taps: Arc<TapShared>,
+    iq_ring: Option<Arc<IqRing>>,
+}
+
+/// `iqring.dump` request.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DumpRequest {
+    v: u32,
+    /// Subject token of the data (`sh.v1.dev.<dev>.tap.<id>`), chosen by the requester.
+    id: String,
+    seconds: u32,
 }
 
 impl PluginInput {
@@ -379,6 +393,70 @@ impl PluginInput {
                 .to_string()
                 .into_bytes(),
         )
+    }
+
+    /// `iqring.status`: what the ring holds (always answers; `enabled` says whether it runs).
+    fn ring_status(&self) -> Vec<u8> {
+        let Some(ring) = &self.iq_ring else {
+            return serde_json::json!({"v": control::VERSION, "ok": true, "enabled": false})
+                .to_string()
+                .into_bytes();
+        };
+        let s = ring.status();
+        serde_json::json!({
+            "v": control::VERSION, "ok": true, "enabled": true,
+            "seconds": ring.seconds(),
+            "datatype": "cu8",
+            "capacity_bytes": s.capacity_bytes,
+            "dumpable_seconds": s.dumpable_seconds,
+            "rate": s.rate,
+            "center_hz": s.center_hz,
+            "dumping": s.dumping,
+            "dropped_blocks": ring.dropped_blocks(),
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// `iqring.dump`: plan the dump, start publishing it in the background and describe it.
+    fn ring_dump(&self, client: &Client, payload: &[u8]) -> Result<Vec<u8>, CtlError> {
+        let request: DumpRequest = serde_json::from_slice(payload)
+            .map_err(|err| CtlError::invalid(format!("malformed dump request: {err}")))?;
+        if request.v != control::VERSION || request.seconds == 0 {
+            return Err(CtlError::invalid("\"v\":1 and seconds >= 1 are required"));
+        }
+        if !tap::is_valid_id(&request.id) {
+            return Err(CtlError::invalid(
+                "id must be 1-64 characters of [A-Za-z0-9_-]",
+            ));
+        }
+        let Some(ring) = &self.iq_ring else {
+            return Err(CtlError::new(
+                control::ErrorCode::Unsupported,
+                "the IQ ring is off (SUPERHET_IQ_RING_SECONDS)",
+            ));
+        };
+        let subject = subjects::tap(&self.device, &request.id)
+            .map_err(|err| CtlError::invalid(err.to_string()))?;
+        let (plan, guard) = ring.plan(request.seconds).map_err(|err| match err {
+            RingError::Busy => CtlError::new(control::ErrorCode::Conflict, err.to_string()),
+            _ => CtlError::new(control::ErrorCode::NotFound, err.to_string()),
+        })?;
+        tokio::spawn(iqring::publish_dump(
+            client.clone(),
+            subject.clone(),
+            Arc::clone(ring),
+            plan,
+            guard,
+        ));
+        tracing::info!(id = %request.id, bytes = plan.bytes(), "IQ ring dump started");
+        Ok(serde_json::json!({
+            "v": control::VERSION, "ok": true, "subject": subject, "datatype": "cu8",
+            "rate": plan.rate, "center_hz": plan.center_hz, "bytes": plan.bytes(),
+            "start_unix_ns": plan.start_unix_ns, "wall_ms": plan.wall_ms,
+        })
+        .to_string()
+        .into_bytes())
     }
 
     /// `tap.close`.
@@ -492,6 +570,14 @@ async fn handle_message(
             } else {
                 input.close(&message.payload)
             } {
+                Ok(reply) => reply,
+                Err(err) => error_reply(&err),
+            };
+            respond(client, &message, reply).await;
+        }
+        "iqring.status" => respond(client, &message, input.ring_status()).await,
+        "iqring.dump" => {
+            let reply = match input.ring_dump(client, &message.payload) {
                 Ok(reply) => reply,
                 Err(err) => error_reply(&err),
             };

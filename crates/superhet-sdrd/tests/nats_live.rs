@@ -62,6 +62,16 @@ async fn connect(url: &str) -> async_nats::Client {
 
 /// Spawn the daemon on a free port and wait until `/readyz` is 200.
 async fn start_daemon(url: &str, device_id: &str, tone: &std::path::Path) -> Daemon {
+    start_daemon_with(url, device_id, tone, &[]).await
+}
+
+/// Like [`start_daemon`] with extra environment variables for the daemon.
+async fn start_daemon_with(
+    url: &str,
+    device_id: &str,
+    tone: &std::path::Path,
+    extra: &[(&str, &str)],
+) -> Daemon {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
         .expect("free port")
@@ -73,6 +83,7 @@ async fn start_daemon(url: &str, device_id: &str, tone: &std::path::Path) -> Dae
             .env("SUPERHET_DEVICE_ID", device_id)
             .env("SUPERHET_SPECTRUM_BINS", "1024")
             .env("SUPERHET_FFT_SIZE", "4096")
+            .envs(extra.iter().copied())
             .env(
                 "SUPERHET_DEVICE",
                 format!(
@@ -675,4 +686,101 @@ async fn plugin_taps_and_claims_work_over_the_bus() {
     assert_eq!(released["state"]["center_hz"], 433_920_000);
     assert_eq!(released["state"]["locks"], serde_json::json!([]));
     request_json(&client, ctl("tap.close"), r#"{"v":1,"id":"i-window"}"#).await;
+}
+
+#[tokio::test]
+async fn the_iq_ring_dumps_the_last_seconds_over_the_bus() {
+    let Ok(url) = std::env::var("SUPERHET_TEST_NATS_URL") else {
+        eprintln!("SUPERHET_TEST_NATS_URL not set; skipping");
+        return;
+    };
+    let pid = std::process::id();
+    let device_id = format!("ring{pid}");
+    let off_id = format!("rof{pid}");
+    let path = std::env::temp_dir().join(format!("superhet-sdrd-ring-{pid}.cu8"));
+    write_tone(&path);
+
+    let client = connect(&url).await;
+    let mut data = client
+        .subscribe(format!("sh.v1.dev.{device_id}.tap.dump1"))
+        .await
+        .expect("subscribe");
+    client.flush().await.expect("flush");
+    let _daemon = start_daemon_with(
+        &url,
+        &device_id,
+        &path,
+        &[("SUPERHET_IQ_RING_SECONDS", "2")],
+    )
+    .await;
+    let _off = start_daemon(&url, &off_id, &path).await;
+    let _ = std::fs::remove_file(&path);
+    let ctl = |dev: &str, cmd: &str| format!("sh.v1.dev.{dev}.ctl.{cmd}");
+
+    // Without the ring the daemon says so and refuses dumps.
+    let status = request_json(&client, ctl(&off_id, "iqring.status"), r#"{"v":1}"#).await;
+    assert_eq!(
+        (status["ok"].clone(), status["enabled"].clone()),
+        (true.into(), false.into())
+    );
+    let refused = request_json(
+        &client,
+        ctl(&off_id, "iqring.dump"),
+        r#"{"v":1,"id":"dump1","seconds":1}"#,
+    )
+    .await;
+    assert_eq!(refused["code"], "unsupported");
+
+    // The file backend is paced to real time: after ~1.5 s the ring holds about that much.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let status = request_json(&client, ctl(&device_id, "iqring.status"), r#"{"v":1}"#).await;
+    assert_eq!(status["enabled"], true, "{status}");
+    assert_eq!(status["datatype"], "cu8");
+    assert_eq!(status["rate"], RATE);
+    assert!(
+        status["dumpable_seconds"].as_f64().unwrap_or(0.0) > 0.5,
+        "{status}"
+    );
+    let bad = request_json(
+        &client,
+        ctl(&device_id, "iqring.dump"),
+        r#"{"v":1,"id":"a.b","seconds":1}"#,
+    )
+    .await;
+    assert_eq!(bad["code"], "invalid");
+
+    let reply = request_json(
+        &client,
+        ctl(&device_id, "iqring.dump"),
+        r#"{"v":1,"id":"dump1","seconds":1}"#,
+    )
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["rate"], RATE);
+    assert_eq!(reply["center_hz"], 433_920_000);
+    let expected = usize::try_from(reply["bytes"].as_u64().expect("bytes")).expect("fits");
+    assert!(
+        expected > 500_000 && expected <= 2 * RATE as usize,
+        "{expected}"
+    );
+    assert_eq!(expected % 2, 0);
+    // A second dump while one is running is refused.
+    let busy = request_json(
+        &client,
+        ctl(&device_id, "iqring.dump"),
+        r#"{"v":1,"id":"dump2","seconds":1}"#,
+    )
+    .await;
+    assert_eq!(busy["code"], "conflict", "{busy}");
+    // All planned bytes arrive in order (the dump is paced, so wait generously).
+    let mut got = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while got.len() < expected && Instant::now() < deadline {
+        if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(2), data.next()).await {
+            got.extend_from_slice(&msg.payload);
+        }
+    }
+    assert_eq!(got.len(), expected);
+    // The tone: I and Q stay around the middle of the 8-bit range and move.
+    assert!(got.iter().any(|b| *b > 200) && got.iter().any(|b| *b < 55));
 }

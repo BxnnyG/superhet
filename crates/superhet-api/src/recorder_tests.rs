@@ -219,6 +219,7 @@ fn access_follows_the_roles() {
         (Method::GET, "/api/v1/recordings/{id}"),
         (Method::GET, "/api/v1/recordings/{id}/file"),
         (Method::GET, "/api/v1/devices/{dev}/vfos/{id}/replay"),
+        (Method::GET, "/api/v1/devices/{dev}/iq-ring"),
     ];
     let managing = [
         (Method::PATCH, "/api/v1/recordings/{id}"),
@@ -226,6 +227,8 @@ fn access_follows_the_roles() {
         (Method::POST, "/api/v1/recordings/{id}/stop"),
         (Method::POST, "/api/v1/devices/{dev}/recordings"),
         (Method::POST, "/api/v1/devices/{dev}/vfos/{id}/replay/save"),
+        (Method::POST, "/api/v1/devices/{dev}/replay/save-all"),
+        (Method::POST, "/api/v1/devices/{dev}/iq-ring/save"),
     ];
     for (method, path) in &reading {
         let access = find_rule(method, path).expect("rule").access;
@@ -253,6 +256,18 @@ fn access_follows_the_roles() {
     assert_eq!(
         need(&Method::POST, "/api/v1/devices/{dev}/vfos/{id}/replay/save"),
         Some(Need::Control)
+    );
+    assert_eq!(
+        need(&Method::POST, "/api/v1/devices/{dev}/replay/save-all"),
+        Some(Need::Control)
+    );
+    assert_eq!(
+        need(&Method::POST, "/api/v1/devices/{dev}/iq-ring/save"),
+        Some(Need::Control)
+    );
+    assert_eq!(
+        need(&Method::GET, "/api/v1/devices/{dev}/iq-ring"),
+        Some(Need::View)
     );
 }
 

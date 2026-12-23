@@ -150,6 +150,7 @@ pids+=($!)
 SUPERHET_LISTEN="127.0.0.1:$((port + 4))" \
     SUPERHET_DEVICE_ID=dev1 \
     SUPERHET_DEVICE_LABEL="Second stick" \
+    SUPERHET_IQ_RING_SECONDS=10 \
     SUPERHET_DEVICE="file:$work/carrier.cu8?format=cu8&rate=2048000&freq=145500000&block=4096" \
     "$bins/superhet-sdrd" &
 pids+=($!)

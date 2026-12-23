@@ -23,7 +23,31 @@ export interface Recording {
   durationMs: number;
   sizeBytes: number;
   keep: boolean;
+  /** Set when several receivers were saved together ("save all"); the same id in every clip. */
+  group: string | null;
   meta: Record<string, unknown>;
+}
+
+/** State of the daemon's optional wideband IQ ring buffer. */
+export interface IqRingStatus {
+  enabled: boolean;
+  /** Configured window, seconds. */
+  seconds: number;
+  capacityBytes: number;
+  /** What a save would return right now, seconds. */
+  dumpableSeconds: number;
+  rate: number;
+  centerHz: number;
+  dumping: boolean;
+  bytesPerSecond: number;
+}
+
+/** Result of saving every receiver's replay at once. */
+export interface SavedGroup {
+  group: string;
+  recordings: Recording[];
+  /** Receivers with nothing buffered. */
+  skipped: number[];
 }
 
 export interface RecordingsConfig {
@@ -105,7 +129,22 @@ export function parseRecording(raw: unknown): Recording | null {
     durationMs: num(raw.duration_ms) ?? 0,
     sizeBytes: num(raw.size_bytes) ?? 0,
     keep: raw.keep === true,
+    group: isRec(raw.meta) ? str(raw.meta.group) : null,
     meta: isRec(raw.meta) ? raw.meta : {},
+  };
+}
+
+export function parseIqRing(raw: unknown): IqRingStatus {
+  const r = isRec(raw) ? raw : {};
+  return {
+    enabled: r.enabled === true,
+    seconds: num(r.seconds) ?? 0,
+    capacityBytes: num(r.capacity_bytes) ?? 0,
+    dumpableSeconds: num(r.dumpable_seconds) ?? 0,
+    rate: num(r.rate) ?? 0,
+    centerHz: num(r.center_hz) ?? 0,
+    dumping: r.dumping === true,
+    bytesPerSecond: num(r.bytes_per_second) ?? 0,
   };
 }
 
@@ -125,7 +164,7 @@ export function parseConfig(raw: unknown): RecordingsConfig {
 
 const TEXT: Record<string, string> = {
   quota_full: "The recordings quota is used up. Delete recordings or raise the quota.",
-  empty: "Nothing is buffered for this receiver yet.",
+  empty: "Nothing is buffered yet.",
   too_many: "Too many recordings are running.",
   recording_active: "Stop the recording first.",
   not_running: "That recording is not running any more.",
@@ -184,6 +223,12 @@ export interface RecordingsApi {
   /** The last seconds of a VFO as an Ogg Opus blob. */
   replay(device: string, vfo: number, seconds: number): Promise<Blob>;
   saveReplay(device: string, vfo: number, seconds: number): Promise<Recording>;
+  /** Save the replay of every receiver of the device as one group. */
+  saveAllReplays(device: string, seconds: number): Promise<SavedGroup>;
+  /** The wideband IQ ring of the device (off unless the daemon was configured for it). */
+  iqRing(device: string): Promise<IqRingStatus>;
+  /** Save the last seconds of the IQ ring as a SigMF recording. */
+  saveIqRing(device: string, seconds: number): Promise<Recording>;
 }
 
 export const fileUrl = (id: number, opts: { download?: boolean; part?: "meta" } = {}): string => {
@@ -256,6 +301,31 @@ export function createRecordingsApi(fetchImpl: typeof fetch = apiFetch): Recordi
       const res = await call(fetchImpl, "POST", `${deviceUrl(device)}/vfos/${vfo}/replay/save`, {
         seconds,
       });
+      const parsed = parseRecording(await json(res));
+      if (parsed === null) throw new RecordingError("Unexpected reply.", res.status, "bad_reply");
+      return parsed;
+    },
+    async saveAllReplays(device, seconds) {
+      const res = await call(fetchImpl, "POST", `${deviceUrl(device)}/replay/save-all`, {
+        seconds,
+      });
+      const body = await json(res);
+      const rec = isRec(body) ? body : {};
+      const group = str(rec.group);
+      if (group === null) throw new RecordingError("Unexpected reply.", res.status, "bad_reply");
+      const recordings = Array.isArray(rec.recordings)
+        ? rec.recordings.map(parseRecording).filter((r): r is Recording => r !== null)
+        : [];
+      const skipped = Array.isArray(rec.skipped)
+        ? rec.skipped.filter((n): n is number => typeof n === "number")
+        : [];
+      return { group, recordings, skipped };
+    },
+    async iqRing(device) {
+      return parseIqRing(await json(await call(fetchImpl, "GET", `${deviceUrl(device)}/iq-ring`)));
+    },
+    async saveIqRing(device, seconds) {
+      const res = await call(fetchImpl, "POST", `${deviceUrl(device)}/iq-ring/save`, { seconds });
       const parsed = parseRecording(await json(res));
       if (parsed === null) throw new RecordingError("Unexpected reply.", res.status, "bad_reply");
       return parsed;

@@ -56,6 +56,17 @@ include the file reader and the NATS runtime; a real RTL-SDR adds a similar USB 
 not include the browser or other containers. Numbers move by +-20 % with the CPU governor and
 temperature; compare runs on the same machine only.
 
+### Optional IQ ring
+
+`SUPERHET_IQ_RING_SECONDS` (off by default, `docs/recordings.md`) adds one thread, `sdrd-iqring`:
+it converts each IQ block to `cu8` in a reused buffer and copies it into a pre-allocated ring (no
+allocation per sample; the DSP thread only hands over a shared `Arc` through a bounded queue and
+never waits for it). Measured the same way (2.4 MS/s, 4 NFM VFOs, 60 s ring, release build): the
+ring thread takes about 1 to 3 % of one core, `sdrd-dsp` and `sdrd-vfo` stay within the run to run
+noise, no extra drops. These runs were taken on a busy machine (load average above 40), so read
+them as an upper bound. The memory is the real cost: 4.8 MB per second of window at 2.4 MS/s plus
+25 % (360 MB for 60 s).
+
 ## Latency
 
 - Audio (capture to speaker): the status bar shows the estimate ("latency"), the jitter buffer

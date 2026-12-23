@@ -16,6 +16,14 @@ Design: ADR-0028. Everything runs in `superhet-api`; the files live in `SUPERHET
   during a window recording leaves a gap (blocks of another centre are not sent).
 - **Instant replay**: the last `SUPERHET_REPLAY_SECONDS` (default 60) of every VFO are kept in
   memory. The Receiver tab plays the last 10 / 30 / 60 s, or saves them as a recording.
+- **Save all receivers**: key `C`, the *Save all receivers* button of the Receiver tab or the
+  command palette saves the replay of every VFO of the device at once. The clips share a group
+  (`meta.group`) and show up under one *Saved together* header in the Recordings tab. It asks for
+  the whole buffer (up to 5 minutes, cut to `SUPERHET_REPLAY_SECONDS`) and takes well under 2 s:
+  the Ogg files are built from memory and written in parallel (e2e test asserts < 2 s).
+- **IQ instant replay** (optional, off by default): the device daemon keeps the last seconds of
+  the *whole sample window* in RAM and *IQ 10 / 30 / 60 / 120 s* in the Receiver tab saves them as
+  a SigMF recording (`cu8`, device rate and centre, `source` `replay`). See below.
 - **Library** (Recordings tab): play with seeking (HTTP Range), download (IQ: data and meta),
   rename, *Keep*, delete, stop a running recording.
 - **Scanner**: *Record hits* in the Scanner tab (`record_hits` on `scanner/start`).
@@ -27,17 +35,52 @@ Design: ADR-0028. Everything runs in `superhet-api`; the files live in `SUPERHET
 | `SUPERHET_RECORDINGS_DIR` | `/data/recordings` | where files go (`audio/`, `iq/`) |
 | `SUPERHET_RECORDINGS_MAX_GB` | 20 | quota; `0` = unlimited |
 | `SUPERHET_REPLAY_SECONDS` | 60 | replay window, 5..600 |
+| `SUPERHET_IQ_RING_SECONDS` | 0 (off) | sdrd: IQ ring window, 0..300 s; per device daemon |
+| `SUPERHET_IQ_RING_MAX_MB` | 512 | sdrd: memory cap of the IQ ring, 1..8192 MB |
 
 Quota: before every start and every 30 s the oldest finished recordings that are not *kept* are
 deleted until the total is below 90 % of the quota. If only kept ones remain a new recording is
 refused (HTTP 507 `quota_full`) and running ones stop with `end_reason` `quota`.
 
+## IQ ring (wideband instant replay)
+
+Off unless `SUPERHET_IQ_RING_SECONDS` is set on the **device daemon** (compose: `sdrd` service,
+`.env`). It costs RAM, so the UI shows the cost before anything is saved and the Receiver tab
+says "Off" with the variable to set when it is not running.
+
+Memory: `cu8` is 2 bytes per sample. The ring holds the window plus 25 % (a full-window dump
+reads faster than the ring fills, the slack keeps the oldest samples from being overwritten
+while they are read), never more than `SUPERHET_IQ_RING_MAX_MB`:
+
+| rate | per second | 30 s window | 60 s window | 120 s window |
+|---|---|---|---|---|
+| 2.4 MS/s (RTL-SDR default) | 4.8 MB | 180 MB | 360 MB | 720 MB |
+| 2.048 MS/s | 4.1 MB | 154 MB | 307 MB | 614 MB |
+| 3.2 MS/s | 6.4 MB | 240 MB | 480 MB | 960 MB |
+
+The memory is allocated once at start (zeroed pages, committed by the OS as the ring fills) and
+sized for the rate the device runs at then; if you later raise the rate, the same bytes hold
+fewer seconds (the Receiver tab shows what a save returns right now). A retune or rate change
+starts a new run: a save returns the newest stretch with one centre and rate only. The default cap
+(512 MB) cuts windows above about 85 s at 2.4 MS/s; raise `SUPERHET_IQ_RING_MAX_MB` for more.
+Plan 4 GB hosts accordingly (60 s at 2.4 MS/s is 360 MB).
+
+How it works: the DSP thread hands every IQ block, shared and not copied, to a thread of its own
+(`sdrd-iqring`) that converts it into a reused scratch buffer and copies it into the
+pre-allocated ring; nothing is allocated per sample, and a lagging ring thread drops blocks
+instead of delaying the spectrum or the VFOs. A save (`POST /devices/{dev}/iq-ring/save`) asks
+the daemon (`ctl.iqring.dump`), which publishes the bytes in 64 KiB chunks on a tap subject
+(about 24 MB/s, one dump at a time) while the API writes the SigMF files. Like all IQ over core
+NATS it is best effort: `meta.completeness_percent` compares the samples in the file with the
+wall time the ring covered, and `meta.end_reason` is `complete` when every announced byte
+arrived. `GET /devices/{dev}/iq-ring` shows what the ring holds.
+
 ## Access
 
 | action | who |
 |---|---|
-| list, show, play, download, replay | accounts (no guests) that may view the device (ADR-0023); replay of a VFO: own and shared VFOs, operators all |
-| start, stop, rename, keep, delete, save replay | operators and admins with *control* of the device |
+| list, show, play, download, replay, IQ ring status | accounts (no guests) that may view the device (ADR-0023); replay of a VFO: own and shared VFOs, operators all |
+| start, stop, rename, keep, delete, save replay, save all, save IQ ring | operators and admins with *control* of the device |
 
 ## REST (`/api/v1`, session cookie, mutating calls need a same-origin `Origin`)
 
@@ -54,6 +97,15 @@ refused (HTTP 507 `quota_full`) and running ones stop with `end_reason` `quota`.
 - `GET /devices/{dev}/vfos/{id}/replay?seconds=&gated=true` -> `audio/ogg`; 404 `empty` until
   audio was buffered.
 - `POST /devices/{dev}/vfos/{id}/replay/save` `{"seconds"?,"gated"?,"title"?}` -> 201.
+- `POST /devices/{dev}/replay/save-all` `{"seconds"?,"gated"?}` -> 201
+  `{"v":1,"group","recordings":[...],"skipped":[vfo ids with nothing buffered]}`; 404 `empty` when
+  no VFO has audio. The clips carry `meta.group`.
+- `GET /devices/{dev}/iq-ring` -> `{enabled, seconds, datatype:"cu8", capacity_bytes,
+  dumpable_seconds, rate, center_hz, dumping, bytes_per_second}`.
+- `POST /devices/{dev}/iq-ring/save` `{"seconds"?,"title"?}` (default 30, at most what the ring
+  holds) -> 201 with the IQ recording (`source` `replay`, `state` `recording` until the dump is
+  in); 400 `invalid` when the ring is off, 404 `empty` while nothing is buffered, 409 `too_many`
+  while another dump runs.
 
 A recording is `{id, kind, source: manual|replay|scanner, state: recording|done|interrupted|failed,
 title, device, vfo, freq_hz, mode, owner (operators only), started_ms, stopped_ms, duration_ms,
@@ -64,4 +116,5 @@ size_bytes, keep, meta}`. Errors: `{"v":1,"ok":false,"code","error"}`; codes `qu
 ## Limits
 
 Plugin audio (DAB, M17, DSD) is not buffered or recorded. Full-band IQ at 2.4 MS/s generates about
-5 MB/s: use a fast disk. For gap-free long captures use `rtl_sdr` on the host.
+5 MB/s: use a fast disk. The IQ ring has no sigmf-reference validation in CI yet (the metadata
+follows SigMF 1.2 and is checked by the unit and e2e tests). For gap-free long captures use `rtl_sdr` on the host.

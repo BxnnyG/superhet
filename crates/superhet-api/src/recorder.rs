@@ -153,6 +153,8 @@ pub struct SaveReplay<'a> {
     pub freq_hz: Option<i64>,
     /// Mode.
     pub mode: Option<String>,
+    /// Group id when several VFOs are saved together (`meta.group`).
+    pub group: Option<&'a str>,
 }
 
 /// Parameters of an audio recording.
@@ -276,6 +278,12 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Wall clock in Unix milliseconds.
+#[must_use]
+pub fn unix_ms() -> i64 {
+    now_ms()
 }
 
 fn now_ns() -> u64 {
@@ -418,6 +426,7 @@ impl Manager {
             owner,
             freq_hz,
             mode,
+            group,
         } = req;
         let pool = self.db.as_ref().ok_or(StartError::NoDatabase)?;
         let (bytes, frames) = self
@@ -452,7 +461,13 @@ impl Manager {
             state: "done".into(),
             duration_ms,
             size_bytes: i64::try_from(bytes.len()).unwrap_or(0),
-            meta: json!({"gated": gated, "replay_seconds": seconds, "segments": [{"at_ms": 0, "unix_ms": started_ms}]}),
+            meta: {
+                let mut meta = json!({"gated": gated, "replay_seconds": seconds, "segments": [{"at_ms": 0, "unix_ms": started_ms}]});
+                if let Some(group) = group {
+                    meta["group"] = json!(group);
+                }
+                meta
+            },
         };
         if let Err(err) = db::insert(pool, &new).await {
             let _ = tokio::fs::remove_file(&path).await;
@@ -1293,6 +1308,10 @@ fn close_payload(tap_id: &str) -> Vec<u8> {
 fn serial() -> u32 {
     (now_ns() & 0xFFFF_FFFF) as u32
 }
+
+#[path = "recorder_iqring.rs"]
+mod iqring;
+pub use iqring::IqRingSave;
 
 #[cfg(test)]
 #[path = "recorder_tests.rs"]

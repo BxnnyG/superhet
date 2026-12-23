@@ -111,6 +111,17 @@ pub fn ctl_tap(device: &str, action: &str) -> Result<String, InvalidToken> {
     Ok(format!("{PREFIX}.dev.{device}.ctl.tap.{action}"))
 }
 
+/// IQ ring subject: `sh.v1.dev.<dev>.ctl.iqring.<action>` with `action` `status` or `dump`
+/// (wideband IQ instant replay, `docs/recordings.md`).
+///
+/// # Errors
+/// Fails if a token is invalid.
+pub fn ctl_iqring(device: &str, action: &str) -> Result<String, InvalidToken> {
+    check(device)?;
+    check(action)?;
+    Ok(format!("{PREFIX}.dev.{device}.ctl.iqring.{action}"))
+}
+
 /// Exclusive claim subject: `sh.v1.dev.<dev>.ctl.claim.<action>` with `action` `acquire` or
 /// `release` (see [`crate::tap`]).
 ///

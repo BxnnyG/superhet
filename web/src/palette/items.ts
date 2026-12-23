@@ -77,6 +77,8 @@ export interface PaletteDeps {
   tabs?: readonly InspectorTab[];
   /** The role may add bookmarks; default true. */
   canBookmark?: boolean;
+  /** The role may record and save replays; default false. */
+  canRecord?: boolean;
 }
 
 /** Longest list per group while searching; the list is for picking, not browsing. */
@@ -346,6 +348,15 @@ function actionItems(deps: PaletteDeps): PaletteItem[] {
       "Show my sessions",
       ["browsers", "devices", "sign out", "account"],
       deps.openSessions,
+    );
+  }
+  if (deps.canRecord) {
+    add(
+      "save-replay-all",
+      "Save the replay of all receivers",
+      ["capture", "record", "instant replay", "clip", "save"],
+      act({ type: "saveReplayAll" }),
+      "saveReplayAll",
     );
   }
   add(

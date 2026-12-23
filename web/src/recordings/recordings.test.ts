@@ -1,6 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { RecordingError, createRecordingsApi, fileUrl, parseConfig, parseRecording } from "./api";
-import { endReason, formatBytes, formatClock, replayChoices, runningFor, subtitle } from "./model";
+import {
+  endReason,
+  formatBytes,
+  formatClock,
+  groupRecordings,
+  iqRingChoices,
+  listRows,
+  replayChoices,
+  ringCost,
+  runningFor,
+  subtitle,
+} from "./model";
 
 const wire = {
   id: 7,
@@ -68,6 +79,40 @@ describe("recordings model", () => {
   });
 });
 
+describe("grouped replays and the IQ ring", () => {
+  const clip = (id: number, group?: string) => {
+    const r = parseRecording({ ...wire, id, source: "replay", meta: group ? { group } : {} });
+    if (r === null) throw new Error("fixture");
+    return r;
+  };
+
+  it("clusters clips saved together under one header", () => {
+    const items = [clip(9, "g1"), clip(8), clip(7, "g1"), clip(6, "g1")];
+    expect(groupRecordings(items).map((g) => [g.group, g.items.map((r) => r.id)])).toEqual([
+      ["g1", [9, 7, 6]],
+      [null, [8]],
+    ]);
+    expect(listRows(items).map((r) => (r.type === "header" ? `h${r.count}` : r.rec.id))).toEqual([
+      "h3",
+      9,
+      7,
+      6,
+      8,
+    ]);
+    expect(parseRecording({ ...wire, meta: { group: "g1" } })?.group).toBe("g1");
+    expect(parseRecording(wire)?.group).toBeNull();
+  });
+
+  it("offers IQ lengths the ring holds and states its cost", () => {
+    expect(iqRingChoices(45.9)).toEqual([10, 30]);
+    expect(iqRingChoices(3)).toEqual([]);
+    expect(ringCost({ bytesPerSecond: 4_800_000, capacityBytes: 360_000_000 })).toBe(
+      "343 MB of memory, 4.58 MB/s of IQ",
+    );
+    expect(ringCost({ bytesPerSecond: 0, capacityBytes: 1024 * 1024 })).toBe("1.00 MB");
+  });
+});
+
 describe("recordings api", () => {
   const reply = (status: number, body: unknown) =>
     vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -103,5 +148,42 @@ describe("recordings api", () => {
       reply(403, { error: "forbidden" }) as unknown as typeof fetch,
     );
     await expect(forbidden.remove(1)).rejects.toBeInstanceOf(RecordingError);
+  });
+
+  it("saves all receivers as a group and reads the IQ ring", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            group: "g1",
+            recordings: [{ ...wire, meta: { group: "g1" } }],
+            skipped: [3, "x"],
+          }),
+          { status: 201 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            enabled: true,
+            seconds: 60,
+            capacity_bytes: 360_000_000,
+            dumpable_seconds: 12.5,
+            rate: 2_400_000,
+            bytes_per_second: 4_800_000,
+          }),
+        ),
+      );
+    const api = createRecordingsApi(f as unknown as typeof fetch);
+    const saved = await api.saveAllReplays("dev0", 300);
+    expect(saved).toMatchObject({ group: "g1", skipped: [3] });
+    expect(saved.recordings[0]?.group).toBe("g1");
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/devices/dev0/replay/save-all");
+    expect(JSON.parse(String(init.body))).toEqual({ seconds: 300 });
+    const ring = await api.iqRing("dev0");
+    expect(ring).toMatchObject({ enabled: true, seconds: 60, dumpableSeconds: 12.5 });
+    expect(String((f.mock.calls[1] as unknown[])[0])).toBe("/api/v1/devices/dev0/iq-ring");
   });
 });
