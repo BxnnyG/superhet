@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use super::payload::{
-    Class, Fragments, Message, aton_type_text, decode, parse_sentence, ship_type_text, status_text,
+    Class, Dims, Fragments, Message, aton_type_text, decode, parse_sentence, ship_type_text,
+    status_text,
 };
 use crate::event::{event, truncate};
 
@@ -44,6 +45,12 @@ struct Record {
     draught_m: Option<f64>,
     length_m: Option<u16>,
     beam_m: Option<u16>,
+    dims: Option<Dims>,
+    rot_deg_min: Option<f64>,
+    /// Bit `n` set: a message of type `n` was heard (types go up to 27).
+    msg_types: u32,
+    /// Messages of this vessel decoded since the adapter started.
+    messages: u64,
 }
 
 struct Vessel {
@@ -62,6 +69,16 @@ impl Record {
     fn merge(&mut self, m: &Message) -> Delta {
         let had_position = self.lat.is_some();
         self.class = m.class;
+        self.messages += 1;
+        if m.msg_type < 32 {
+            self.msg_types |= 1 << m.msg_type;
+        }
+        if matches!(m.msg_type, 1..=3) {
+            self.rot_deg_min = m.rot_deg_min;
+        }
+        if m.dims.is_some() {
+            self.dims = m.dims;
+        }
         let mut new_static = false;
         let mut set_text = |slot: &mut Option<String>, value: &Option<String>| {
             if value.is_some() && slot != value {
@@ -154,6 +171,14 @@ impl Record {
         put("draught_m", self.draught_m.map(|v| json!(v)));
         put("length_m", self.length_m.map(|v| json!(v)));
         put("beam_m", self.beam_m.map(|v| json!(v)));
+        put("dim_bow_m", self.dims.map(|d| json!(d.bow)));
+        put("dim_stern_m", self.dims.map(|d| json!(d.stern)));
+        put("dim_port_m", self.dims.map(|d| json!(d.port)));
+        put("dim_starboard_m", self.dims.map(|d| json!(d.starboard)));
+        put("rot_deg_min", self.rot_deg_min.map(|v| json!(v)));
+        let types: Vec<u32> = (0..32).filter(|n| self.msg_types & (1 << n) != 0).collect();
+        put("msg_types", (!types.is_empty()).then(|| json!(types)));
+        put("messages", Some(json!(self.messages)));
         d.insert("summary".into(), json!(truncate(&self.summary(mmsi), 256)));
         d
     }
@@ -303,6 +328,14 @@ mod tests {
         // The position of the earlier report is part of it.
         assert_eq!(d["lat"], 52.0);
         assert_eq!(d["summary"], "EVER GIVEN (244670316) 12.3 kn 270°");
+        // Reference point, rate of turn and which message types were heard are part of it too.
+        assert_eq!(d["dim_bow_m"], 300);
+        assert_eq!(d["dim_stern_m"], 100);
+        assert_eq!(d["dim_port_m"], 20);
+        assert_eq!(d["dim_starboard_m"], 38);
+        assert_eq!(d["rot_deg_min"], 0.0);
+        assert_eq!(d["msg_types"], json!([1, 5]));
+        assert_eq!(d["messages"], 2);
         // The same static data again is no news.
         assert!(feed(&mut t, &lines[0], t0).is_none());
         assert!(feed(&mut t, &lines[1], t0).is_none());

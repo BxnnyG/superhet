@@ -6,6 +6,7 @@ import L from "leaflet";
 import { useEffect, useRef, useState } from "react";
 import { MapCanvas, useBaseMap } from "../map/BaseMap";
 import type { MapConfig } from "../map/mapConfig";
+import { hullLatLngs, speedColor } from "./info";
 import {
   GROUP_COLOR,
   MOORED_BELOW_KN,
@@ -38,6 +39,8 @@ interface Entry {
 
 /** Labels are drawn from this zoom on (a harbour has hundreds of ships). */
 export const LABEL_ZOOM = 10;
+/** The selected vessel's hull is drawn to scale from this zoom on. */
+export const HULL_ZOOM = 15;
 
 const SHAPES: Record<VesselGroup | "moored", string> = {
   // An arrow-shaped hull, bow up (rotated to the heading).
@@ -88,22 +91,33 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
   const entries = useRef(new Map<number, Entry>());
   const fitted = useRef(false);
   const onSelectRef = useRef(onSelect);
-  const [labels, setLabels] = useState(false);
+  const [zoom, setZoom] = useState(0);
+  const labels = zoom >= LABEL_ZOOM;
   useEffect(() => {
     onSelectRef.current = onSelect;
   });
 
-  // Labels only when zoomed in.
+  // Labels and the hull only when zoomed in.
   useEffect(() => {
     const m = mapRef.current;
     if (m === null) return;
-    const update = () => setLabels(m.getZoom() >= LABEL_ZOOM);
+    const update = () => setZoom(m.getZoom());
     update();
     m.on("zoomend", update);
     return () => {
       m.off("zoomend", update);
     };
   }, [mapRef]);
+
+  // The map follows its container (the view can be expanded to the whole screen).
+  useEffect(() => {
+    const el = hostRef.current;
+    const m = mapRef.current;
+    if (el === null || m === null || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => m.invalidateSize());
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [hostRef, mapRef]);
 
   // Forget the markers with the map.
   useEffect(() => {
@@ -165,10 +179,11 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
       entry.marker.setOpacity(opacity);
       entry.marker.setZIndexOffset(isSelected ? 1000 : 0);
       entry.marker.getTooltip()?.setOpacity(opacity * 0.9);
+      // The selected vessel's track is drawn in speed colours by the effect below.
       entry.track.setStyle({
-        color: isSelected ? "#818cf8" : GROUP_COLOR[groupOf(v)],
-        opacity: opacity * (isSelected ? 0.9 : 0.4),
-        weight: isSelected ? 3 : 2,
+        color: GROUP_COLOR[groupOf(v)],
+        opacity: isSelected ? 0 : opacity * 0.4,
+        weight: 2,
       });
     }
     for (const [mmsi, entry] of entries.current) {
@@ -183,6 +198,41 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
       fitted.current = true;
     }
   }, [mapRef, vessels, selected, nowMs, labels]);
+
+  // The selected vessel: its track coloured by speed, and its hull to scale once zoomed in.
+  useEffect(() => {
+    const m = mapRef.current;
+    const v = selected === null ? undefined : positioned(vessels).find((x) => x.mmsi === selected);
+    if (m === null || v === undefined) return;
+    const group = L.layerGroup();
+    const points = v.track;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      if (a === undefined || b === undefined) continue;
+      L.polyline(
+        [
+          [a.lat, a.lon],
+          [b.lat, b.lon],
+        ],
+        { color: speedColor(b.sogKn), weight: 4, opacity: 0.9, interactive: false },
+      ).addTo(group);
+    }
+    const direction = v.headingDeg ?? v.cogDeg;
+    const ship = v.cls === "A" || v.cls === "B";
+    if (zoom >= HULL_ZOOM && ship && v.dims !== null && direction !== null) {
+      L.polygon(hullLatLngs(v.dims, v.lat, v.lon, direction), {
+        color: GROUP_COLOR[groupOf(v)],
+        weight: 2,
+        fillOpacity: 0.35,
+        interactive: false,
+      }).addTo(group);
+    }
+    group.addTo(m);
+    return () => {
+      group.remove();
+    };
+  }, [mapRef, vessels, selected, zoom]);
 
   // "Fit" button.
   useEffect(() => {

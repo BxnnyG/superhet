@@ -426,7 +426,6 @@ function Output({
   const [h1, h2, h3] = COLUMNS[mode.id];
   const [view, setView] = useState<"list" | "map">("list");
   const hasMap = mode.id === "aprs" || mode.id === "ais";
-  const MapView = mode.id === "ais" ? AisMapView : AprsMapView;
   // Datalink messages that name an aircraft the ADS-B decoder currently sees get a button.
   const linkable = mode.id === "acars" || mode.id === "vdl2";
   const aircraftFor = useAircraftLinks(linkable ? adsb : undefined);
@@ -497,7 +496,13 @@ function Output({
             </p>
           }
         >
-          <MapView events={mapEvents} />
+          {mode.id === "ais" ? (
+            // The vessel panel needs room: it opens full screen like the ADS-B view; closing it
+            // leaves the small map in the dock.
+            <AisMapView events={mapEvents} startExpanded />
+          ) : (
+            <AprsMapView events={mapEvents} />
+          )}
         </Suspense>
       ) : rows.length === 0 ? (
         <div className="px-4 py-5 text-sm text-fg-muted" data-testid="dock-empty">

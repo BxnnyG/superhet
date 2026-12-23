@@ -70,6 +70,20 @@ pub struct Message {
     pub draught_m: Option<f64>,
     pub length_m: Option<u16>,
     pub beam_m: Option<u16>,
+    /// Distances from the position reference point to the bow, stern, port and starboard side,
+    /// metres (AIS dimensions A, B, C and D). `None` when the station sends none of them.
+    pub dims: Option<Dims>,
+    /// Rate of turn, degrees per minute (positive to starboard), from class A position reports.
+    pub rot_deg_min: Option<f64>,
+}
+
+/// The four reference-point distances of the ship's dimensions, metres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dims {
+    pub bow: u16,
+    pub stern: u16,
+    pub port: u16,
+    pub starboard: u16,
 }
 
 /// One checked `!AIVDM` sentence.
@@ -262,16 +276,37 @@ fn tenths(raw: Option<u64>, unavailable: u64) -> Option<f64> {
     raw.filter(|v| *v != unavailable).map(|v| v as f64 / 10.0)
 }
 
-/// Length and beam from the four reference-point distances at `start`.
-fn dimensions(bits: &Bits, start: usize) -> (Option<u16>, Option<u16>) {
-    let sum = |a: Option<u16>, b: Option<u16>| match (a, b) {
-        (Some(a), Some(b)) if a + b > 0 => Some(a + b),
-        _ => None,
+/// The four reference-point distances at `start` (A and B 9 bits, C and D 6 bits); `None` when
+/// the station sends none (all zero) or the message is cut short.
+fn dimensions(bits: &Bits, start: usize) -> Option<Dims> {
+    let d = Dims {
+        bow: bits.small(start, 9)?,
+        stern: bits.small(start + 9, 9)?,
+        port: bits.small(start + 18, 6)?,
+        starboard: bits.small(start + 24, 6)?,
     };
-    (
-        sum(bits.small(start, 9), bits.small(start + 9, 9)),
-        sum(bits.small(start + 18, 6), bits.small(start + 24, 6)),
-    )
+    (d.bow + d.stern + d.port + d.starboard > 0).then_some(d)
+}
+
+impl Message {
+    /// Length, beam and the reference point from the dimensions at `start`.
+    fn set_dimensions(&mut self, bits: &Bits, start: usize) {
+        self.dims = dimensions(bits, start);
+        if let Some(d) = self.dims {
+            self.length_m = Some(d.bow + d.stern).filter(|v| *v > 0);
+            self.beam_m = Some(d.port + d.starboard).filter(|v| *v > 0);
+        }
+    }
+}
+
+/// Degrees per minute from the transmitted ROT_AIS value (ITU-R M.1371-5, 3.1.1): `-128` is "no
+/// turn information", `+-127` is "turning at more than 5 degrees per 30 s" (reported as the
+/// formula's 720 degrees per minute, a lower bound), anything else is `(ROT_AIS / 4.733)^2`.
+fn rate_of_turn(raw: Option<i64>) -> Option<f64> {
+    let raw = raw.filter(|v| *v != -128)?;
+    let magnitude = (raw.abs() as f64 / 4.733).powi(2);
+    let signed = if raw < 0 { -magnitude } else { magnitude };
+    Some((signed * 10.0).round() / 10.0)
 }
 
 fn ship_type(raw: Option<u16>) -> Option<u8> {
@@ -315,6 +350,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
                 return None;
             }
             m.status = bits.small(38, 4).and_then(|v| u8::try_from(v).ok());
+            m.rot_deg_min = rate_of_turn(bits.i(42, 8));
             m.sog_kn = tenths(bits.u(50, 10), 1023);
             (m.lon, m.lat) = position(&bits, 61, 89);
             m.cog_deg = tenths(bits.u(116, 12), 3600);
@@ -338,7 +374,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.callsign = bits.text(70, 7);
             m.name = bits.text(112, 20);
             m.ship_type = ship_type(bits.small(232, 8));
-            (m.length_m, m.beam_m) = dimensions(&bits, 240);
+            m.set_dimensions(&bits, 240);
             m.eta = eta(&bits, 274);
             m.draught_m = tenths(bits.u(294, 8), 0);
             m.destination = bits.text(302, 20);
@@ -365,7 +401,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             if msg_type == 19 && bits.len() >= 300 {
                 m.name = bits.text(143, 20);
                 m.ship_type = ship_type(bits.small(263, 8));
-                (m.length_m, m.beam_m) = dimensions(&bits, 271);
+                m.set_dimensions(&bits, 271);
             }
         }
         21 => {
@@ -376,7 +412,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.ship_type = bits.small(38, 5).and_then(|v| u8::try_from(v).ok());
             m.name = bits.text(43, 20);
             (m.lon, m.lat) = position(&bits, 164, 192);
-            (m.length_m, m.beam_m) = dimensions(&bits, 219);
+            m.set_dimensions(&bits, 219);
             // A name longer than 20 characters continues after the fixed part.
             if bits.len() > 272
                 && let Some(name) = m.name.as_mut()
@@ -401,7 +437,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
                     }
                     m.ship_type = ship_type(bits.small(40, 8));
                     m.callsign = bits.text(90, 7);
-                    (m.length_m, m.beam_m) = dimensions(&bits, 132);
+                    m.set_dimensions(&bits, 132);
                 }
                 _ => return None,
             }
@@ -699,9 +735,38 @@ mod tests {
         assert_eq!(m.imo, Some(9_321_483));
         assert_eq!(m.ship_type, Some(70));
         assert_eq!((m.length_m, m.beam_m), (Some(400), Some(58)));
+        assert_eq!(
+            m.dims,
+            Some(Dims {
+                bow: 300,
+                stern: 100,
+                port: 20,
+                starboard: 38
+            })
+        );
         assert_eq!(m.destination.as_deref(), Some("NLRTM"));
         assert_eq!(m.eta.as_deref(), Some("11-24 18:30"));
         assert_eq!(m.draught_m, Some(14.5));
+    }
+
+    #[test]
+    fn rate_of_turn_follows_the_itu_formula() {
+        assert_eq!(rate_of_turn(Some(0)), Some(0.0));
+        assert_eq!(rate_of_turn(Some(-128)), None);
+        assert_eq!(rate_of_turn(None), None);
+        // 4.733 * sqrt(1) = 4.733: one degree per minute to starboard, then to port.
+        assert_eq!(rate_of_turn(Some(5)), Some(1.1));
+        assert_eq!(rate_of_turn(Some(-10)), Some(-4.5));
+        // The saturated value is the formula's maximum.
+        assert_eq!(rate_of_turn(Some(127)), Some(720.0));
+        assert_eq!(rate_of_turn(Some(-127)), Some(-720.0));
+    }
+
+    #[test]
+    fn position_reports_carry_a_rate_of_turn_of_zero() {
+        let m = decode_one(&position_report(244_670_316, 52.0, 4.0, 100, 900)).expect("message");
+        assert_eq!(m.rot_deg_min, Some(0.0));
+        assert_eq!(m.dims, None);
     }
 
     #[test]
