@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Card } from "../admin/common";
 import { Button, PlusIcon, Select, TextField, Toggle, TrashIcon } from "../ui";
 import { Chip } from "../ui/Chip";
@@ -20,6 +20,20 @@ const MODES = [
 const mhz = (hz: number) => String(hz / 1e6);
 const toHz = (text: string) => Math.round(Number.parseFloat(text.replace(",", ".")) * 1e6);
 
+/** Stable keys for rows without ids, so removing one does not hand its inputs to the next. */
+function useRowKeys(length: number) {
+  const next = useRef(length);
+  const [keys, setKeys] = useState(() => Array.from({ length }, (_, i) => i));
+  return {
+    key: (i: number) => keys[i],
+    add: () => {
+      const id = next.current++;
+      setKeys((k) => [...k, id]);
+    },
+    remove: (i: number) => setKeys((k) => k.filter((_, j) => j !== i)),
+  };
+}
+
 function RangeRows({
   title,
   rows,
@@ -33,6 +47,7 @@ function RangeRows({
 }) {
   const set = (i: number, patch: Partial<SurveyRange>) =>
     onChange(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const keys = useRowKeys(rows.length);
   return (
     <div className="grid gap-2">
       <div className="flex items-center justify-between">
@@ -40,9 +55,10 @@ function RangeRows({
         <Button
           size="sm"
           icon={<PlusIcon size={14} />}
-          onClick={() =>
-            onChange([...rows, { startHz: 430e6, endHz: 440e6, label: "", watchDwellS: null }])
-          }
+          onClick={() => {
+            keys.add();
+            onChange([...rows, { startHz: 430e6, endHz: 440e6, label: "", watchDwellS: null }]);
+          }}
         >
           Add
         </Button>
@@ -50,7 +66,7 @@ function RangeRows({
       {rows.length === 0 && <p className="text-xs text-fg-muted">None.</p>}
       {rows.map((r, i) => (
         <div
-          key={i}
+          key={keys.key(i)}
           className="grid grid-cols-2 items-end gap-2 rounded-lg border border-border p-2 sm:grid-cols-[1fr_1fr_1.4fr_1fr_auto]"
         >
           <TextField
@@ -90,7 +106,10 @@ function RangeRows({
             variant="ghost"
             aria-label={`Remove range ${i + 1}`}
             icon={<TrashIcon size={14} />}
-            onClick={() => onChange(rows.filter((_, k) => k !== i))}
+            onClick={() => {
+              keys.remove(i);
+              onChange(rows.filter((_, k) => k !== i));
+            }}
           />
         </div>
       ))}
@@ -98,16 +117,29 @@ function RangeRows({
   );
 }
 
+const browserZone = (): string | undefined => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** The browser's zone and its offset today (the fallback when the server has no zone). */
+function localZone() {
+  const timeZone = browserZone();
+  return { utcOffsetMin: -new Date().getTimezoneOffset(), ...(timeZone ? { timeZone } : {}) };
+}
+
+/**
+ * The schedule with the offset of today. A schedule saved without a zone gets this browser's, so
+ * that it can be saved and then follows daylight saving time.
+ */
+function refreshed(schedule: Schedule): Schedule {
+  if (schedule.kind !== "nightly" && schedule.kind !== "windows") return schedule;
+  if (schedule.timeZone !== undefined && schedule.timeZone !== browserZone()) return schedule;
+  return { ...schedule, ...localZone() };
+}
+
 function scheduleOf(kind: string, old: Schedule): Schedule {
   if (kind === "nightly") {
     return old.kind === "nightly"
       ? old
-      : {
-          kind: "nightly",
-          startHour: 22,
-          endHour: 6,
-          utcOffsetMin: -new Date().getTimezoneOffset(),
-        };
+      : { kind: "nightly", startHour: 22, endHour: 6, ...localZone() };
   }
   if (kind === "windows") {
     return old.kind === "windows"
@@ -115,13 +147,19 @@ function scheduleOf(kind: string, old: Schedule): Schedule {
       : {
           kind: "windows",
           windows: [{ days: ALL_DAYS, startMin: 22 * 60, endMin: 6 * 60 }],
-          utcOffsetMin: -new Date().getTimezoneOffset(),
+          ...localZone(),
         };
   }
   return kind === "manual" ? { kind: "manual" } : { kind: "continuous" };
 }
 
-/** Weekly windows: the survey runs while any of them is open (local time of this browser). */
+function utcText(offsetMin: number): string {
+  const abs = Math.abs(offsetMin);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  return `UTC${offsetMin < 0 ? "-" : "+"}${hh}:${String(abs % 60).padStart(2, "0")}`;
+}
+
+/** Weekly windows: the survey runs while any of them is open (local time of the zone). */
 function WindowRows({
   windows,
   onChange,
@@ -131,6 +169,7 @@ function WindowRows({
 }) {
   const set = (i: number, patch: Partial<ScheduleWindow>) =>
     onChange(windows.map((w, k) => (k === i ? { ...w, ...patch } : w)));
+  const keys = useRowKeys(windows.length);
   return (
     <div className="grid gap-2 sm:col-span-2">
       <div className="flex items-center justify-between">
@@ -139,14 +178,17 @@ function WindowRows({
           size="sm"
           icon={<PlusIcon size={14} />}
           disabled={windows.length >= 14}
-          onClick={() => onChange([...windows, { days: ALL_DAYS, startMin: 0, endMin: 6 * 60 }])}
+          onClick={() => {
+            keys.add();
+            onChange([...windows, { days: ALL_DAYS, startMin: 0, endMin: 6 * 60 }]);
+          }}
         >
           Add window
         </Button>
       </div>
       {windows.map((w, i) => (
         <div
-          key={i}
+          key={keys.key(i)}
           className="grid items-end gap-2 rounded-lg border border-border p-2 sm:grid-cols-[1fr_8rem_8rem_auto]"
         >
           <div className="flex flex-wrap gap-1" role="group" aria-label={`Days of window ${i + 1}`}>
@@ -176,7 +218,8 @@ function WindowRows({
             defaultValue={minutesText(w.endMin === 1440 ? 0 : w.endMin)}
             onBlur={(e) => {
               const v = parseMinutes(e.target.value);
-              if (v !== null) set(i, { endMin: v });
+              // Until midnight is the end of the day, so 00:00 to 00:00 is the whole day.
+              if (v !== null) set(i, { endMin: v === 0 ? 1440 : v });
             }}
           />
           <Button
@@ -184,7 +227,10 @@ function WindowRows({
             aria-label={`Remove window ${i + 1}`}
             icon={<TrashIcon size={14} />}
             disabled={windows.length <= 1}
-            onClick={() => onChange(windows.filter((_, k) => k !== i))}
+            onClick={() => {
+              keys.remove(i);
+              onChange(windows.filter((_, k) => k !== i));
+            }}
           />
           <p className="text-xs text-fg-muted sm:col-span-4">
             {daysText(w.days)}, {minutesText(w.startMin)} to {minutesText(w.endMin)}
@@ -206,7 +252,8 @@ export function SettingsCard({
   saving: boolean;
   onSave: (s: SurveySettings) => void;
 }) {
-  const [draft, setDraft] = useState(settings);
+  const initial = () => ({ ...settings, schedule: refreshed(settings.schedule) });
+  const [draft, setDraft] = useState(initial);
   const [rev, setRev] = useState(0);
   const c = draft.config;
   const patch = (p: Partial<SurveySettings["config"]>) =>
@@ -215,7 +262,10 @@ export function SettingsCard({
     const v = Number.parseFloat(text);
     return Number.isFinite(v) ? v : fallback;
   };
+  // A changed offset or a missing zone counts as a change, so it can be saved.
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
+  const timed =
+    draft.schedule.kind === "nightly" || draft.schedule.kind === "windows" ? draft.schedule : null;
   return (
     <Card
       title="Settings"
@@ -278,6 +328,24 @@ export function SettingsCard({
             </>
           )}
         </div>
+        {timed && (
+          <p className="-mt-3 text-xs text-fg-muted">
+            Times are local to {timed.timeZone ?? "a fixed offset"}
+            {timed.timeZone === browserZone() ? ` (now ${utcText(timed.utcOffsetMin)})` : ""}.
+            {timed.timeZone !== undefined && " Daylight saving time is followed automatically."} A
+            Start by hand outside these times runs for one hour.
+          </p>
+        )}
+        {timed && settings.overrideUntil !== undefined && (
+          <p className="-mt-3 text-xs text-warn" role="status">
+            Started by hand outside the schedule, runs until{" "}
+            {new Date(settings.overrideUntil * 1000).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+            .
+          </p>
+        )}
         <Toggle
           label="Confirm protocols with short decoder probes"
           checked={c.probes}
@@ -338,13 +406,17 @@ export function SettingsCard({
           <Button
             disabled={!dirty || saving}
             onClick={() => {
-              setDraft(settings);
+              setDraft(initial());
               setRev((r) => r + 1);
             }}
           >
             Revert
           </Button>
-          <Button variant="primary" disabled={!dirty || saving} onClick={() => onSave(draft)}>
+          <Button
+            variant="primary"
+            disabled={!dirty || saving}
+            onClick={() => onSave({ ...draft, schedule: refreshed(draft.schedule) })}
+          >
             {saving ? "Saving..." : "Save settings"}
           </Button>
         </div>

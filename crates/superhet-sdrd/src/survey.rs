@@ -295,7 +295,11 @@ struct Session {
     last_frame: Option<Arc<Frame>>,
 }
 
+/// A scratch directory this old belongs to no running probe.
+const STALE_SCRATCH: Duration = Duration::from_secs(300);
+
 fn run(ctx: &Ctx, rx: &mpsc::Receiver<Message>) {
+    probe::remove_stale_scratch(&std::env::temp_dir(), STALE_SCRATCH);
     let mut session: Option<Session> = None;
     loop {
         let wait = if session.is_some() { TICK } else { IDLE_TICK };
@@ -385,7 +389,7 @@ fn release(ctx: &Ctx, s: &mut Session) {
 /// Report what the current hop showed so far (a yield must not lose the observation).
 fn flush(ctx: &Ctx, s: &mut Session) {
     if let Some(run) = s.run.take() {
-        emit(ctx, s, &run);
+        emit(ctx, s, &run, false);
     }
 }
 
@@ -447,7 +451,7 @@ fn next_hop(ctx: &Ctx, s: &mut Session) -> bool {
         i
     } else {
         // A round is over when every hop was long-dwelled once since it began.
-        let round = plan::watch_progress(&s.hops, &s.states, s.pass_started_ms);
+        let round = plan::watch_progress(&s.hops, &s.states, s.pass_started_ms, None);
         if round.done >= round.total {
             s.prev_pass_started_ms = Some(s.pass_started_ms);
             s.pass_started_ms = now_ms;
@@ -548,7 +552,7 @@ fn advance(ctx: &Ctx, s: &mut Session) {
     if let Some(first) = run.first_frame {
         let report_every = Duration::from_secs(u64::from(s.cfg.report_every_s));
         if now.duration_since(first) >= dwell {
-            emit(ctx, s, &run);
+            emit(ctx, s, &run, true);
             return;
         }
         if run.phase == Phase::Watch
@@ -570,17 +574,17 @@ fn advance(ctx: &Ctx, s: &mut Session) {
 
 /// Report the interval so far and start a fresh accumulator for the rest of the dwell.
 fn emit_interval(ctx: &Ctx, s: &mut Session, run: &mut Run) {
-    publish_report(ctx, s, run, false);
+    publish_report(ctx, s, run, false, false);
     run.acc = None;
     run.interval_start = Some(Instant::now());
 }
 
 /// The hop's observation is over: report it and move on.
-fn emit(ctx: &Ctx, s: &mut Session, run: &Run) {
-    publish_report(ctx, s, run, true);
+fn emit(ctx: &Ctx, s: &mut Session, run: &Run, full: bool) {
+    publish_report(ctx, s, run, true, full);
 }
 
-fn publish_report(ctx: &Ctx, s: &mut Session, run: &Run, last: bool) {
+fn publish_report(ctx: &Ctx, s: &mut Session, run: &Run, last: bool, full: bool) {
     let (Some(acc), Some(since)) = (run.acc.as_ref(), run.interval_start) else {
         if last && run.phase == Phase::Watch {
             s.states[run.idx].last_watched_ms = Some(unix_ms());
@@ -610,6 +614,7 @@ fn publish_report(ctx: &Ctx, s: &mut Session, run: &Run, last: bool) {
             lo_hz: hop.lo_hz,
             hi_hz: hop.hi_hz,
         },
+        full,
         observed_s,
         frames: result.frames,
         floor_db: result.floor_db,
@@ -724,7 +729,13 @@ fn pass_view(s: &Session) -> Value {
         (
             "watch",
             s.pass_no,
-            plan::watch_progress(&s.hops, &s.states, s.pass_started_ms),
+            // The hop in progress is not done, even after its interval reports.
+            plan::watch_progress(
+                &s.hops,
+                &s.states,
+                s.pass_started_ms,
+                s.run.as_ref().map(|r| r.idx),
+            ),
         )
     };
     let elapsed = s

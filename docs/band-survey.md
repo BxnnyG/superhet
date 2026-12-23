@@ -40,15 +40,18 @@ once and restore the old tuning (unless the user retuned). It resumes after the 
 So with `idle`, leaving the web UI open on a device keeps its survey paused. Use a second stick
 as a dedicated device for round-the-clock surveys (`docs/multi-device.md`).
 
-Schedule (worker, evaluated every 30 s): continuous, nightly window (local hours, the offset comes
-from the browser), **weekly time windows**, or manual. A window set has up to 14 windows, each with
-weekdays (the day it starts on), a start and an end in local minutes (an end at or before the start
-runs past midnight, e.g. Fri 22:00 to 06:00 covers Friday night); the survey runs while any window is
-open, in the time zone offset of the browser that saved it (it does not follow daylight saving time
-by itself: save again after a change). Combined with the sharing mode `idle` this gives "only at night
-and only when nobody is listening". **Start** in the console enables a scheduled survey and starts it
-at once, **Stop** disables it again; with the manual schedule they only start and stop. Outside its
-window a scheduled survey is stopped by the worker within 30 s.
+Schedule (worker, evaluated every 30 s): continuous, nightly window (local hours), **weekly time
+windows**, or manual. A window set has up to 14 windows, each with its weekdays and start/end time
+(an end before the start runs past midnight, e.g. Fri 22:00 to 06:00 covers Friday night; 00:00 to
+00:00 is the whole day); the survey runs while any window is open. Times are local to the IANA time
+zone saved with the schedule (the browser's), and the worker resolves its offset each round, so
+windows follow daylight saving time. A schedule saved before this keeps its fixed offset until it
+is saved again. Combined with the `idle` mode this is "only at these times and only when nobody is
+listening". **Start** in the console enables a scheduled survey and starts it at once, **Stop**
+disables it again; with the manual schedule they only start and stop. A Start outside the windows is
+an override: the survey runs for one hour (shown in the settings) and then stops; saving the
+settings or Stop ends it. Otherwise a nightly or weekly schedule stops any survey outside its
+windows within 30 s, also one the worker did not start.
 
 ## Configuration
 
@@ -117,7 +120,7 @@ seconds, to turn "probably POCSAG" into "POCSAG, 1200 baud" (`crates/superhet-sd
   subscriber number. See the legal note.
 - Safety of the runner (`crates/superhet-sdrd/src/survey/probe.rs`): one probe at a time, hard time
   box of 20 s (never more than 30) that holds even when a decoder stops reading its input (each decoder
-  has a writer thread; the probe kills the process at the deadline), the decoder dies with its probe even
+  has a writer thread; the probe kills the decoder's process group at the deadline, so a wrapper script's children go too; scratch directories left by a killed daemon are removed at start), the decoder dies with its probe even
   if the probe thread panics, console output of a decoder is read line by line with a 4 KiB cap per line
   (the rest of a longer line is skipped unread) and tetra-rx's console is not read at all, the scratch
   directory is private (0700), and a yield or retune ends the probe at once.
@@ -139,23 +142,21 @@ Open a channel in **Active channels**:
   start the first-party plugin of that service; wideband services take the device themselves).
 - **Add to bookmarks** saves it as a bookmark (name from the service and frequency, tags `survey` and
   the class, the digital mode where the class is one: POCSAG, APRS, TETRA, DMR, ...). An existing
-  bookmark of the same frequency, mode and digital mode is reused, never duplicated.
+  bookmark of the same channel is reused, never duplicated: same mode and digital mode (or a bookmark
+  the survey made) within half the channel bandwidth, because the survey refines frequencies.
 - **Add to scanner list** does the same with "include in scan" set (an existing bookmark just gets
   the flag); the Scanner tab scans bookmarks marked for scanning.
 - **Scanner list from results** (card header) turns every channel the current filters match into
-  bookmarks flagged for scanning in one new group `Survey: POCSAG (date)` that the Scanner tab can
+  bookmarks flagged for scanning; new ones go into the group `Survey: POCSAG (date)` (reused on a rerun, not created when there is nothing new) that the Scanner tab can
   pick, e.g. filter "Confirmed by a decoder probe" plus service id `pocsag`. Up to 2000 channels;
   services without a listening mode (TETRA, ADS-B, ...) are skipped and counted.
 
 ## What changed
 
 Card **What changed**: channels first seen since a point in time (the start of the previous round,
-1 hour, 24 hours, 7 days), and channels that **went silent**: last seen before that point although
-their hop was long-watched since, so the silence was observed and is not a gap in the survey. The
-"last pass" preset uses the start of the previous watch round the daemon reports
-(`pass.previous_started_ms`); before a second round began, or after a daemon restart, it falls back
-to 24 hours. Short bursts that a 2 s discovery dwell misses do not count: only a long dwell
-(`last_watched`) makes a channel "silent".
+1 hour, 24 hours, 7 days), and channels that **went silent**: last seen before that point, but recently (within three times the asked period, at
+least a day), although a hop covering it had a complete long dwell since then. A dwell that was
+interrupted, or a hop not visited at all, does not make a channel "silent".
 
 ## Export
 
@@ -172,8 +173,9 @@ a formula are neutralised.
 A channel that appears for the first time **during the long watch** is announced as a decoder event
 (`source` `survey`, `kind` `survey.new-channel`; `value` "New transmitter 466.075 MHz: POCSAG paging
 (85 %)"; `data` has `class`, `label`, `band`, `confidence`, `bandwidth_hz`, `peak_dbfs`, `channel_id`).
-Channels found by the discovery sweep are the baseline and are not announced (a first survey would
-announce everything in range). Make a rule on it: Admin > Notifications > New rule > "New transmitter
+The discovery sweep and the first complete long dwell of each hop are the baseline and are not
+announced (a first survey, or one after "clear data", would announce everything in range). A signal
+that overlaps a known channel (measured a little off or wider) is not announced either. Make a rule on it: Admin > Notifications > New rule > "New transmitter
 in a band", then set the frequency range (`freq_hz` at least / at most), optionally `data.class`
 equals `pocsag` or `data.confidence` at least 0.8. The event carries the classification only, nothing
 from inside a transmission, and appears in the decoder history like scanner hits. Clipped signals

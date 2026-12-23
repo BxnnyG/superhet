@@ -43,6 +43,7 @@ watch as events with source `survey` and type `survey.new-channel`: `freq_hz`, `
 ("New transmitter 466.075 MHz: POCSAG paging (85 %)") and `data.class`, `data.label`, `data.band`,
 `data.confidence`, `data.bandwidth_hz`, `data.peak_dbfs`. "New rule" offers the preset **New
 transmitter in a band**: edit the `freq_hz` range to pick the band.
+The first complete long dwell of a hop is its baseline and announces nothing.
 
 ## Targets
 

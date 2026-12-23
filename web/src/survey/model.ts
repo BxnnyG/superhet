@@ -186,7 +186,7 @@ export function passText(p: SurveyPass): string {
   const left =
     p.etaMs === null
       ? "waiting for the device"
-      : `about ${formatSpan(p.remainingS)} left, done around ${new Date(p.etaMs).toLocaleString(
+      : `estimated ${formatSpan(p.remainingS)} left, done around ${new Date(p.etaMs).toLocaleString(
           [],
           { weekday: "short", hour: "2-digit", minute: "2-digit" },
         )}`;

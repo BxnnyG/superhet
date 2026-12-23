@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use superhet_bus::tap::{TapFormat, TapKind, TapOpen};
 use superhet_device::{Complex32, IqBlock};
 use superhet_dsp::{Channel, ChannelConfig, Mode, OUTPUT_RATE};
@@ -375,7 +378,14 @@ impl Decoder {
 
     /// Kill the process and join the threads (idempotent).
     fn finish(&mut self) {
-        // Kill first: a writer blocked on a full pipe is released when the process is gone.
+        // Kill first: a writer blocked on a full pipe is released when the process is gone. The
+        // whole group, so that a wrapper's child cannot keep the pipes (and the readers) open.
+        // Only while the child is not reaped is its id certainly still ours.
+        if self.writer.is_some()
+            && let Ok(pid) = i32::try_from(self.child.id())
+        {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
         let _ = self.child.kill();
         self.input = None;
         let _ = self.child.wait();
@@ -430,6 +440,7 @@ fn spawn_decoder(
     command
         .args(&words[1..])
         .current_dir(dir)
+        .process_group(0)
         .stdin(Stdio::piped());
     if plan.spec.tool == Tool::TetraRx {
         // tetra-rx reports through UDP; its console output is not read, so it must not fill a
@@ -532,11 +543,42 @@ fn listen_tetra(
     })
 }
 
+/// Prefix of the probes' scratch directories in the temp directory, followed by `<pid>-<n>`.
+const SCRATCH_PREFIX: &str = "superhet-probe-";
+
+/// Remove scratch directories a daemon left behind (killed mid-probe): those older than
+/// `min_age`; a probe lives for seconds.
+pub(super) fn remove_stale_scratch(root: &Path, min_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(SCRATCH_PREFIX))
+            .is_some_and(|rest| {
+                rest.split('-')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            });
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= min_age);
+        if ours && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn scratch_dir() -> Option<PathBuf> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
-    let dir = std::env::temp_dir().join(format!("superhet-probe-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("{SCRATCH_PREFIX}{}-{nanos}", std::process::id()));
     // Private to this process; `create` (not `create_all`) refuses a directory that already
     // exists, so nobody can have prepared it.
     #[cfg(unix)]

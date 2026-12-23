@@ -305,10 +305,12 @@ export function ChannelsCard({
       toasts.push({
         tone: r.added + r.flagged > 0 ? "success" : "info",
         title:
-          r.added + r.flagged > 0
-            ? `Scanner list "${r.groupName}" created`
-            : "Nothing to add to a scanner list",
-        body: `${r.added} new bookmarks, ${r.flagged} existing ones flagged, ${r.already} already scanned, ${r.skipped} without a listening mode skipped.`,
+          r.groupName !== null
+            ? `Scanner list "${r.groupName}" ${r.reused ? "updated" : "created"}`
+            : r.flagged > 0
+              ? "Existing bookmarks flagged for scanning"
+              : "Nothing to add to a scanner list",
+        body: `${r.groupName === null && r.flagged > 0 ? "No new channels, so no list was created. " : ""}${r.added} new bookmarks, ${r.flagged} existing ones flagged, ${r.already} already scanned, ${r.skipped} without a listening mode skipped.`,
       });
       setListing(false);
     } catch (e) {

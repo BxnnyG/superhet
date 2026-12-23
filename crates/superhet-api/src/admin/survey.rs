@@ -156,9 +156,12 @@ async fn put_settings_inner(
 ) -> Reply {
     guard_origin(&state.auth, headers)?;
     check_device(device)?;
-    let settings: Settings = parse_json(headers, body)?;
+    let mut settings: Settings = parse_json(headers, body)?;
     settings.validate().map_err(|m| bad(&m))?;
+    // Only a Start sets an override; saving the settings ends it.
+    settings.override_until = None;
     let pool = state.auth.db()?;
+    zone_offset_min(pool, &settings).await?;
     let value = serde_json::to_value(&settings).map_err(|_| bad("settings not encodable"))?;
     survey::put_settings(pool, device, &value, &me.name)
         .await
@@ -204,6 +207,23 @@ pub(super) async fn stop(
     flatten(switch(&state, &me, &device, &headers, false).await)
 }
 
+/// The current offset of the schedule's time zone, minutes; an unknown zone is refused.
+async fn zone_offset_min(
+    pool: &superhet_db::PgPool,
+    settings: &Settings,
+) -> Result<Option<i32>, Response> {
+    let Some(zone) = settings.schedule.time_zone() else {
+        return Ok(None);
+    };
+    let offsets = superhet_db::notifications::zone_offsets(pool, &[zone.to_owned()])
+        .await
+        .map_err(db_failed)?;
+    offsets
+        .get(zone)
+        .map(|s| Some(s / 60))
+        .ok_or_else(|| bad("unknown time zone (use an IANA name like Europe/Berlin)"))
+}
+
 async fn switch(
     state: &AdminState,
     me: &Principal,
@@ -221,6 +241,10 @@ async fn switch(
     );
     if on {
         settings.validate().map_err(|m| bad(&m))?;
+        let offset = zone_offset_min(pool, &settings).await?;
+        settings.start_by_hand(now_ms() / 1000, offset);
+    } else {
+        settings.override_until = None;
     }
     // A scheduled survey is switched with its `enabled` flag, so the worker does not undo a
     // manual stop (or a manual start) at its next round; a manual one is only started here.
@@ -731,13 +755,18 @@ async fn changes_inner(state: &AdminState, device: &str, q: &HashMap<String, Str
     // `since_ms` (absolute) wins over `since_s` (seconds back from now); default one day.
     let since_ms = match num::<i64>(q, "since_ms")? {
         Some(ms) => ms,
-        None => now - num::<i64>(q, "since_s")?.unwrap_or(86_400).max(1) * 1000,
+        None => now.saturating_sub(
+            num::<i64>(q, "since_s")?
+                .unwrap_or(86_400)
+                .max(1)
+                .saturating_mul(1000),
+        ),
     };
     if !(0..=now).contains(&since_ms) {
         return Err(bad("since lies outside the past"));
     }
     let limit = num(q, "limit")?.unwrap_or(200);
-    let (new, silent) = survey::changes(state.auth.db()?, device, since_ms, limit)
+    let (new, silent) = survey::changes(state.auth.db()?, device, since_ms, now, limit)
         .await
         .map_err(db_failed)?;
     Ok(json_reply(

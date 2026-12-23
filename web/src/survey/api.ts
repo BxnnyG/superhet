@@ -35,8 +35,15 @@ export interface ScheduleWindow {
 export type Schedule =
   | { kind: "continuous" }
   | { kind: "manual" }
-  | { kind: "nightly"; startHour: number; endHour: number; utcOffsetMin: number }
-  | { kind: "windows"; windows: ScheduleWindow[]; utcOffsetMin: number };
+  | {
+      kind: "nightly";
+      startHour: number;
+      endHour: number;
+      utcOffsetMin: number;
+      /** IANA zone the hours are local to; the server follows its daylight saving time. */
+      timeZone?: string;
+    }
+  | { kind: "windows"; windows: ScheduleWindow[]; utcOffsetMin: number; timeZone?: string };
 
 export interface SurveyConfig {
   ranges: SurveyRange[];
@@ -58,6 +65,8 @@ export interface SurveySettings {
   enabled: boolean;
   schedule: Schedule;
   config: SurveyConfig;
+  /** Set by the server: a Start outside the schedule runs until then (unix seconds). */
+  overrideUntil?: number;
 }
 
 export interface SurveyHopNow {
@@ -260,6 +269,7 @@ export function parseSettings(raw: unknown): SurveySettings {
   const o = isJson(raw) ? raw : {};
   const c = isJson(o.config) ? o.config : {};
   const s = isJson(o.schedule) ? o.schedule : {};
+  const zone = typeof s.time_zone === "string" ? { timeZone: s.time_zone } : {};
   const schedule: Schedule =
     s.kind === "nightly"
       ? {
@@ -267,6 +277,7 @@ export function parseSettings(raw: unknown): SurveySettings {
           startHour: num(s.start_hour, 22),
           endHour: num(s.end_hour, 6),
           utcOffsetMin: num(s.utc_offset_min),
+          ...zone,
         }
       : s.kind === "windows"
         ? {
@@ -277,6 +288,7 @@ export function parseSettings(raw: unknown): SurveySettings {
               endMin: num(w.end_min),
             })),
             utcOffsetMin: num(s.utc_offset_min),
+            ...zone,
           }
         : s.kind === "manual"
           ? { kind: "manual" }
@@ -284,6 +296,7 @@ export function parseSettings(raw: unknown): SurveySettings {
   return {
     enabled: o.enabled === true,
     schedule,
+    ...(typeof o.override_until === "number" ? { overrideUntil: o.override_until } : {}),
     config: {
       ranges: list(c.ranges).map(parseRange),
       exclusions: list(c.exclusions).map(parseRange),
@@ -309,6 +322,7 @@ export function settingsBody(s: SurveySettings): Json {
           start_hour: s.schedule.startHour,
           end_hour: s.schedule.endHour,
           utc_offset_min: s.schedule.utcOffsetMin,
+          time_zone: s.schedule.timeZone,
         }
       : s.schedule.kind === "windows"
         ? {
@@ -319,6 +333,7 @@ export function settingsBody(s: SurveySettings): Json {
               end_min: w.endMin,
             })),
             utc_offset_min: s.schedule.utcOffsetMin,
+            time_zone: s.schedule.timeZone,
           }
         : { kind: s.schedule.kind };
   const c = s.config;

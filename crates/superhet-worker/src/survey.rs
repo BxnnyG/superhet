@@ -15,7 +15,7 @@ use superhet_bus::subjects;
 use superhet_db::PgPool;
 use superhet_db::decoder_events::{self, NewEvent};
 use superhet_db::survey::NewChannel;
-use superhet_survey::{Config, Phase, Report, Settings};
+use superhet_survey::{Config, Report, Settings};
 
 /// Environment variable: days the frequency x time view is kept (`0` = forever).
 pub const ENV_RETENTION_DAYS: &str = "SUPERHET_SURVEY_RETENTION_DAYS";
@@ -149,11 +149,10 @@ pub fn new_channel_event(device: &str, c: &NewChannel) -> NewEvent {
     }
 }
 
-/// Store and announce the events of channels a report created. Channels found in the discovery
-/// sweep are the baseline (a first survey would announce every transmitter in range); only what
-/// turns up during the long watch is news.
+/// Store and announce the events of channels a report created, those that are news (see
+/// [`NewChannel::announce`]).
 async fn announce_new(pool: &PgPool, client: &Client, device: &str, found: &[NewChannel]) {
-    for channel in found {
+    for channel in found.iter().filter(|c| c.announce) {
         let new = new_channel_event(device, channel);
         match decoder_events::insert(pool, &new).await {
             Ok(stored) => {
@@ -166,6 +165,26 @@ async fn announce_new(pool: &PgPool, client: &Client, device: &str, found: &[New
             }
             Err(err) => tracing::warn!(%err, "storing a new-channel event failed"),
         }
+    }
+}
+
+/// What the scheduler does with one device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Start,
+    Stop,
+    Nothing,
+}
+
+/// `due` from [`Settings::due`]; `timed`: the schedule has windows; `active`: the daemon surveys;
+/// `ours`: this worker started it; `changed`: its configuration differs from the saved one. A timed
+/// schedule stops a survey outside its windows whoever started it (console, an earlier worker).
+fn decide(due: Option<bool>, timed: bool, active: bool, ours: bool, changed: bool) -> Action {
+    match due {
+        None => Action::Nothing,
+        Some(true) if !active || changed => Action::Start,
+        Some(false) if active && (ours || timed) => Action::Stop,
+        Some(_) => Action::Nothing,
     }
 }
 
@@ -185,37 +204,59 @@ impl Scheduler {
                 return;
             }
         };
+        let rows: Vec<(String, Settings)> = rows
+            .into_iter()
+            .filter_map(|(d, v)| serde_json::from_value(v).ok().map(|s| (d, s)))
+            .collect();
+        let zones: Vec<String> = rows
+            .iter()
+            .filter_map(|(_, s)| s.schedule.time_zone().map(str::to_owned))
+            .collect();
+        let offsets = match superhet_db::notifications::zone_offsets(pool, &zones).await {
+            Ok(offsets) => offsets,
+            Err(err) => {
+                tracing::warn!(%err, "time zone offsets unreadable");
+                return;
+            }
+        };
         let mut seen = HashSet::new();
-        for (device, value) in rows {
+        for (device, settings) in rows {
             seen.insert(device.clone());
-            let Ok(settings) = serde_json::from_value::<Settings>(value) else {
+            let offset = settings
+                .schedule
+                .time_zone()
+                .and_then(|z| offsets.get(z))
+                .map(|s| s / 60);
+            let due = settings.due(now_s(), offset);
+            let timed = settings.schedule.is_timed();
+            let ours = self.started.contains_key(&device);
+            if due.is_none() || (due == Some(false) && !ours && !timed) {
                 continue;
+            }
+            let Some(active) = is_active(client, &device).await else {
+                continue; // device offline
             };
-            let due = if settings.enabled {
-                settings.schedule.due(now_s())
-            } else {
-                Some(false)
-            };
-            match due {
-                None => {} // manual: hands off
-                Some(true) => {
-                    let Some(active) = is_active(client, &device).await else {
-                        continue; // device offline
-                    };
-                    let changed = self
-                        .started
-                        .get(&device)
-                        .is_some_and(|c| *c != settings.config);
-                    if (!active || changed) && start(client, &device, &settings.config).await {
+            let changed = self
+                .started
+                .get(&device)
+                .is_some_and(|c| *c != settings.config);
+            match decide(due, timed, active, ours, changed) {
+                Action::Start => {
+                    if start(client, &device, &settings.config).await {
                         tracing::info!(device, "survey started by schedule");
                         self.started.insert(device, settings.config);
                     }
                 }
-                Some(false) if self.started.remove(&device).is_some() => {
+                Action::Stop => {
                     let _ = control(client, &device, "stop", &json!({"v": 1})).await;
                     tracing::info!(device, "survey stopped by schedule");
+                    self.started.remove(&device);
                 }
-                Some(false) => {}
+                Action::Nothing => {
+                    if due == Some(false) {
+                        self.started.remove(&device);
+                    }
+                }
             }
         }
         self.started.retain(|d, _| seen.contains(d));
@@ -253,10 +294,7 @@ pub async fn run(
                     continue;
                 }
                 match superhet_db::survey::ingest(&pool, device, &report).await {
-                    Ok(found) if report.phase == Phase::Watch && !found.is_empty() => {
-                        announce_new(&pool, &client, device, &found).await;
-                    }
-                    Ok(_) => {}
+                    Ok(found) => announce_new(&pool, &client, device, &found).await,
                     Err(err) => tracing::warn!(device, %err, "storing a survey report failed"),
                 }
             }
@@ -291,6 +329,7 @@ mod tests {
                 confidence: 0.85,
                 peak_db: -41.5,
                 ts_ms: 1_760_000_000_000,
+                announce: true,
             },
         );
         assert_eq!(event.source, SOURCE);
@@ -307,6 +346,24 @@ mod tests {
         // The context a notification rule sees: `data` is the meta object.
         let ctx = superhet_notify::rule::context(&json!({"meta": event.meta}));
         assert_eq!(ctx["data"]["class"], "pocsag");
+    }
+
+    #[test]
+    fn a_timed_schedule_stops_surveys_this_worker_did_not_start() {
+        // After a console Start or a worker restart: active, not ours, outside the window.
+        assert_eq!(decide(Some(false), true, true, false, false), Action::Stop);
+        // Without windows only what the worker started is stopped.
+        assert_eq!(
+            decide(Some(false), false, true, false, false),
+            Action::Nothing
+        );
+        assert_eq!(decide(Some(false), false, true, true, false), Action::Stop);
+        assert_eq!(decide(None, false, true, true, false), Action::Nothing);
+        assert_eq!(decide(Some(true), true, false, false, false), Action::Start);
+        assert_eq!(
+            decide(Some(true), true, true, false, false),
+            Action::Nothing
+        );
     }
 
     #[test]

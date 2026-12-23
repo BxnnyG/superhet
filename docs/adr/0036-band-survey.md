@@ -122,7 +122,9 @@ practice (ADR-0011, ADR-0023), and one stick serves everybody.
   finish, a "what changed" view (new channels; channels that went silent although their hop was
   long-watched since), the survey export brought to the level of the decoder history export (JSON
   Lines, semicolon CSV, BOM, audit, export cap), `survey.new-channel` decoder events for notification
-  rules (only for channels found during the long watch; the discovery sweep is the baseline), and
+  rules (only for channels found during the long watch of a hop that already had a complete one, and
+  not overlapping a known channel; schedules store an IANA zone, a Start outside the windows is a
+  one-hour override), and
   "Add to bookmarks / scanner list" from a channel. Review of the probe runner: a decoder that stopped
   reading its input could block the probe thread past its time box (now: writer thread per decoder,
   kill at the deadline, kill on drop), an output line without line break grew without bound (now: 4 KiB

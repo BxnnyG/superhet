@@ -18,7 +18,15 @@ import {
   type SurveyChannel,
   type SurveyHop,
 } from "./api";
-import { bookmarkFor, createScannerList, digitalProtocolOf, listName } from "./bookmarks";
+import type { SurveySettings } from "./api";
+import { SettingsCard } from "./SettingsCard";
+import {
+  addChannel,
+  bookmarkFor,
+  createScannerList,
+  digitalProtocolOf,
+  listName,
+} from "./bookmarks";
 import {
   daysText,
   formatMhz,
@@ -152,7 +160,7 @@ describe("schedule and pass helpers", () => {
     const pass = status?.pass;
     expect(pass).toBeTruthy();
     if (!pass) return;
-    expect(passText(pass)).toMatch(/^Round 3: 12 of 40 hops, about 1.5 h left, done around /);
+    expect(passText(pass)).toMatch(/^Round 3: 12 of 40 hops, estimated 1.5 h left, done around /);
     expect(passProgress(pass)).toBeCloseTo(0.3);
     expect(passText({ ...pass, etaMs: null })).toMatch(/waiting for the device/);
     expect(sinceOf("pass", 500, 10_000)).toBe(500);
@@ -359,6 +367,7 @@ function mount() {
     create: vi.fn().mockResolvedValue(undefined),
     update: vi.fn().mockResolvedValue(undefined),
     bulk: vi.fn().mockImplementation((items: unknown[]) => Promise.resolve(items.length)),
+    listGroups: vi.fn().mockResolvedValue([]),
     createGroup: vi.fn().mockResolvedValue({ id: "g1", name: "x", position: 0 }),
   };
   render(
@@ -383,7 +392,9 @@ describe("SurveySection", () => {
       "aria-valuenow",
       "25",
     );
-    expect(screen.getByText(/Discovery sweep: 1 of 4 hops, about 9 s left/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Discovery sweep: 1 of 4 hops, estimated 9 s left/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/one long-dwell round/i)).toBeInTheDocument();
     expect(screen.getByText(/Checking 466\.075 MHz with multimon-ng/)).toBeInTheDocument();
     expect(screen.getAllByText(/about 2 h/).length).toBeGreaterThan(0);
@@ -511,6 +522,7 @@ describe("scanner list from survey channels", () => {
     };
     const bookmarks = {
       list: vi.fn().mockResolvedValue([existing]),
+      listGroups: vi.fn().mockResolvedValue([]),
       createGroup: vi.fn().mockResolvedValue({ id: "g1", name: "n", position: 0 }),
       bulk: vi.fn().mockImplementation((items: unknown[]) => Promise.resolve(items.length)),
       update: vi.fn().mockResolvedValue(undefined),
@@ -533,5 +545,102 @@ describe("scanner list from survey channels", () => {
     const none = await createScannerList(survey, bookmarks, "dev0", {}, "Survey: y");
     expect(none).toMatchObject({ added: 0, skipped: 1 });
     expect(bookmarks.createGroup).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("review regressions", () => {
+  const settingsOf = (schedule: object) => parseSettings({ enabled: true, schedule });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const offset = -new Date().getTimezoneOffset();
+
+  it("saves a schedule whose offset went stale, with the zone", () => {
+    const onSave = vi.fn<(s: SurveySettings) => void>();
+    const stale = settingsOf({
+      kind: "nightly",
+      start_hour: 1,
+      end_hour: 5,
+      utc_offset_min: offset + 60,
+    });
+    render(<SettingsCard settings={stale} saving={false} onSave={onSave} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(onSave.mock.calls[0]?.[0].schedule).toMatchObject({
+      utcOffsetMin: offset,
+      timeZone: zone,
+    });
+  });
+
+  it("keeps the remaining window after removing the first one, and takes a whole day", () => {
+    const onSave = vi.fn<(s: SurveySettings) => void>();
+    const two = settingsOf({
+      kind: "windows",
+      windows: [
+        { days: 127, start_min: 60, end_min: 120 },
+        { days: 127, start_min: 600, end_min: 660 },
+      ],
+      utc_offset_min: offset,
+      time_zone: zone,
+    });
+    render(<SettingsCard settings={two} saving={false} onSave={onSave} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove window 1" }));
+    const from = screen.getByLabelText<HTMLInputElement>("From");
+    const until = screen.getByLabelText<HTMLInputElement>("Until");
+    expect([from.value, until.value]).toEqual(["10:00", "11:00"]);
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(onSave.mock.calls[0]?.[0].schedule).toMatchObject({
+      windows: [{ days: 127, startMin: 600, endMin: 660 }],
+    });
+    fireEvent.change(from, { target: { value: "00:00" } });
+    fireEvent.blur(from);
+    fireEvent.change(until, { target: { value: "00:00" } });
+    fireEvent.blur(until);
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(onSave.mock.calls[1]?.[0].schedule).toMatchObject({
+      windows: [{ days: 127, startMin: 0, endMin: 1440 }],
+    });
+  });
+
+  const saved = (c: SurveyChannel, over: Partial<Bookmark> = {}): Bookmark => ({
+    ...bookmarkFor(c),
+    id: "old",
+    createdMs: 0,
+    updatedMs: 0,
+    ...over,
+  });
+  const api = (existing: Bookmark[]) => ({
+    list: vi.fn().mockResolvedValue(existing),
+    listGroups: vi.fn().mockResolvedValue([{ id: "g7", name: "Survey: x", position: 0 }]),
+    createGroup: vi.fn(),
+    create: vi.fn().mockResolvedValue(undefined),
+    bulk: vi.fn().mockImplementation((items: unknown[]) => Promise.resolve(items.length)),
+    update: vi.fn().mockResolvedValue(undefined),
+  });
+  const surveyOf = (...channels: SurveyChannel[]) =>
+    ({
+      channels: vi.fn().mockResolvedValue({ total: channels.length, channels }),
+    }) as unknown as SurveyApi;
+
+  it("does not duplicate a bookmark when the survey refined the frequency", async () => {
+    const before = channel({ freqHz: 466_075_000 });
+    const refined = channel({ freqHz: 466_076_400 });
+    const bookmarks = api([saved(before)]);
+    const asApi = bookmarks as unknown as BookmarkApi;
+    expect(await addChannel(asApi, refined, false)).toBe("exists");
+    expect(bookmarks.create).not.toHaveBeenCalled();
+    // The neighbour channel is another one.
+    expect(await addChannel(asApi, channel({ freqHz: 466_087_500 }), false)).toBe("added");
+  });
+
+  it("reuses the group of the same name and creates none without new channels", async () => {
+    const known = channel({ id: 1, freqHz: 466_075_000 });
+    const added = channel({ id: 2, freqHz: 466_200_000 });
+    const bookmarks = api([saved(known)]);
+    const asApi = bookmarks as unknown as BookmarkApi;
+    const flagOnly = await createScannerList(surveyOf(known), asApi, "dev0", {}, "Survey: x");
+    expect(flagOnly).toMatchObject({ added: 0, flagged: 1, groupName: null });
+    expect(bookmarks.listGroups).not.toHaveBeenCalled();
+    const rerun = await createScannerList(surveyOf(added), asApi, "dev0", {}, "Survey: x");
+    expect(rerun).toMatchObject({ added: 1, groupName: "Survey: x", reused: true });
+    expect(bookmarks.createGroup).not.toHaveBeenCalled();
+    expect(bookmarks.bulk.mock.calls[0]?.[0]).toMatchObject([{ groupId: "g7" }]);
   });
 });

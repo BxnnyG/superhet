@@ -174,11 +174,16 @@ pub fn discovery_progress(hops: &[Hop], cfg: &Config, disc_next: usize) -> PassP
 /// Progress of the watch round that began at `pass_started_ms`: a hop is done once it was
 /// watched at or after that time.
 #[must_use]
-pub fn watch_progress(hops: &[Hop], states: &[HopState], pass_started_ms: u64) -> PassProgress {
+pub fn watch_progress(
+    hops: &[Hop],
+    states: &[HopState],
+    pass_started_ms: u64,
+    current: Option<usize>,
+) -> PassProgress {
     let mut done = 0;
     let mut remaining_s = 0.0;
-    for (hop, state) in hops.iter().zip(states) {
-        if state.last_watched_ms.is_some_and(|t| t >= pass_started_ms) {
+    for (i, (hop, state)) in hops.iter().zip(states).enumerate() {
+        if current != Some(i) && state.last_watched_ms.is_some_and(|t| t >= pass_started_ms) {
             done += 1;
         } else {
             remaining_s += f64::from(hop.watch_dwell_s) + SETTLE_S;
@@ -248,7 +253,9 @@ mod tests {
         states[0].last_watched_ms = Some(500); // before the pass
         states[1].last_watched_ms = Some(1_500);
         states[2].last_watched_ms = Some(1_000); // exactly at the start counts
-        let p = watch_progress(&hops, &states, 1_000);
+        let p = watch_progress(&hops, &states, 1_000, Some(1));
+        assert_eq!(p.done, 1, "the hop in progress is not done");
+        let p = watch_progress(&hops, &states, 1_000, None);
         assert_eq!(p.done, 2);
         let rest: f64 = hops
             .iter()

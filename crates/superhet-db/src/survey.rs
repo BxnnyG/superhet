@@ -133,6 +133,9 @@ pub struct NewChannel {
     pub peak_db: f32,
     /// Report time, unix milliseconds.
     pub ts_ms: i64,
+    /// News worth a notification: found by a long watch of a hop that already had a complete
+    /// one, and not overlapping a channel the map already knew.
+    pub announce: bool,
 }
 
 /// Fold one report of the daemon into the tables. Returns the channels the report created.
@@ -152,6 +155,17 @@ pub async fn ingest(
     let lo = i64::try_from(report.hop.lo_hz).unwrap_or(i64::MAX);
     let hi = i64::try_from(report.hop.hi_hz).unwrap_or(i64::MAX);
     let watch = report.phase == Phase::Watch;
+
+    let center = i64::try_from(report.hop.center_hz).unwrap_or(i64::MAX);
+    let baselined: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT last_full_watch IS NOT NULL FROM superhet.survey_hops \
+         WHERE device = $1 AND center_hz = $2",
+    )
+    .bind(device)
+    .bind(center)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(false);
 
     sqlx::query(
         "INSERT INTO superhet.survey_hops (device, center_hz, lo_hz, hi_hz, discovery_s, watched_s, \
@@ -177,6 +191,19 @@ pub async fn ingest(
     .bind(watch)
     .execute(&mut *tx)
     .await?;
+
+    if watch && report.full {
+        sqlx::query(
+            "UPDATE superhet.survey_hops \
+             SET last_full_watch = to_timestamp($3::double precision / 1000.0) \
+             WHERE device = $1 AND center_hz = $2",
+        )
+        .bind(device)
+        .bind(center)
+        .bind(ts_ms as f64)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     for block in blocks_of(lo, hi) {
         sqlx::query(
@@ -255,7 +282,8 @@ pub async fn ingest(
 
     let mut created = Vec::new();
     for d in &report.detections {
-        if let Some(new) = fold_channel(&mut tx, device, ts_ms, observed, hod, dow, d).await? {
+        if let Some(mut new) = fold_channel(&mut tx, device, ts_ms, observed, hod, dow, d).await? {
+            new.announce &= watch && baselined;
             created.push(new);
         }
     }
@@ -355,6 +383,19 @@ async fn fold_channel(
             clipped: false,
         };
         let c = classify(&features);
+        // The same transmitter measured a bit off or wider must not be announced again: it
+        // makes its own row, but overlaps one that is known.
+        let bw = i64::from(d.bw_hz);
+        let overlaps: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM superhet.survey_channels \
+             WHERE device = $1 AND freq_hz BETWEEN $2 - 5000000 AND $2 + 5000000 \
+               AND abs(freq_hz - $2) * 2 < bandwidth_hz + $3)",
+        )
+        .bind(device)
+        .bind(freq)
+        .bind(bw)
+        .fetch_one(&mut **tx)
+        .await?;
         let id = insert_channel(tx, device, ts, hit_s, hod, dow, bucket, d, &c).await?;
         return Ok(Some(NewChannel {
             id,
@@ -365,6 +406,7 @@ async fn fold_channel(
             confidence: c.confidence,
             peak_db: d.peak_db,
             ts_ms,
+            announce: !overlaps,
         }));
     };
 
@@ -712,12 +754,19 @@ pub async fn channels(
     Ok((list, total))
 }
 
+/// Oldest "last seen" that still counts as "went silent".
+fn silent_after(since_ms: i64, now_ms: i64) -> i64 {
+    let period = now_ms.saturating_sub(since_ms).max(0);
+    since_ms.saturating_sub(period.saturating_mul(3).max(86_400_000))
+}
+
 /// Channels that appeared and channels that went quiet since `since_ms`, for the "what changed"
 /// view.
 ///
-/// New: first seen at or after `since_ms`. Gone silent: last seen before `since_ms` (and known
-/// before it) although the hop that covers the channel was watched with a long dwell since then,
-/// so the silence was observed and is not just a gap in the survey. At most `limit` rows each,
+/// New: first seen at or after `since_ms`. Gone silent: last seen before `since_ms`, but recently
+/// (within three times the asked period, at least a day, so long-dead channels do not pile up),
+/// although a hop covering it had a complete long dwell since then, so the silence was observed
+/// and is not just a gap in the survey. At most `limit` rows each,
 /// newest change first.
 ///
 /// # Errors
@@ -726,6 +775,7 @@ pub async fn changes(
     pool: &PgPool,
     device: &str,
     since_ms: i64,
+    now_ms: i64,
     limit: i64,
 ) -> Result<(Vec<Value>, Vec<Value>), Error> {
     let limit = limit.clamp(1, 1000);
@@ -744,15 +794,17 @@ pub async fn changes(
         "{CHANNEL_SELECT} WHERE c.device = $1 \
            AND c.first_seen < to_timestamp($2::double precision / 1000.0) \
            AND c.last_seen < to_timestamp($2::double precision / 1000.0) \
+           AND c.last_seen >= to_timestamp($4::double precision / 1000.0) \
            AND EXISTS (SELECT 1 FROM superhet.survey_hops h \
                        WHERE h.device = c.device AND c.freq_hz BETWEEN h.lo_hz AND h.hi_hz \
-                         AND h.last_watched >= to_timestamp($2::double precision / 1000.0)) \
+                         AND h.last_full_watch >= to_timestamp($2::double precision / 1000.0)) \
          ORDER BY c.last_seen DESC, c.id DESC LIMIT $3"
     );
     let silent = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(device)
         .bind(since_ms as f64)
         .bind(limit)
+        .bind(silent_after(since_ms, now_ms) as f64)
         .fetch_all(pool)
         .await?;
     let json = |rows: &[PgRow]| {

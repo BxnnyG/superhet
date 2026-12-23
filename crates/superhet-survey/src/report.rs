@@ -40,6 +40,9 @@ pub struct Report {
     pub phase: Phase,
     /// The hop.
     pub hop: HopInfo,
+    /// The last report of a long dwell that ran its full time (not cut by a yield).
+    #[serde(default)]
+    pub full: bool,
     /// Seconds actually observed.
     pub observed_s: f32,
     /// Frames evaluated.

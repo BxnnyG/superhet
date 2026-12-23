@@ -5,7 +5,6 @@ import type { BookmarkApi } from "../bookmarks/api";
 import {
   DIGITAL_PROTOCOLS,
   NAME_MAX,
-  findSameChannel,
   newInput,
   type Bookmark,
   type BookmarkInput,
@@ -66,6 +65,40 @@ export function bookmarkFor(
   });
 }
 
+/** How far apart two measurements of one channel may lie. */
+function toleranceHz(c: SurveyChannel): number {
+  const widths = [c.bandwidthHz, c.suggest.bandwidthHz].filter(
+    (w): w is number => w !== null && w > 0,
+  );
+  const narrowest = widths.length === 0 ? 0 : Math.min(...widths);
+  return Math.min(100_000, Math.max(500, narrowest / 2));
+}
+
+/**
+ * The bookmark that already stands for a survey channel. The survey refines a frequency over time,
+ * so it matches within a tolerance from the bandwidth: same mode and digital mode, or a bookmark
+ * the survey made itself (its class may have been refined since). The nearest one wins.
+ */
+export function findChannelBookmark(
+  existing: readonly Bookmark[],
+  c: SurveyChannel,
+): Bookmark | null {
+  const input = bookmarkFor(c);
+  const tolerance = toleranceHz(c);
+  let best: Bookmark | null = null;
+  for (const b of existing) {
+    const off = Math.abs(b.freqHz - input.freqHz);
+    const sameKind =
+      b.tags.includes("survey") ||
+      (b.mode === input.mode &&
+        (b.digital?.protocol ?? null) === (input.digital?.protocol ?? null));
+    if (off <= tolerance && sameKind && (best === null || off < Math.abs(best.freqHz - c.freqHz))) {
+      best = b;
+    }
+  }
+  return best;
+}
+
 export type AddResult = "added" | "updated" | "exists";
 
 /**
@@ -78,7 +111,7 @@ export async function addChannel(
   scan: boolean,
 ): Promise<AddResult> {
   const input = bookmarkFor(c, { scan });
-  const same = findSameChannel(await bookmarks.list(), input);
+  const same = findChannelBookmark(await bookmarks.list(), c);
   if (same === null) {
     await bookmarks.create(input);
     return "added";
@@ -93,7 +126,7 @@ export async function addChannel(
 export interface ListResult {
   /** Channels the survey query matched. */
   matched: number;
-  /** New bookmarks in the new group. */
+  /** New bookmarks in the group. */
   added: number;
   /** Existing bookmarks that only got the scanner flag. */
   flagged: number;
@@ -101,7 +134,10 @@ export interface ListResult {
   already: number;
   /** No listening mode (TETRA, ADS-B, ...): a scanner cannot tune them. */
   skipped: number;
-  groupName: string;
+  /** The group the new bookmarks went into; null when there were none to add. */
+  groupName: string | null;
+  /** The group existed before (a rerun the same day). */
+  reused: boolean;
 }
 
 /** Most channels a bulk list takes (the scanner's own limit is 2000 channels per list). */
@@ -109,8 +145,8 @@ export const LIST_MAX = 2000;
 
 /**
  * A scanner list from every channel that matches `query` (for example confirmed POCSAG): the
- * channels become bookmarks flagged for scanning in a new group, existing bookmarks of the same
- * channel are flagged instead of duplicated.
+ * new ones become bookmarks flagged for scanning in the group `name` (reused if it exists),
+ * existing bookmarks of the same channel are flagged instead of duplicated.
  */
 export async function createScannerList(
   survey: SurveyApi,
@@ -138,21 +174,29 @@ export async function createScannerList(
     flagged: 0,
     already: 0,
     skipped: channels.length - usable.length,
-    groupName: name,
+    groupName: null,
+    reused: false,
   };
   if (usable.length === 0) return result;
   const existing = await bookmarks.list();
-  const group = await bookmarks.createGroup(name);
   const fresh: BookmarkInput[] = [];
   const toFlag: Bookmark[] = [];
   for (const c of usable) {
-    const input = bookmarkFor(c, { scan: true, groupId: group.id });
-    const same = findSameChannel([...existing, ...fresh.map(asBookmark)], input);
-    if (same === null) fresh.push(input);
-    else if (same.scan.include) result.already += 1;
-    else toFlag.push(same);
+    const same = findChannelBookmark([...existing, ...fresh.map(asBookmark)], c);
+    if (same === null) fresh.push(bookmarkFor(c, { scan: true }));
+    else if (same.scan.include || same.id === "") result.already += 1;
+    else if (!toFlag.includes(same)) toFlag.push(same);
   }
-  if (fresh.length > 0) result.added = await bookmarks.bulk(fresh, false);
+  if (fresh.length > 0) {
+    const found = (await bookmarks.listGroups()).find((g) => g.name === name);
+    const group = found ?? (await bookmarks.createGroup(name));
+    result.groupName = name;
+    result.reused = found !== undefined;
+    result.added = await bookmarks.bulk(
+      fresh.map((input) => ({ ...input, groupId: group.id })),
+      false,
+    );
+  }
   for (const b of toFlag) {
     await bookmarks.update(b.id, { scan: { ...b.scan, include: true } });
     result.flagged += 1;
@@ -165,7 +209,7 @@ function asBookmark(input: BookmarkInput): Bookmark {
   return { ...input, id: "", createdMs: 0, updatedMs: 0 };
 }
 
-/** Name of the group a bulk list creates, e.g. "Survey: POCSAG, TETRA (2026-12-22)". */
+/** Name of the group of a bulk list, e.g. "Survey: POCSAG, TETRA (2026-12-22)". */
 export function listName(classes: readonly string[], now: Date): string {
   const what =
     classes.length === 0 ? "all channels" : classes.map((c) => c.toUpperCase()).join(", ");

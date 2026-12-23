@@ -26,6 +26,7 @@ fn report(ts_ms: u64, phase: Phase, observed_s: f32, detections: Vec<Detection>)
         v: VERSION,
         ts_ms,
         phase,
+        full: phase == Phase::Watch,
         hop: HopInfo {
             center_hz: 466_000_000,
             lo_hz: 465_040_000,
@@ -404,7 +405,7 @@ async fn ingest_reports_new_channels_and_the_changes_view_tells_new_from_silent(
     // Since 30 minutes after the start: B is new. A was seen in the watch after that, so it did
     // not go silent.
     let since = i64::try_from(t0 + hour / 2).expect("ms");
-    let (new, silent) = survey::changes(&pool, dev, since, 50)
+    let (new, silent) = survey::changes(&pool, dev, since, since + 3_600_000, 50)
         .await
         .expect("changes");
     assert_eq!(new.len(), 1);
@@ -426,7 +427,7 @@ async fn ingest_reports_new_channels_and_the_changes_view_tells_new_from_silent(
     .expect("ingest later");
     assert!(created.is_empty());
     let since = i64::try_from(t0 + 2 * hour).expect("ms");
-    let (new, silent) = survey::changes(&pool, dev, since, 50)
+    let (new, silent) = survey::changes(&pool, dev, since, since + 3_600_000, 50)
         .await
         .expect("changes");
     assert!(new.is_empty());
@@ -435,7 +436,7 @@ async fn ingest_reports_new_channels_and_the_changes_view_tells_new_from_silent(
 
     // Not watched since: silence that was not observed is not reported.
     let since = i64::try_from(t0 + 4 * hour).expect("ms");
-    let (new, silent) = survey::changes(&pool, dev, since, 50)
+    let (new, silent) = survey::changes(&pool, dev, since, since + 3_600_000, 50)
         .await
         .expect("changes");
     assert!(new.is_empty() && silent.is_empty());
@@ -462,5 +463,62 @@ async fn ingest_reports_new_channels_and_the_changes_view_tells_new_from_silent(
     assert_eq!(total, 1);
     assert_eq!(confirmed[0]["freq_hz"], 466_075_000);
     assert_eq!(confirmed[0]["confirmed"], true);
+    survey::clear(&pool, dev).await.expect("clear");
+}
+
+#[tokio::test]
+async fn only_news_is_announced_and_long_dead_channels_are_not_silent() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping database integration test");
+        return;
+    };
+    let pool = superhet_db::connect(&url).await.expect("connect");
+    superhet_db::migrate(&pool).await.expect("migrate");
+    let dev = "survey-baseline-test";
+    survey::clear(&pool, dev).await.expect("clear");
+    let t0 = 1_700_000_000_000u64;
+    let day = 86_400_000u64;
+    let watch = |ts, full, detections| {
+        let mut r = report(ts, Phase::Watch, 60.0, detections);
+        r.full = full;
+        r
+    };
+    let one = |f, bw| vec![detection(f, bw, 0.3, false)];
+
+    // The first long dwell of a hop is the baseline, its interval reports included.
+    for (ts, full, f) in [(t0, false, 466_075_000), (t0 + 1000, true, 466_200_000)] {
+        let new = survey::ingest(&pool, dev, &watch(ts, full, one(f, 12_000)))
+            .await
+            .expect("baseline");
+        assert_eq!(new.len(), 1);
+        assert!(!new[0].announce, "{new:?}");
+    }
+    let new = survey::ingest(
+        &pool,
+        dev,
+        &watch(t0 + 2000, true, one(466_500_000, 12_000)),
+    )
+    .await
+    .expect("news");
+    assert!(new[0].announce);
+    // Measured wider and a bit off, it gets a row of its own but is no news.
+    let again = survey::ingest(
+        &pool,
+        dev,
+        &watch(t0 + 3000, true, one(466_508_000, 60_000)),
+    )
+    .await
+    .expect("again");
+    assert!(again.iter().all(|c| !c.announce), "{again:?}");
+
+    // Ten days later the hop is watched: nothing last seen ten days before the asked hour counts.
+    survey::ingest(&pool, dev, &watch(t0 + 10 * day, true, Vec::new()))
+        .await
+        .expect("later");
+    let since = i64::try_from(t0 + 10 * day - 3_600_000).expect("ms");
+    let (_, silent) = survey::changes(&pool, dev, since, since + 3_600_000, 50)
+        .await
+        .expect("changes");
+    assert!(silent.is_empty(), "{silent:?}");
     survey::clear(&pool, dev).await.expect("clear");
 }

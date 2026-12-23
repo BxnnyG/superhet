@@ -51,6 +51,10 @@ pub enum Schedule {
         end_hour: u8,
         /// Local time minus UTC, minutes (the daemon has no time zone database).
         utc_offset_min: i32,
+        /// IANA time zone (`Europe/Berlin`). When set, the worker resolves the offset of the day
+        /// from it, so the window follows daylight saving time; `utc_offset_min` is the fallback.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
     /// Only inside weekly time windows (several per day or per weekday are fine).
     Windows {
@@ -58,21 +62,52 @@ pub enum Schedule {
         windows: Vec<Window>,
         /// Local time minus UTC, minutes.
         utc_offset_min: i32,
+        /// IANA time zone (`Europe/Berlin`). When set, the worker resolves the offset of the day
+        /// from it, so the window follows daylight saving time; `utc_offset_min` is the fallback.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
     /// Only started and stopped by hand.
     Manual,
 }
 
 impl Schedule {
+    /// The IANA zone of a timed schedule.
+    #[must_use]
+    pub fn time_zone(&self) -> Option<&str> {
+        match self {
+            Self::Nightly { time_zone, .. } | Self::Windows { time_zone, .. } => {
+                time_zone.as_deref()
+            }
+            Self::Continuous | Self::Manual => None,
+        }
+    }
+
+    /// Whether the schedule has time windows (nightly or weekly).
+    #[must_use]
+    pub fn is_timed(&self) -> bool {
+        matches!(self, Self::Nightly { .. } | Self::Windows { .. })
+    }
+
     /// Check the hours and the offset.
     ///
     /// # Errors
     /// A message naming the bad field.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(zone) = self.time_zone()
+            && (zone.is_empty()
+                || zone.len() > 64
+                || !zone
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b)))
+        {
+            return Err("time_zone must be an IANA name like Europe/Berlin".into());
+        }
         if let Self::Nightly {
             start_hour,
             end_hour,
             utc_offset_min,
+            ..
         } = *self
         {
             if start_hour > 23 || end_hour > 23 {
@@ -88,6 +123,7 @@ impl Schedule {
         if let Self::Windows {
             windows,
             utc_offset_min,
+            ..
         } = self
         {
             if windows.is_empty() || windows.len() > MAX_WINDOWS {
@@ -112,14 +148,21 @@ impl Schedule {
     /// nothing starts or stops it automatically.
     #[must_use]
     pub fn due(&self, unix_s: i64) -> Option<bool> {
+        self.due_at(unix_s, None)
+    }
+
+    /// Like [`Self::due`], with the offset the time zone has now (minutes), if it was resolved.
+    #[must_use]
+    pub fn due_at(&self, unix_s: i64, zone_offset_min: Option<i32>) -> Option<bool> {
         match self {
             Self::Continuous => Some(true),
             Self::Manual => None,
             Self::Windows {
                 windows,
                 utc_offset_min,
+                ..
             } => {
-                let local = unix_s + i64::from(*utc_offset_min) * 60;
+                let local = unix_s + i64::from(zone_offset_min.unwrap_or(*utc_offset_min)) * 60;
                 // 1970-01-01 was a Thursday (3 with Monday = 0).
                 let weekday =
                     u8::try_from((local.div_euclid(86_400) + 3).rem_euclid(7)).unwrap_or(0);
@@ -130,8 +173,9 @@ impl Schedule {
                 start_hour,
                 end_hour,
                 utc_offset_min,
+                ..
             } => {
-                let local = unix_s + i64::from(*utc_offset_min) * 60;
+                let local = unix_s + i64::from(zone_offset_min.unwrap_or(*utc_offset_min)) * 60;
                 let hour = u8::try_from(local.rem_euclid(86_400) / 3_600).unwrap_or(0);
                 Some(if start_hour < end_hour {
                     (*start_hour..*end_hour).contains(&hour)
@@ -153,6 +197,7 @@ mod tests {
             start_hour: 22,
             end_hour: 6,
             utc_offset_min: 60,
+            time_zone: None,
         };
         // 2026-01-01 00:00 UTC is 01:00 local.
         let midnight = 1_767_225_600;
@@ -184,6 +229,7 @@ mod tests {
                 },
             ],
             utc_offset_min: 0,
+            time_zone: None,
         };
         assert!(s.validate().is_ok());
         assert_eq!(s.due(monday + 12 * 3600 + 60), Some(true));
@@ -203,6 +249,7 @@ mod tests {
                 end_min: 120,
             }],
             utc_offset_min: 120,
+            time_zone: None,
         };
         assert_eq!(shifted.due(monday + 23 * 3600 + 30 * 60), Some(true));
     }
@@ -216,6 +263,7 @@ mod tests {
                 end_min,
             }],
             utc_offset_min: 0,
+            time_zone: None,
         };
         assert!(w(1, 0, 60).validate().is_ok());
         assert!(w(0, 0, 60).validate().is_err());
@@ -226,6 +274,7 @@ mod tests {
         let empty = Schedule::Windows {
             windows: Vec::new(),
             utc_offset_min: 0,
+            time_zone: None,
         };
         assert!(empty.validate().is_err());
     }
@@ -236,8 +285,34 @@ mod tests {
             start_hour: 3,
             end_hour: 3,
             utc_offset_min: 0,
+            time_zone: None,
         };
         assert!(bad.validate().is_err());
         assert!(Schedule::Continuous.validate().is_ok());
+    }
+
+    #[test]
+    fn the_resolved_zone_offset_wins_over_the_stored_one() {
+        // Saved in summer (UTC+2); in winter the zone is UTC+1.
+        let s = Schedule::Windows {
+            windows: vec![Window {
+                days: ALL_DAYS,
+                start_min: 22 * 60,
+                end_min: 23 * 60,
+            }],
+            utc_offset_min: 120,
+            time_zone: Some("Europe/Berlin".into()),
+        };
+        assert!(s.validate().is_ok());
+        let day = 1_767_571_200; // 2026-01-05 00:00 UTC
+        assert_eq!(s.due_at(day + 21 * 3600 + 60, Some(60)), Some(true)); // 22:01 CET
+        assert_eq!(s.due_at(day + 20 * 3600 + 60, Some(60)), Some(false));
+        let bad = Schedule::Nightly {
+            start_hour: 1,
+            end_hour: 2,
+            utc_offset_min: 0,
+            time_zone: Some("x; drop".into()),
+        };
+        assert!(bad.validate().is_err());
     }
 }
