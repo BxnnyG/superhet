@@ -88,6 +88,10 @@ pub struct OidcSettings {
     /// the project id there) list more than one audience; OIDC Core 3.1.3.7 says a client
     /// rejects audiences it does not trust, so they have to be named here.
     pub trusted_audiences: Vec<String>,
+    /// Accept any further audience when the token's `azp` (authorized party) is this client.
+    /// ZITADEL adds the ids of every project the user has roles in, which change per user and
+    /// cannot be listed in advance; `azp` still proves the token was issued to Superhet.
+    pub accept_audiences_with_azp: bool,
 }
 
 impl Default for OidcSettings {
@@ -105,6 +109,7 @@ impl Default for OidcSettings {
             operator_groups: Vec::new(),
             listener_groups: Vec::new(),
             trusted_audiences: Vec::new(),
+            accept_audiences_with_azp: false,
             default_role: String::new(),
             auto_provision: false,
             link_by_email: false,
@@ -446,6 +451,7 @@ impl OidcEnv {
             }
             s.auto_provision = flag("SUPERHET_OIDC_AUTO_PROVISION");
             s.link_by_email = flag("SUPERHET_OIDC_LINK_BY_EMAIL");
+            s.accept_audiences_with_azp = flag("SUPERHET_OIDC_ACCEPT_AUDIENCES_WITH_AZP");
             if let Some(v) = var("SUPERHET_OIDC_SYNC_ROLES") {
                 s.sync_roles = truthy(&v);
             }
