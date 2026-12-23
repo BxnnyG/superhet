@@ -42,7 +42,11 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await new Promise((resolve) => idp.close(resolve));
+  // The api keeps its connection to the stub alive; close() alone would wait for it forever.
+  await new Promise((resolve) => {
+    idp.close(resolve);
+    idp.closeAllConnections();
+  });
 });
 
 async function signInAsAdmin(page: Page) {
