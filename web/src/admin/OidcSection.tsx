@@ -302,6 +302,15 @@ export function OidcSection({ api }: { api: AdminApi }) {
                   value={s.trustedAudiences}
                   onChange={(trustedAudiences) => update({ trustedAudiences })}
                 />
+                <Toggle
+                  label="Accept other audiences when the token was issued to this client (azp)"
+                  checked={s.acceptAudiencesWithAzp}
+                  onChange={(acceptAudiencesWithAzp) => update({ acceptAudiencesWithAzp })}
+                />
+                <p className="-mt-2 text-xs text-fg-subtle">
+                  For ZITADEL: it adds the IDs of every project the user has roles in. Tokens with
+                  extra audiences are then accepted only if their azp claim is this client ID.
+                </p>
                 <TextField
                   label="Public URL of this instance"
                   placeholder="https://sdr.example.org"
