@@ -288,8 +288,8 @@ pub fn run(program: &str, config: &Value, socket: &str) -> ExitCode {
     }
     shared.stopping.store(true, Ordering::SeqCst);
     drop(input);
-    let _ = writer.join();
-    // The tool ends when its input does; give it a moment, then make sure.
+    // The tool ends when its input does; give it a moment, then make sure. The writer is joined
+    // after that: it blocks for good while a tool that hangs does not read.
     let deadline = Instant::now() + Duration::from_secs(2);
     let status = loop {
         match child.try_wait() {
@@ -301,6 +301,7 @@ pub fn run(program: &str, config: &Value, socket: &str) -> ExitCode {
             }
         }
     };
+    let _ = writer.join();
     let _ = audio.join();
     let _ = lines.join();
     {

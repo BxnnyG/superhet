@@ -9,7 +9,8 @@ sine, stereo for DMR and auto, like `-o -`) go to stdout. Comment lines (#) are 
 tool stays silent.
 
 Environment: FAKE_DSD_TRANSCRIPT the transcript file (required), FAKE_DSD_DIE=1 to exit with status
-3 after the last step, FAKE_DSD_ARGS=<file> to record the command line.
+3 after the last step, FAKE_DSD_ARGS=<file> to record the command line, FAKE_DSD_DEAF=1 to never read
+stdin.
 """
 
 import math
@@ -35,6 +36,9 @@ die = os.environ.get("FAKE_DSD_DIE") == "1"
 no_audio = "null" in sys.argv
 
 FRAME_BYTES = 48000 * 2 * 40 // 1000  # 40 ms of input
+
+if os.environ.get("FAKE_DSD_DEAF") == "1":
+    time.sleep(3600)
 
 pending = b""
 done = 0

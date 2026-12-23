@@ -465,11 +465,12 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     }
     shared.stopping.store(true, Ordering::SeqCst);
     drop(input);
+    // Before joining the demodulator: it blocks for good while a decoder that hangs does not read.
+    let status = wait_or_kill(&mut child);
     let _ = demodulator.join();
     if let Ok(mut tx) = shared.voice_tx.lock() {
         *tx = None;
     }
-    let status = wait_or_kill(&mut child);
     for c in &mut codec_children {
         let _ = wait_or_kill(c);
     }
