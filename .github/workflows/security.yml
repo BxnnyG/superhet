@@ -1,0 +1,56 @@
+# Daily security check: new RustSec / npm advisories show up here before they break a PR.
+# On failure it opens (or comments on) one issue labelled `security`; Dependabot raises the
+# update PRs, and advisories without a fix get a reasoned exception in deny.toml.
+name: Security
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm audit (production and dev, high and above)
+        working-directory: web
+        run: pnpm audit --audit-level high
+
+  report:
+    needs: [advisories, npm-audit]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the security issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Daily security check failed"
+          num=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" -R "$REPO" -b "Still failing: $RUN_URL"
+          else
+            gh issue create -R "$REPO" -t "$title" -l security -b "New advisories or audit findings: $RUN_URL"
+          fi
