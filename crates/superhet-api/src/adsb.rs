@@ -567,19 +567,16 @@ async fn update_db(
         tokio::spawn(async move {
             let outcome = run_import(&task_state, &pool, file).await;
             let (action_outcome, details) = match &outcome {
-                Ok(message) => {
-                    task_state.set_job("done", message, true);
-                    (Outcome::Ok, json!({"source": origin, "result": message}))
-                }
+                Ok(message) => (Outcome::Ok, json!({"source": origin, "result": message})),
                 Err(err) => {
                     tracing::warn!(%err, "aircraft database import failed");
-                    task_state.set_job("failed", &err.to_string(), true);
                     (
                         Outcome::Error,
                         json!({"source": origin, "error": err.to_string()}),
                     )
                 }
             };
+            // Audit first: whoever sees the job finish can rely on the audit entry existing.
             task_state
                 .devices
                 .auth
@@ -592,6 +589,10 @@ async fn update_db(
                     details,
                 )
                 .await;
+            match &outcome {
+                Ok(message) => task_state.set_job("done", message, true),
+                Err(err) => task_state.set_job("failed", &err.to_string(), true),
+            }
         });
         Ok::<_, Box<Response>>(json(
             StatusCode::ACCEPTED,
