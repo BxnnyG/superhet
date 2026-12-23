@@ -127,12 +127,21 @@ test("instant replay plays and saves the buffered audio", async () => {
     })
     .toBe(200);
   await page.getByRole("button", { name: "Replay last 10 seconds" }).click();
-  const saved = await api("POST", "/api/v1/devices/dev1/vfos/1/replay/save", { seconds: 10 });
-  expect(saved.status, JSON.stringify(saved.body)).toBe(201);
-  expect(saved.body.source).toBe("replay");
-  expect(saved.body.duration_ms).toBeGreaterThan(500);
-  const gone = await api("DELETE", `/api/v1/recordings/${saved.body.id}`);
-  expect(gone.status).toBe(200);
+  // A 200 only says that some audio is buffered: on a busy host the daemon delivers it slower
+  // than real time. Save until the clip is long enough instead of assuming how full the ring is.
+  await expect
+    .poll(
+      async () => {
+        const saved = await api("POST", "/api/v1/devices/dev1/vfos/1/replay/save", { seconds: 10 });
+        expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+        expect(saved.body.source).toBe("replay");
+        const gone = await api("DELETE", `/api/v1/recordings/${saved.body.id}`);
+        expect(gone.status).toBe(200);
+        return saved.body.duration_ms as number;
+      },
+      { timeout: 45_000, intervals: [500, 1000, 2000] },
+    )
+    .toBeGreaterThan(500);
 });
 
 test("the C key and the button save the replay of all receivers as one group", async () => {
