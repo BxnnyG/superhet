@@ -8,6 +8,7 @@
 //! recordings of AIS, ACARS or VDL2 are committed.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -134,6 +135,55 @@ fn ais_event_interval_is_configurable() {
     let out = run_plugin("ais", "ais", &json!({"event_interval_s": 5}), b"");
     // Replayed in an instant, so the interval makes no difference here; the config is accepted.
     assert_eq!(out.events.len(), 4);
+}
+
+/// The fleet of the browser smoke test (tests/ais-fleet/fleet.py): every kind of station the vessel
+/// panel handles, with the dimensions, rate of turn and message types it shows.
+#[test]
+fn ais_fleet_of_the_vessel_panel() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 not found; skipping");
+        return;
+    }
+    let out = run_plugin("ais", "ais-fleet", &Value::Null, b"");
+    let of = |mmsi: u64| -> Vec<&Value> {
+        out.events
+            .iter()
+            .filter(|(_, d)| d["mmsi"] == mmsi)
+            .map(|(_, d)| d)
+            .collect()
+    };
+    // The cargo ship changes its ETA minute with every cycle: an event with a new position each time.
+    let ship = of(244_670_316);
+    assert!(ship.len() >= 3, "{} events", ship.len());
+    let lons: Vec<f64> = ship.iter().filter_map(|d| d["lon"].as_f64()).collect();
+    assert!(lons.windows(2).any(|w| w[0] != w[1]), "{lons:?}");
+    let last = ship.last().expect("events");
+    assert_eq!(last["name"], "EVER GIVEN");
+    assert_eq!(last["length_m"], 400);
+    assert_eq!(last["beam_m"], 58);
+    assert_eq!(
+        [
+            &last["dim_bow_m"],
+            &last["dim_stern_m"],
+            &last["dim_port_m"],
+            &last["dim_starboard_m"],
+        ],
+        [300, 100, 20, 38]
+    );
+    assert_eq!(last["msg_types"], json!([1, 5]));
+    assert!(last["messages"].as_u64().expect("messages") >= 4);
+    assert_eq!(last["heading_deg"], 268);
+    let rot = last["rot_deg_min"].as_f64().expect("rate of turn");
+    assert!((2.0..4.0).contains(&rot), "{rot}");
+    // The other kinds of station.
+    assert_eq!(of(211_000_002)[0]["status_text"], "Moored");
+    assert_eq!(of(211_123_456).last().expect("yacht")["class"], "B");
+    assert_eq!(of(211_123_456).last().expect("yacht")["dim_bow_m"], 8);
+    assert_eq!(of(992_111_001)[0]["aton_type_text"], "Port hand mark");
+    assert_eq!(of(2_111_000)[0]["class"], "base");
+    assert_eq!(of(111_211_001)[0]["class"], "sar");
+    assert_eq!(of(111_211_001)[0]["altitude_m"], 450);
 }
 
 #[test]

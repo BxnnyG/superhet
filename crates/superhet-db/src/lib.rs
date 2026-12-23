@@ -1,6 +1,7 @@
 //! PostgreSQL access layer shared by Superhet services.
 
 pub mod adsb;
+pub mod ais;
 pub mod audit;
 pub mod auth;
 pub mod bans;

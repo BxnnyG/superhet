@@ -26,16 +26,55 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
   Fields: `mmsi`, `class` (`A`, `B`, `base`, `aton`, `sar`), `name`, `callsign`, `imo`,
   `ship_type` and `ship_type_text` (or `aton_type`, `aton_type_text`), `status`, `status_text`,
   `lat`, `lon`, `sog_kn` and `sog_kmh`, `cog_deg`, `heading_deg`, `altitude_m` (SAR aircraft),
-  `destination`, `eta` (UTC, `MM-DD HH:MM`), `draught_m`, `length_m`, `beam_m`, `summary`.
+  `destination`, `eta` (UTC, `MM-DD HH:MM`), `draught_m`, `length_m`, `beam_m`, the antenna's
+  place in the hull `dim_bow_m`, `dim_stern_m`, `dim_port_m`, `dim_starboard_m` (AIS dimensions A,
+  B, C, D), `rot_deg_min` (rate of turn, positive to starboard), `msg_types` (AIS message types
+  heard since the decoder started), `messages` (messages decoded), `mothership_mmsi` (auxiliary
+  craft, MMSI 98xxxxxxx, instead of dimensions) and `summary`.
 - **Map and list.** In the output dock of the receiver, **List / Map**. The map has one symbol per
   vessel: an arrow in the heading (else the course) for vessels under way, a dot for vessels at
   rest, a diamond for aids to navigation, a square for base stations, a small aircraft for SAR
   aircraft; the colour is the ship type (cargo, tanker, passenger, fishing, sailing, pleasure,
   tug, high-speed, special, other). Each vessel has a track of its last positions, a label with
-  its name from zoom level 10 on, and fades after 10 minutes without a report. The list beside it
-  can be searched by name, MMSI, callsign, IMO number or destination; picking a vessel shows its
-  details with the speed in **knots and km/h**, course, heading, status, destination, ETA,
-  draught, size and an OpenStreetMap link. Vessels not heard for 3 hours leave the view.
+  its name from zoom level 10 on, and fades after 10 minutes without a report. Vessels not heard
+  for 3 hours leave the view. **Map** opens the view full screen like the ADS-B view (the dock is too small for the panel); Escape or the close button folds it into the dock's small map, **Expand** opens it again.
+- **Vessel list.** Search by name, MMSI, callsign, IMO number or destination; filter by type
+  (cargo, tanker, ...; the counts are in the select) and by **under way** or **moored or
+  anchored** (a status of "at anchor" or "moored" counts as moored whatever the speed); sort by
+  last heard, name or speed. Every row shows the flag, name, type, destination, speed and age. The
+  map draws what the list shows.
+- **Vessel panel.** Pick a vessel in the list or on the map; the panel replaces the list until
+  you close it. Everything in it comes from the receiver and from tables in the web bundle, nothing
+  is fetched from a third party:
+  - *Identity:* name, callsign, IMO, MMSI, the **flag** (the country digits of the MMSI, ITU-R
+    M.585; the registry of the transponder, a hint rather than proof), the station kind the MMSI
+    structure says (ship, coast station, SAR aircraft, aid to navigation, craft tied to a parent
+    ship, AIS-SART, man-overboard device, EPIRB), the ship type and the **cargo class** (hazard
+    category X, Y, Z or OS from the second digit of the type).
+  - *Hull:* the **dimensions drawn to scale** (bow right) with the antenna marked, the length and
+    beam, and the antenna's distance from bow and stern. From zoom 15 the map draws the selected
+    vessel's hull to scale at its position and heading. Old events only have length and beam: the
+    hull is then dashed and the antenna is assumed amidships.
+  - *Voyage:* destination, ETA ("24 Nov 18:30 UTC"), draught, navigational status.
+  - *Movement:* speed over ground in **knots or km/h** (switch on the map and in the panel, kept
+    in this browser; the other unit is the tooltip), course and heading with the compass point,
+    rate of turn in words ("Turning to port at 3°/min"), altitude for SAR aircraft.
+  - *Position and track:* coordinates, how old the last position is, the track's length, and the
+    **track coloured by speed** on the map (grey under 0.5 kn, then blue, green, yellow, orange,
+    red above 20 kn; the legend is in the panel).
+  - *Reception:* when it was last heard, the first event this view has loaded, the number of
+    events and decoded messages, and the **message types** heard (type 1 position report, type 5
+    static data, 18/19/24 class B, 21 aid to navigation ...; the tooltip names each).
+  - *Seen before:* from the decoder history: when the receiver first and last heard the vessel,
+    on how many days, and under which names (`GET /api/v1/ais/history`, a local query).
+  - *Elsewhere:* links to OpenStreetMap, MarineTraffic, VesselFinder (by IMO number when known)
+    and MyShipTracking. They are plain links the user opens by choice; Superhet sends nothing there.
+  - Other stations are shown for what they are: aids to navigation (type, size, no movement or
+    voyage), base stations, SAR aircraft (altitude, speed) and class B craft (no voyage data).
+- **No online photos.** Unlike the ADS-B panel this one has no opt-in online source: none of the
+  vessel data services has free terms for photos or registry details (the paid APIs forbid
+  scraping, Equasis forbids automated queries), and Wikidata/Commons covers only a few thousand
+  notable ships. ADR-0039 has the list and why.
 - **Map tiles** come through the server's caching tile proxy like the ADS-B map
   (`docs/plugins-adsb.md`, `SUPERHET_MAP_TILE_URL`).
 
@@ -93,7 +132,13 @@ synthetic GMSK frame made by `scripts/gen-ais-iq.py` as a self-test, and
   superhet-plugin-adapters`).
 - `tests/datalink_plugins.rs`: the real adapter binary with a stand-in `AIS-catcher`
   (`tests/ais/`): command line, samples reach stdin, events satisfy the manifest's schema.
-- Web: `web/src/ais/ais.test.tsx` (model, rows, list, details).
+- `ais_fleet_of_the_vessel_panel` in the same file: a stand-in `AIS-catcher` that sends a fleet
+  (`tests/ais-fleet/fleet.py`: a cargo ship under way, a moored tanker, a class B yacht, a buoy, a
+  base station, a SAR aircraft) with dimensions, rate of turn and message types.
+- Web: `web/src/ais/` (`ais.test.tsx` model and rows, `ais.view.test.tsx` list, filters and panel,
+  `info.test.ts` flags, hull, texts, units) and the browser test `web/e2e/zz-ais.e2e.ts` (the
+  fleet through the real adapter and history: panel, speed-coloured track, filters, expand, phone
+  width; `scripts/e2e.sh`).
 
 ## Not verified on air
 
