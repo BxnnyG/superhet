@@ -3,6 +3,7 @@
 //! group-to-role mapping, optional provisioning and linking. Sessions after a successful OIDC
 //! login are the same server-side sessions as for password logins.
 
+mod account;
 pub(crate) mod client;
 pub(crate) mod config;
 pub(crate) mod diagnose;

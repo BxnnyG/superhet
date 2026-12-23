@@ -32,6 +32,7 @@ const user = (id: number, username: string, role: User["role"]): User => ({
   sessions: 0,
   email: null,
   oidc: false,
+  identities: [],
 });
 
 const USERS = [user(1, "root", "admin"), user(2, "olga", "operator"), user(3, "lars", "listener")];

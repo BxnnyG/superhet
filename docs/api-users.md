@@ -97,6 +97,20 @@ too), both answered `429 rate_limited` with `Retry-After`.
 The last-admin rule is enforced in the database transaction (the active admin rows are locked), so
 two concurrent requests cannot both succeed.
 
+### Single sign-on identities
+
+Every `User` carries `identities`: `[{"id","issuer","subject","email","linked_at_ms",
+"last_login_ms"}]` (`docs/adr/0040-oidc-account-linking.md`).
+
+- `DELETE /api/v1/admin/users/{id}/identities/{identity}` -> `204`; sessions that came from the
+  identity end. `404 not_found`; `409 last_admin` if no enabled admin could sign in afterwards.
+- `POST /api/v1/admin/oidc/link` with `{"refusal_id","user_id"}` -> `204`: give the identity of
+  the last `no_account` refusal (`last_refusal` of `GET /api/v1/admin/oidc`) to an account.
+  `409 refusal_gone` (unknown, replaced, expired or used id), `409 already_linked`, `409
+  disabled`, `404 not_found`.
+
+Both require the `Origin` header.
+
 ### Invites
 
 - `POST /api/v1/admin/invites` with `{"role","expires_in_hours"?(1..720, default 72),"note"?}` ->
@@ -173,6 +187,8 @@ Role `listener` and up (not guests):
   "last_seen_ms","current"}]}`.
 - `DELETE /api/v1/me/sessions/{sid}` -> `204`, `404` (not yours). Revoking the current session logs
   out. Audited as `session.revoke`.
+
+Own single sign-on identity: `GET/POST/DELETE /api/v1/auth/oidc/link` (`docs/api-oidc.md`).
 
 ### Guest policy
 

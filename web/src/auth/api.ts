@@ -182,6 +182,12 @@ export function oidcErrorMessage(code: string): string {
       return "Your account at the identity provider has no access to this receiver.";
     case "disabled":
       return "This account is disabled.";
+    case "identity_in_use":
+      return "That identity is already connected to another account.";
+    case "account_has_identity":
+      return "This account is already connected to another identity.";
+    case "session_changed":
+      return "You are not signed in the way you were when you started. Sign in and try again.";
     case "already_linked":
       return "That email address belongs to an account that is linked to another identity.";
     case "provider_denied":

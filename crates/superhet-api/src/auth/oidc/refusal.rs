@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::config::{Identity, OidcSettings};
 use super::link::Denial;
+use crate::auth::token;
 
 /// Longest text kept (parts of it come from the provider).
 const MAX_TEXT: usize = 600;
@@ -52,6 +53,48 @@ pub struct Refusal {
     /// Names (never values) of the claims about the user the provider sent; empty when no token
     /// was accepted.
     pub claims: Vec<String>,
+    /// Random id an admin's request names this refusal by.
+    pub id: String,
+    /// The verified identity that found no account; only for `no_account`.
+    pub identity: Option<RefusedIdentity>,
+}
+
+/// Who was refused, taken from the verified token. An admin may link it to an account.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RefusedIdentity {
+    /// Issuer.
+    pub issuer: String,
+    /// The provider's `sub`.
+    pub subject: String,
+    /// The name the provider sent, for the admin to recognise the person.
+    pub name: Option<String>,
+    /// The address the provider sent.
+    pub email: Option<String>,
+    /// Whether the provider marks the address as verified.
+    pub email_verified: bool,
+}
+
+impl RefusedIdentity {
+    /// From a verified login. `None` if issuer or subject are too long to be stored.
+    #[must_use]
+    pub fn new(identity: &Identity, token: &Value, userinfo: Option<&Value>) -> Option<Self> {
+        if identity.issuer.chars().count() > 512 || identity.subject.chars().count() > 255 {
+            return None;
+        }
+        let name = ["name", "preferred_username"].iter().find_map(|claim| {
+            [Some(token), userinfo]
+                .into_iter()
+                .flatten()
+                .find_map(|c| c.get(claim)?.as_str().filter(|v| !v.trim().is_empty()))
+        });
+        Some(Self {
+            issuer: identity.issuer.clone(),
+            subject: identity.subject.clone(),
+            name: name.map(|n| bounded(n, 128)),
+            email: identity.email.as_deref().map(|e| bounded(e, 254)),
+            email_verified: identity.email_verified,
+        })
+    }
 }
 
 /// Holds the last [`Refusal`] until a sign-in succeeds or the settings change.
@@ -61,6 +104,17 @@ pub struct LastRefusal(Mutex<Option<Refusal>>);
 impl LastRefusal {
     /// Remember a refusal.
     pub fn note(&self, code: &'static str, message: &str, claims: Vec<String>) {
+        self.note_identity(code, message, claims, None);
+    }
+
+    /// Remember a refusal together with who was refused.
+    pub fn note_identity(
+        &self,
+        code: &'static str,
+        message: &str,
+        claims: Vec<String>,
+        identity: Option<RefusedIdentity>,
+    ) {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -71,7 +125,27 @@ impl LastRefusal {
             code,
             message: bounded(message, MAX_TEXT),
             claims,
+            // Without randomness there is no id to name, so the identity cannot be linked.
+            id: token::generate_token().unwrap_or_default(),
+            identity,
         }));
+    }
+
+    /// The identity of the refusal called `id`, if that is still the last one.
+    #[must_use]
+    pub fn identity_of(&self, id: &str) -> Option<RefusedIdentity> {
+        if id.is_empty() {
+            return None;
+        }
+        self.get().filter(|r| r.id == id)?.identity
+    }
+
+    /// Forget the refusal called `id`, unless another one replaced it meanwhile.
+    pub fn clear_id(&self, id: &str) {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.as_ref().is_some_and(|r| r.id == id) {
+            *last = None;
+        }
     }
 
     /// Forget it.

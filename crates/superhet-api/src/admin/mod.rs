@@ -10,6 +10,7 @@ mod backup;
 mod bans;
 mod decoder_history;
 mod device_policies;
+mod identities;
 mod notifications;
 mod oidc_routes;
 mod report;
@@ -172,6 +173,14 @@ pub fn router(state: AdminState) -> Router {
             get(oidc_routes::get).put(oidc_routes::put).layer(limit),
         )
         .route("/api/v1/admin/oidc/test", post(oidc_routes::test))
+        .route(
+            "/api/v1/admin/oidc/link",
+            post(identities::link).layer(limit),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/identities/{identity}",
+            delete(identities::unlink),
+        )
         .route("/api/v1/admin/device-policies", get(device_policies::list))
         .route(
             "/api/v1/admin/device-policies/{device}",

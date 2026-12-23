@@ -53,6 +53,7 @@ const user = (id: number, over: Partial<User> = {}): User => ({
   sessions: 1,
   email: null,
   oidc: false,
+  identities: [],
   ...over,
 });
 
@@ -188,6 +189,8 @@ function fakeApi(over: Partial<AdminApi> = {}): AdminApi {
       .fn()
       .mockResolvedValue({ invite: invite(3), token: "tok-secret", path: "/invite/tok-secret" }),
     revokeInvite: vi.fn().mockResolvedValue(undefined),
+    linkRefusal: vi.fn().mockResolvedValue(undefined),
+    unlinkIdentity: vi.fn().mockResolvedValue(undefined),
     listSessions: vi.fn().mockResolvedValue(SESSIONS),
     kickSession: vi.fn().mockResolvedValue(undefined),
     listBans: vi.fn().mockResolvedValue([

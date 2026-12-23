@@ -21,7 +21,7 @@ use super::client::OidcError;
 use super::config::{self, Identity, OidcSettings};
 use super::flow::{self, FlowError};
 use super::link::{self, Decision, Denial, Facts};
-use super::refusal;
+use super::refusal::{self, RefusedIdentity};
 use super::userinfo::UserInfoError;
 use crate::auth::routes::{account_who, check_rate, record_failure, start_oidc_session};
 use crate::auth::{AuthState, ClientInfo, token};
@@ -30,11 +30,12 @@ pub fn router() -> Router<AuthState> {
     Router::new()
         .route(config::LOGIN_PATH, get(login))
         .route(config::CALLBACK_PATH, get(callback))
+        .merge(super::account::router())
         .merge(super::routes_logout::router())
 }
 
 /// A redirect with `Cache-Control: no-store` and the given cookies.
-fn redirect(location: &str, cookies: &[String]) -> Response {
+pub(super) fn redirect(location: &str, cookies: &[String]) -> Response {
     let mut response = StatusCode::FOUND.into_response();
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::try_from(location) {
@@ -50,7 +51,7 @@ fn redirect(location: &str, cookies: &[String]) -> Response {
 }
 
 /// Back to the login page with an error code the page can word.
-fn to_login(code: &str, cookies: &[String]) -> Response {
+pub(super) fn to_login(code: &str, cookies: &[String]) -> Response {
     redirect(&format!("/?oidc_error={code}"), cookies)
 }
 
@@ -103,6 +104,8 @@ async fn login(State(auth): State<AuthState>, client: ClientInfo) -> Response {
 
 #[derive(Deserialize)]
 struct CallbackQuery {
+    /// Set on the second pass of a connect attempt (see [`bounce`]).
+    bounced: Option<String>,
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
@@ -121,14 +124,63 @@ async fn callback(
     if check_rate(&auth, &client).is_err() {
         return to_login("rate_limited", &clear);
     }
+    // The session cookie is `SameSite=Strict`, so the browser leaves it out when the provider
+    // sends it back. Connecting an identity needs it: ask the browser to come again from here.
+    if query.bounced.is_none()
+        && token::token_from_headers(&headers).is_none()
+        && let Some(state) = query.state.as_deref()
+        && auth.oidc().pending.is_link(state)
+    {
+        return bounce(state, &query);
+    }
     match finish(&auth, &client, &headers, &query, &settings).await {
-        Ok(session_cookie) => {
+        Ok(Finished::SignedIn(session_cookie)) => {
             let mut cookies = vec![session_cookie];
             cookies.extend(clear);
             redirect("/", &cookies)
         }
+        Ok(Finished::Linked) => redirect("/?oidc_linked=1", &clear),
         Err(code) => to_login(code, &clear),
     }
+}
+
+/// A page of this origin that requests the callback again. The navigation then starts here, so
+/// the browser sends the `SameSite=Strict` session cookie. Nothing is used up by this pass.
+fn bounce(state: &str, query: &CallbackQuery) -> Response {
+    let mut again = openidconnect::url::form_urlencoded::Serializer::new(String::new());
+    again
+        .append_pair("state", state)
+        .append_pair("bounced", "1");
+    if let Some(code) = &query.code {
+        again.append_pair("code", code);
+    }
+    if let Some(error) = &query.error {
+        again.append_pair("error", error);
+    }
+    // Percent-encoded, so `&` is the only character HTML would read differently.
+    let url = format!("{}?{}", config::CALLBACK_PATH, again.finish()).replace('&', "&amp;");
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        format!(
+            "<!doctype html><meta charset=\"utf-8\">\
+             <meta http-equiv=\"refresh\" content=\"0;url={url}\"><title>Superhet</title>\
+             <p><a href=\"{url}\">Continue</a></p>"
+        ),
+    )
+        .into_response()
+}
+
+/// What a successful callback did.
+enum Finished {
+    /// Signed somebody in: the `Set-Cookie` value of the new session.
+    SignedIn(String),
+    /// Connected an identity to the signed-in account. No cookie, no session.
+    Linked,
 }
 
 /// Audit a refused or failed login.
@@ -161,7 +213,7 @@ async fn finish(
     headers: &HeaderMap,
     query: &CallbackQuery,
     settings: &OidcSettings,
-) -> Result<String, &'static str> {
+) -> Result<Finished, &'static str> {
     let oidc = auth.oidc();
     let binding = token::cookie_value(headers, flow::BINDING_COOKIE);
     let Some(state) = query.state.as_deref() else {
@@ -209,6 +261,12 @@ async fn finish(
         return Err("invalid_state");
     };
 
+    if let Some(target) = pending.link {
+        super::account::finish_link(auth, client, headers, settings, code, &pending, target)
+            .await?;
+        return Ok(Finished::Linked);
+    }
+
     let verified = match verify(auth, settings, code, &pending).await {
         Ok(v) => v,
         Err(err) => {
@@ -249,7 +307,13 @@ async fn finish(
         Err(Resolve::Denied(denial)) => {
             let claims = refusal::user_claims(&verified.payload, verified.userinfo.as_ref());
             let detail = refusal::explain(denial, settings, &identity, &claims);
-            oidc.refusal.note(denial.code(), &detail, claims);
+            let refused = (denial == Denial::NoAccount)
+                .then(|| {
+                    RefusedIdentity::new(&identity, &verified.payload, verified.userinfo.as_ref())
+                })
+                .flatten();
+            oidc.refusal
+                .note_identity(denial.code(), &detail, claims, refused);
             audit_failure(
                 auth,
                 client,
@@ -310,11 +374,11 @@ async fn finish(
             }),
         )
         .await;
-    Ok(cookie)
+    Ok(Finished::SignedIn(cookie))
 }
 
 /// The login page's code for a failed exchange or an answer that was not accepted.
-fn failure_code(err: &OidcError) -> &'static str {
+pub(super) fn failure_code(err: &OidcError) -> &'static str {
     match err {
         OidcError::Token(_) | OidcError::UserInfo(UserInfoError::OtherSubject) => "token_invalid",
         _ => "unavailable",
@@ -322,7 +386,7 @@ fn failure_code(err: &OidcError) -> &'static str {
 }
 
 /// Redeem the code, verify the ID token and complete it from UserInfo where it is not enough.
-async fn verify(
+pub(super) async fn verify(
     auth: &AuthState,
     settings: &OidcSettings,
     code: &str,

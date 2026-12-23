@@ -45,7 +45,9 @@ use crate::settings::SettingsStore;
 use crate::share::{links::ShareLinks, live::Live};
 pub use limiter::Limits;
 pub use routes::router;
-pub(crate) use routes::{Reply, db_failed, flatten, guard_origin, invalid, json_reply, parse_json};
+pub(crate) use routes::{
+    Reply, db_failed, flatten, guard_origin, invalid, json_reply, parse_json, require_origin,
+};
 
 /// Environment variable: `auto` (default), `true` or `false`.
 pub const ENV_COOKIE_SECURE: &str = "SUPERHET_COOKIE_SECURE";

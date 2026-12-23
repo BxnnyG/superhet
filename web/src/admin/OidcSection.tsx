@@ -1,8 +1,14 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, type SyntheticEvent } from "react";
 import { ROLE_LABEL } from "../auth/permissions";
 import { HttpError, describeHttpError } from "../http";
-import { Alert, Badge, Button, Select, TextField, Toggle, toasts } from "../ui";
-import { type AdminApi, type OidcSettings, type OidcTestResult } from "./api";
+import { Alert, Badge, Button, Dialog, Select, TextField, Toggle, toasts } from "../ui";
+import {
+  type AdminApi,
+  type OidcLastRefusal,
+  type OidcSettings,
+  type OidcTestResult,
+  type RefusedIdentity,
+} from "./api";
 import { Card, LoadState, SaveBar, SectionHeader, copyText } from "./common";
 import { issuerHint, publicUrlMismatch } from "./oidcHints";
 import { useDraft } from "./useDraft";
@@ -155,6 +161,135 @@ function ListField({
         onChange(parseList(e.target.value));
       }}
     />
+  );
+}
+
+/** Who was refused, with the button that gives their identity to an account. */
+function RefusedPerson({
+  api,
+  refusal,
+  identity,
+  onLinked,
+}: {
+  api: AdminApi;
+  refusal: OidcLastRefusal;
+  identity: RefusedIdentity;
+  onLinked: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-2 flex flex-col items-start gap-2">
+      <RefusedDetails identity={identity} at={refusal.at} />
+      <Button size="sm" onClick={() => setOpen(true)}>
+        Link to account
+      </Button>
+      {open && (
+        <LinkDialog
+          api={api}
+          refusal={refusal}
+          identity={identity}
+          onClose={() => setOpen(false)}
+          onLinked={() => {
+            setOpen(false);
+            onLinked();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function RefusedDetails({ identity, at }: { identity: RefusedIdentity; at: number }) {
+  return (
+    <dl className="grid w-full grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+      <dt>Name</dt>
+      <dd className="break-all">{identity.name ?? "not sent"}</dd>
+      <dt>Email</dt>
+      <dd className="break-all">
+        {identity.email ?? "not sent"}
+        {identity.email && !identity.emailVerified ? " (not verified)" : ""}
+      </dd>
+      <dt>Subject</dt>
+      <dd className="break-all font-mono">{identity.subject}</dd>
+      <dt>Time</dt>
+      <dd>{new Date(at * 1000).toLocaleString()}</dd>
+    </dl>
+  );
+}
+
+function LinkDialog({
+  api,
+  refusal,
+  identity,
+  onClose,
+  onLinked,
+}: {
+  api: AdminApi;
+  refusal: OidcLastRefusal;
+  identity: RefusedIdentity;
+  onClose: () => void;
+  onLinked: () => void;
+}) {
+  const load = useCallback((s: AbortSignal) => api.listUsers(s), [api]);
+  const users = useLoad(load);
+  const [userId, setUserId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const issuer = identity.issuer.replace(/\/+$/, "");
+  const eligible = (users.data ?? []).filter(
+    (u) => !u.disabled && !u.identities.some((i) => i.issuer.replace(/\/+$/, "") === issuer),
+  );
+  const chosen = eligible.find((u) => String(u.id) === userId);
+
+  const submit = async (e: SyntheticEvent) => {
+    e.preventDefault();
+    if (busy || !chosen) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.linkRefusal(refusal.id, chosen.id);
+      toasts.push({ tone: "success", title: `Identity linked to ${chosen.username}` });
+      onLinked();
+    } catch (err) {
+      setError(describeHttpError(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog title="Link to account" onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        {error && <Alert>{error}</Alert>}
+        <RefusedDetails identity={identity} at={refusal.at} />
+        <Alert tone="warn">
+          Link only if you know that this sign-in was the person the account belongs to. They will
+          be able to sign in as that account, with its role.
+        </Alert>
+        <LoadState loading={users.loading} error={users.error} onRetry={users.reload} />
+        {users.data && (
+          <Select
+            label="Account"
+            value={userId}
+            onChange={setUserId}
+            options={[
+              { value: "", label: "Choose an account" },
+              ...eligible.map((u) => ({
+                value: String(u.id),
+                label: `${u.username} (${ROLE_LABEL[u.role]})`,
+              })),
+            ]}
+          />
+        )}
+        <div className="flex justify-end gap-2">
+          <Button onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={busy || !chosen}>
+            {chosen ? `Link to ${chosen.username}` : "Link"}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -501,6 +636,17 @@ export function OidcSection({ api }: { api: AdminApi }) {
                 <p className="mt-1 break-words text-xs">
                   The provider sent these claims: {view.lastRefusal.claims.join(", ")}.
                 </p>
+              )}
+              {view.lastRefusal.identity && (
+                <RefusedPerson
+                  api={api}
+                  refusal={view.lastRefusal}
+                  identity={view.lastRefusal.identity}
+                  onLinked={() => {
+                    setSaved(null);
+                    loaded.reload();
+                  }}
+                />
               )}
               <p className="mt-1 text-xs">
                 The login page only shows a general message. This note is kept until the next

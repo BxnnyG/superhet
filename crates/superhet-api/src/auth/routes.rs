@@ -91,6 +91,20 @@ pub(crate) fn guard_origin(auth: &AuthState, headers: &HeaderMap) -> Result<(), 
     }
 }
 
+/// [`guard_origin`] for routes only a browser has a reason to call: here a missing `Origin` is
+/// refused as well.
+pub(crate) fn require_origin(auth: &AuthState, headers: &HeaderMap) -> Result<(), Response> {
+    if headers.contains_key(header::ORIGIN) {
+        guard_origin(auth, headers)
+    } else {
+        Err(error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            Some("origin not allowed"),
+        ))
+    }
+}
+
 pub(crate) fn parse_json<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &Bytes,

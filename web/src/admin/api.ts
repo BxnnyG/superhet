@@ -3,11 +3,16 @@
 
 import type { Role } from "../auth/api";
 import { isRole } from "../auth/api";
+import { parseIdentity, type LinkedIdentity } from "../auth/ssoApi";
 import { request, isJson, HttpError, type FetchLike, type Json } from "../http";
 import { parseClientInfo, type ClientInfo } from "./clientInfo";
 import { parseReportedClient, type ReportedClient } from "./clientReport";
 
 // ---------- models ----------
+
+export interface UserIdentity extends LinkedIdentity {
+  id: number;
+}
 
 export interface User {
   id: number;
@@ -23,6 +28,7 @@ export interface User {
   email: string | null;
   /** The account is linked to a single sign-on identity. */
   oidc: boolean;
+  identities: UserIdentity[];
 }
 
 export type InviteState = "open" | "used" | "expired" | "revoked";
@@ -294,6 +300,10 @@ export function parseUser(raw: unknown): User {
     sessions: num(raw.sessions),
     email: strOrNull(raw.email),
     oidc: raw.oidc === true,
+    identities: list(raw.identities).map((i) => ({
+      ...parseIdentity(i),
+      id: isJson(i) ? num(i.id) : 0,
+    })),
   };
 }
 
@@ -545,6 +555,18 @@ export interface OidcLastRefusal {
   message: string;
   /** Names of the claims about the user the provider sent. */
   claims: string[];
+  /** What the request to link this identity names; the server ignores anything else. */
+  id: string;
+  /** Who was refused, when an admin can link them to an account (`no_account`). */
+  identity: RefusedIdentity | null;
+}
+
+export interface RefusedIdentity {
+  issuer: string;
+  subject: string;
+  name: string | null;
+  email: string | null;
+  emailVerified: boolean;
 }
 
 export interface OidcTestResult {
@@ -653,6 +675,16 @@ function parseOidcLastRefusal(raw: unknown): OidcLastRefusal | null {
     code: str(raw.code),
     message: str(raw.message),
     claims: strList(raw.claims),
+    id: str(raw.id),
+    identity: isJson(raw.identity)
+      ? {
+          issuer: str(raw.identity.issuer),
+          subject: str(raw.identity.subject),
+          name: strOrNull(raw.identity.name),
+          email: strOrNull(raw.identity.email),
+          emailVerified: raw.identity.email_verified === true,
+        }
+      : null,
   };
 }
 
@@ -936,6 +968,9 @@ export interface AdminApi {
   getClientReportPolicy(signal?: AbortSignal): Promise<ClientReportPolicy>;
   putClientReportPolicy(p: ClientReportPolicy): Promise<ClientReportPolicy>;
   getOidc(signal?: AbortSignal): Promise<OidcView>;
+  /** Give the identity of the refused sign-in `refusalId` to an account. */
+  linkRefusal(refusalId: string, userId: number): Promise<void>;
+  unlinkIdentity(userId: number, identityId: number): Promise<void>;
   /** `keepIssuer`: save an issuer that looks like an endpoint URL as entered. */
   putOidc(s: OidcSettings, opts?: { force?: boolean }): Promise<OidcView>;
   /** Run discovery against the given draft (not saved), or the saved settings without one. */
@@ -1066,6 +1101,12 @@ export function createAdminApi(fetchImpl?: FetchLike): AdminApi {
       return parseClientReportPolicy(
         (await call("PUT", `${ADMIN}/client-report-policy`, clientReportPolicyBody(p))).body,
       );
+    },
+    async linkRefusal(refusalId, userId) {
+      await call("POST", `${ADMIN}/oidc/link`, { refusal_id: refusalId, user_id: userId });
+    },
+    async unlinkIdentity(userId, identityId) {
+      await call("DELETE", `${ADMIN}/users/${userId}/identities/${identityId}`);
     },
     async getOidc(signal) {
       return parseOidcView((await call("GET", `${ADMIN}/oidc`, undefined, signal)).body);

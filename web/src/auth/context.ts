@@ -10,6 +10,8 @@ export interface AuthContextValue {
   kind: "user" | "guest";
   permissions: Permissions;
   client: AuthClient;
+  /** Single sign-on is switched on. */
+  sso?: boolean;
   /** End the session on the server and return to the login page. */
   signOut: () => Promise<void>;
 }

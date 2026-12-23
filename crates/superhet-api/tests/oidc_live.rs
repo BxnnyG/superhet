@@ -1340,3 +1340,346 @@ async fn a_wrong_issuer_is_corrected_or_refused_and_never_saved_silently() {
     assert_eq!(fixed["discovery"]["ok"], true);
     assert!(fixed["last_error"].is_null());
 }
+
+// ---- connecting and disconnecting identities (docs/adr/0040-oidc-account-linking.md) --------
+
+const LINK: &str = "/api/v1/auth/oidc/link";
+const ADMIN_LINK: &str = "/api/v1/admin/oidc/link";
+
+/// The password `make_user` leaves an account with.
+fn password_of(name: &str) -> String {
+    format!("{name}-{ADMIN_PW2}")
+}
+
+fn cookie_of(reply: &Reply) -> String {
+    let cookie = reply.set_cookie().expect("binding cookie");
+    cookie.split(';').next().expect("pair").to_owned()
+}
+
+impl Rig {
+    /// A request as a browser on this instance sends it: with `Origin`.
+    fn browser(&self, method: &str, path: &str, session: &str, body: Option<Value>) -> Reply {
+        let origin = public_url(self.port);
+        let mut headers = vec![("Origin", origin.as_str()), ("Cookie", session)];
+        if body.is_some() {
+            headers.push(("Content-Type", "application/json"));
+        }
+        let text = body.map(|b| b.to_string()).unwrap_or_default();
+        http(self.port, method, path, &headers, &text)
+    }
+
+    /// Start connecting; returns the provider URL and the binding cookie.
+    fn start_link(&self, session: &str, password: &str) -> (String, String) {
+        let body = json!({"current_password": password});
+        let reply = self.browser("POST", LINK, session, Some(body));
+        assert_eq!(reply.status, 200, "{reply:?}");
+        let url = reply.json()["url"].as_str().expect("url").to_owned();
+        (url, cookie_of(&reply))
+    }
+
+    /// The whole connect flow in one browser.
+    fn connect(&self, session: &str, password: &str, claims: Value) -> Reply {
+        let (location, binding) = self.start_link(session, password);
+        let state = state_of(&location);
+        let code = self.idp.authorize(&location, claims, Flaw::None);
+        let cookies = format!("{binding}; {session}");
+        self.callback(&format!("code={code}&state={state}"), Some(&cookies))
+    }
+
+    fn mine(&self, session: &str) -> Value {
+        let reply = req(self.port, "GET", LINK, Some(session), None);
+        assert_eq!(reply.status, 200, "{reply:?}");
+        reply.json()
+    }
+}
+
+fn linked(reply: &Reply) {
+    assert_eq!(reply.status, 302, "{reply:?}");
+    assert_eq!(
+        reply.header("location"),
+        Some("/?oidc_linked=1"),
+        "{reply:?}"
+    );
+    assert!(
+        session_of(reply).is_none() && !format!("{:?}", reply.headers).contains("superhet_session"),
+        "connecting never touches the session cookie: {reply:?}"
+    );
+}
+
+/// Neither provisioning nor linking by address: only an explicit link lets somebody in.
+fn manual_only(rig: &Rig) -> Value {
+    let mut settings = base_settings(&rig.idp, rig.port);
+    settings["auto_provision"] = json!(false);
+    settings
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_in_account_connects_its_identity_and_can_then_use_it() {
+    let rig = rig!("connect");
+    rig.configure(manual_only(&rig));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let password = password_of("anna");
+    let identity = claims("sub-anna", "anna@example.org", true, &["sh-admins"]);
+    failed_with(&rig.login(identity.clone(), Flaw::None), "no_account");
+    assert_eq!(rig.mine(&anna)["identities"], json!([]));
+
+    // No Origin, no session, wrong password: nothing starts.
+    let body = json!({"current_password": password});
+    let reply = req(rig.port, "POST", LINK, Some(&anna), Some(&body));
+    assert_eq!(reply.status, 403, "{reply:?}");
+    let reply = rig.browser("POST", LINK, "x=1", Some(body.clone()));
+    assert_eq!(reply.status, 401, "{reply:?}");
+    let wrong = json!({"current_password": "not the password at all"});
+    let reply = rig.browser("POST", LINK, &anna, Some(wrong));
+    assert_eq!(reply.status, 401, "{reply:?}");
+    assert_eq!(reply.json()["error"], "invalid_credentials");
+    assert!(reply.set_cookie().is_none(), "{reply:?}");
+
+    // The provider sends the browser back without the SameSite=Strict session cookie: a page of
+    // this origin asks again, and nothing is used up on the way.
+    let (location, binding) = rig.start_link(&anna, &password);
+    let state = state_of(&location);
+    let code = rig.idp.authorize(&location, identity.clone(), Flaw::None);
+    let reply = rig.callback(&format!("code={code}&state={state}"), Some(&binding));
+    assert_eq!(reply.status, 200, "{reply:?}");
+    assert!(reply.body.contains("http-equiv=\"refresh\""), "{reply:?}");
+    assert!(reply.body.contains("bounced=1"), "{reply:?}");
+    assert!(reply.set_cookie().is_none(), "{reply:?}");
+    let reply = rig.callback(
+        &format!("state={state}&bounced=1&code={code}"),
+        Some(&format!("{binding}; {anna}")),
+    );
+    linked(&reply);
+
+    let mine = rig.mine(&anna);
+    assert_eq!(mine["identities"][0]["subject"], "sub-anna", "{mine}");
+    assert_eq!(mine["has_password"], true);
+    // Connecting changed no role, although the token carries the admin group.
+    assert_eq!(rig.status(&anna)["role"], "operator");
+    let reply = rig.login(
+        claims("sub-anna", "anna@example.org", true, &["sh-ops"]),
+        Flaw::None,
+    );
+    let sso = session_of(&reply).expect("signed in");
+    assert_eq!(rig.status(&sso)["username"], "anna");
+
+    // A second identity for the same account is refused before going to the provider.
+    let reply = rig.browser("POST", LINK, &anna, Some(body));
+    assert_eq!(reply.json()["error"], "already_linked", "{reply:?}");
+
+    let entries = audit(rig.port, &rig.admin, "action=auth.oidc_link");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["outcome"] == "ok" && e["details"]["by"] == "self"),
+        "{entries:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_only_finishes_where_it_started_and_never_takes_over_an_identity() {
+    let rig = rig!("connect_guard");
+    rig.configure(manual_only(&rig));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let bert = make_user(rig.port, &rig.admin, "bert", "listener");
+    let identity = claims("sub-x", "x@example.org", true, &[]);
+
+    // Another browser (no binding cookie, or somebody else's), with or without a session.
+    for cookies in [anna.clone(), format!("superhet_oidc=nonsense; {anna}")] {
+        let (location, _) = rig.start_link(&anna, &password_of("anna"));
+        let state = state_of(&location);
+        let code = rig.idp.authorize(&location, identity.clone(), Flaw::None);
+        let reply = rig.callback(&format!("code={code}&state={state}"), Some(&cookies));
+        failed_with(&reply, "invalid_state");
+    }
+    // Another session of the same account, another account, and none at all.
+    let second = login(rig.port, "anna", &password_of("anna"))
+        .session_cookie()
+        .expect("cookie");
+    for session in [Some(second), Some(bert.clone()), None] {
+        let (location, binding) = rig.start_link(&anna, &password_of("anna"));
+        let state = state_of(&location);
+        let code = rig.idp.authorize(&location, identity.clone(), Flaw::None);
+        let cookies = match &session {
+            Some(session) => format!("{binding}; {session}"),
+            None => binding,
+        };
+        let asked = rig.idp.token_requests();
+        let reply = rig.callback(
+            &format!("code={code}&state={state}&bounced=1"),
+            Some(&cookies),
+        );
+        failed_with(&reply, "session_changed");
+        assert_eq!(rig.idp.token_requests(), asked, "the code was not redeemed");
+    }
+    // A broken token connects nothing either.
+    let (location, binding) = rig.start_link(&anna, &password_of("anna"));
+    let state = state_of(&location);
+    let code = rig
+        .idp
+        .authorize(&location, identity.clone(), Flaw::WrongSignature);
+    let reply = rig.callback(
+        &format!("code={code}&state={state}"),
+        Some(&format!("{binding}; {anna}")),
+    );
+    failed_with(&reply, "token_invalid");
+    assert_eq!(rig.mine(&anna)["identities"], json!([]));
+
+    linked(&rig.connect(&anna, &password_of("anna"), identity.clone()));
+    let reply = rig.connect(&bert, &password_of("bert"), identity);
+    failed_with(&reply, "identity_in_use");
+    assert_eq!(rig.mine(&bert)["identities"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnecting_needs_the_password_and_never_locks_the_person_out() {
+    let rig = rig!("disconnect");
+    let mut settings = base_settings(&rig.idp, rig.port);
+    rig.configure(settings.clone());
+
+    // An account made by single sign-on has no password to fall back on.
+    let only_sso = rig.session("sub-o", "otto", "s1");
+    let confirm = json!({"current_password": "anything at all, really"});
+    let reply = rig.browser("DELETE", LINK, &only_sso, Some(confirm));
+    assert_eq!(reply.status, 409, "{reply:?}");
+    assert_eq!(reply.json()["error"], "no_password");
+    assert_eq!(rig.mine(&only_sso)["has_password"], false);
+
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let confirm = json!({"current_password": password_of("anna")});
+    let identity = claims("sub-anna", "anna@example.org", true, &[]);
+    linked(&rig.connect(&anna, &password_of("anna"), identity.clone()));
+    let sso = session_of(&rig.login(identity, Flaw::None)).expect("signed in");
+
+    let reply = req(rig.port, "DELETE", LINK, Some(&anna), Some(&confirm));
+    assert_eq!(reply.status, 403, "without Origin: {reply:?}");
+    let wrong = json!({"current_password": "not the password at all"});
+    let reply = rig.browser("DELETE", LINK, &anna, Some(wrong));
+    assert_eq!(reply.status, 401, "{reply:?}");
+
+    // With password sign-in off, disconnecting would lock the person out.
+    linked(&rig.connect(
+        &rig.admin,
+        ADMIN_PASSWORD,
+        claims("sub-root", "root@example.org", true, &[]),
+    ));
+    settings["local_login"] = json!(false);
+    rig.configure(settings.clone());
+    let reply = rig.browser("DELETE", LINK, &anna, Some(confirm.clone()));
+    assert_eq!(reply.json()["error"], "local_login_disabled", "{reply:?}");
+    assert_eq!(rig.mine(&anna)["identities"][0]["subject"], "sub-anna");
+
+    settings["local_login"] = json!(true);
+    rig.configure(settings);
+    let reply = rig.browser("DELETE", LINK, &anna, Some(confirm));
+    assert_eq!(reply.status, 204, "{reply:?}");
+    assert_eq!(rig.mine(&anna)["identities"], json!([]));
+    assert!(!rig.signed_in(&sso), "the single sign-on session ended");
+    assert!(rig.signed_in(&anna), "the session asking stays");
+    let entries = audit(rig.port, &rig.admin, "action=auth.oidc_unlink");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["outcome"] == "ok" && e["details"]["by"] == "self"),
+        "{entries:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_links_the_identity_of_a_refused_sign_in() {
+    let rig = rig!("admin_link");
+    rig.configure(manual_only(&rig));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let id = rig.status(&anna)["user_id"].as_i64().expect("id");
+    // The provider sends no address at all.
+    let token = |sub: &str| json!({"sub": sub, "name": "Anna Example"});
+
+    failed_with(&rig.login(token("sub-old"), Flaw::None), "no_account");
+    let old = last_refusal(&rig);
+    failed_with(&rig.login(token("sub-anna"), Flaw::None), "no_account");
+    let refusal = last_refusal(&rig);
+    assert_eq!(refusal["identity"]["subject"], "sub-anna", "{refusal}");
+    assert_eq!(refusal["identity"]["name"], "Anna Example", "{refusal}");
+    assert_eq!(refusal["identity"]["email"], Value::Null, "{refusal}");
+
+    let body = |refusal: &Value| json!({"refusal_id": refusal["id"], "user_id": id});
+    for refused in [body(&old), body(&json!({"id": "made-up"}))] {
+        let reply = rig.browser("POST", ADMIN_LINK, &rig.admin, Some(refused));
+        assert_eq!(reply.json()["error"], "refusal_gone", "{reply:?}");
+    }
+    // The request cannot name a subject itself.
+    let mut typed = body(&refusal);
+    typed["subject"] = json!("sub-typed");
+    let reply = rig.browser("POST", ADMIN_LINK, &rig.admin, Some(typed));
+    assert_eq!(reply.status, 400, "{reply:?}");
+    let reply = rig.browser("POST", ADMIN_LINK, &anna, Some(body(&refusal)));
+    assert_eq!(reply.status, 403, "not an admin: {reply:?}");
+    let reply = req(
+        rig.port,
+        "POST",
+        ADMIN_LINK,
+        Some(&rig.admin),
+        Some(&body(&refusal)),
+    );
+    assert_eq!(reply.status, 403, "without Origin: {reply:?}");
+
+    let reply = rig.browser("POST", ADMIN_LINK, &rig.admin, Some(body(&refusal)));
+    assert_eq!(reply.status, 204, "{reply:?}");
+    assert_eq!(last_refusal(&rig), Value::Null);
+    let reply = rig.browser("POST", ADMIN_LINK, &rig.admin, Some(body(&refusal)));
+    assert_eq!(
+        reply.json()["error"],
+        "refusal_gone",
+        "used once: {reply:?}"
+    );
+    let entry = one(rig.port, &rig.admin, "auth.oidc_link");
+    assert_eq!(entry["details"]["by"], "admin");
+
+    let sso = session_of(&rig.login(token("sub-anna"), Flaw::None)).expect("signed in");
+    assert_eq!(rig.status(&sso)["username"], "anna");
+
+    // The admin sees the link and removes it; the sessions that came from it end.
+    let user = rig
+        .admin("GET", &format!("/api/v1/admin/users/{id}"), None)
+        .json();
+    let identity = &user["user"]["identities"][0];
+    assert_eq!(identity["subject"], "sub-anna", "{user}");
+    assert!(identity["last_login_ms"].is_i64(), "{user}");
+    let path = format!("/api/v1/admin/users/{id}/identities/{}", identity["id"]);
+    let reply = rig.browser("DELETE", &path, &anna, None);
+    assert_eq!(reply.status, 403, "not an admin: {reply:?}");
+    let reply = rig.browser("DELETE", &path, &rig.admin, None);
+    assert_eq!(reply.status, 204, "{reply:?}");
+    assert!(!rig.signed_in(&sso));
+    assert!(rig.signed_in(&anna), "the password session is not affected");
+    let reply = rig.browser("DELETE", &path, &rig.admin, None);
+    assert_eq!(reply.status, 404, "{reply:?}");
+    let entry = one(rig.port, &rig.admin, "auth.oidc_unlink");
+    assert_eq!(entry["details"]["by"], "admin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_admin_who_can_sign_in_keeps_the_identity() {
+    let rig = rig!("admin_unlink_guard");
+    rig.configure(base_settings(&rig.idp, rig.port));
+    // An admin who only exists at the provider takes the password admin's role away.
+    let claims = claims("sub-root", "root@example.org", true, &["sh-admins"]);
+    let root = session_of(&rig.login(claims, Flaw::None)).expect("signed in");
+    let password_admin = rig.status(&rig.admin)["user_id"].as_i64().expect("id");
+    let id = rig.status(&root)["user_id"].as_i64().expect("id");
+    let reply = rig.browser(
+        "PATCH",
+        &format!("/api/v1/admin/users/{password_admin}"),
+        &root,
+        Some(json!({"role": "listener"})),
+    );
+    assert_eq!(reply.status, 200, "{reply:?}");
+
+    let user = rig.browser("GET", &format!("/api/v1/admin/users/{id}"), &root, None);
+    let identity = user.json()["user"]["identities"][0]["id"].clone();
+    let path = format!("/api/v1/admin/users/{id}/identities/{identity}");
+    let reply = rig.browser("DELETE", &path, &root, None);
+    assert_eq!(reply.status, 409, "{reply:?}");
+    assert_eq!(reply.json()["error"], "last_admin");
+    assert!(rig.signed_in(&root));
+}

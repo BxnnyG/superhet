@@ -35,3 +35,7 @@ The first login against a real provider (ZITADEL) showed that reading claims fro
 - No answer refuses the login instead of continuing without groups, because `sync_roles` would otherwise take roles away during a provider outage. A provider that refuses the request for good keeps working as before, from the ID token.
 - The groups claim may be an object keyed by name (ZITADEL's `urn:zitadel:iam:org:project:roles`).
 - The admin page names the cause of the last refused login. Until now only the server log had it, and each of the wrong settings above cost a round of guessing.
+
+## Amendment: linking in the app (ADR-0040)
+
+Identities can also be connected and disconnected by their owner and by an admin, without an email address: see ADR-0040.

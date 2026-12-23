@@ -2,6 +2,7 @@ import { ChangePasswordDialog } from "../auth/ChangePasswordDialog";
 import { useAuth } from "../auth/context";
 import { roleLabel } from "../auth/permissions";
 import { MySessionsDialog } from "../auth/MySessionsDialog";
+import { SsoDialog } from "../auth/SsoDialog";
 import { PushDialog } from "../notifications/PushDialog";
 import { navigate } from "../router";
 import { useAvailableUpdate, useServerVersion } from "./useVersion";
@@ -10,6 +11,7 @@ import {
   BellIcon,
   Button,
   KeyIcon,
+  LinkIcon,
   LogOutIcon,
   ShieldIcon,
   UserIcon,
@@ -22,7 +24,7 @@ export function roleTone(perms: { isAdmin: boolean; isOperator: boolean }) {
   return perms.isAdmin ? "danger" : perms.isOperator ? "accent" : "neutral";
 }
 
-export type AccountDialogKind = "password" | "sessions" | "push";
+export type AccountDialogKind = "password" | "sessions" | "push" | "sso";
 
 /** The dialogs the account block opens; rendered outside the popover so closing it keeps them. */
 export function AccountDialogs({
@@ -35,6 +37,7 @@ export function AccountDialogs({
   const auth = useAuth();
   if (!auth || kind === null) return null;
   if (kind === "push") return <PushDialog onClose={onClose} />;
+  if (kind === "sso") return <SsoDialog onClose={onClose} />;
   return kind === "password" ? (
     <ChangePasswordDialog client={auth.client} onClose={onClose} />
   ) : (
@@ -128,6 +131,19 @@ export function AccountSection({
             }}
           >
             Notifications
+          </Button>
+        )}
+        {!perms.isGuest && auth.sso && (
+          <Button
+            variant="ghost"
+            icon={<LinkIcon />}
+            className="justify-start"
+            onClick={() => {
+              onClose();
+              onDialog("sso");
+            }}
+          >
+            Single sign-on
           </Button>
         )}
         {!perms.isGuest && (
