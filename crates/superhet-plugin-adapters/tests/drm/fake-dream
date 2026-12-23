@@ -77,8 +77,11 @@ def reader():
             return
         received[0] += len(block)
         if os.environ.get("FAKE_DREAM_STDIN"):
-            with open(os.environ["FAKE_DREAM_STDIN"], "w") as out:
+            # Renamed into place: the test reads it while samples still come in.
+            tmp = os.environ["FAKE_DREAM_STDIN"] + ".tmp"
+            with open(tmp, "w") as out:
                 out.write(str(received[0]))
+            os.replace(tmp, os.environ["FAKE_DREAM_STDIN"])
 
 
 if os.environ.get("FAKE_DREAM_DEAF") != "1":
