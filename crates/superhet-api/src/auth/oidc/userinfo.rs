@@ -13,16 +13,27 @@ use super::config::Secret;
 /// Why there is no UserInfo answer to use.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UserInfoError {
-    /// No answer, or one that means "not now": the person can simply try again.
+    /// No answer, or one that means "not now".
     #[error("no answer from the UserInfo endpoint: {0}")]
     Unavailable(String),
-    /// Refused, or not a JSON object with a subject. Trying again does not help, so a login goes
-    /// on with what the ID token says.
+    /// Refused, or not a JSON object with a subject: trying again is unlikely to help.
     #[error("the UserInfo endpoint is not usable: {0}")]
     Unusable(String),
     /// The answer is about somebody else; Core 5.3.2 forbids using it.
     #[error("the UserInfo answer is about another user than the ID token")]
     OtherSubject,
+}
+
+/// Refuse to send an access token in the clear, except in lab set-ups (`plain_ok`).
+///
+/// # Errors
+/// The endpoint is not https.
+pub fn check_transport(endpoint: &str, plain_ok: bool) -> Result<(), UserInfoError> {
+    if plain_ok || endpoint.starts_with("https://") {
+        Ok(())
+    } else {
+        Err(UserInfoError::Unusable(format!("not https: {endpoint}")))
+    }
 }
 
 /// Ask `endpoint` about the user that `access_token` was issued for, who must be `subject`.
@@ -75,6 +86,32 @@ mod tests {
 
     fn ok(body: &str) -> Result<Value, UserInfoError> {
         read(StatusCode::OK, body.as_bytes(), "s1")
+    }
+
+    #[test]
+    fn the_access_token_is_not_sent_in_the_clear() {
+        assert!(check_transport("https://idp.example/userinfo", false).is_ok());
+        assert!(check_transport("http://127.0.0.1:1/userinfo", true).is_ok());
+        assert!(matches!(
+            check_transport("http://idp.example/userinfo", false),
+            Err(UserInfoError::Unusable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_an_outage() {
+        // A port that was free a moment ago.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("port")
+            .port();
+        let token = Secret::new("secret-token".to_owned());
+        let endpoint = format!("http://127.0.0.1:{port}/userinfo");
+        let err = fetch(&Http::new(), &endpoint, &token, "s1")
+            .await
+            .expect_err("nobody listens");
+        assert!(matches!(err, UserInfoError::Unavailable(_)), "{err}");
+        assert!(!format!("{err} {err:?}").contains("secret-token"));
     }
 
     #[test]

@@ -1,10 +1,7 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parseEvent, type DecoderEvent } from "../decoders/events";
+import { describe, expect, it } from "vitest";
 import { describeEvent } from "../decoders/render";
-import { AisMapView } from "./AisMapView";
+import { NOW, report } from "./testing";
 import {
-  AIS_VESSEL,
   DROP_AFTER_MS,
   MAX_TRACK,
   STALE_AFTER_MS,
@@ -18,44 +15,6 @@ import {
   vesselOpacity,
   vessels,
 } from "./model";
-
-// Leaflet needs a real layout; the map has its own code. The (mocked) map loads nothing.
-const mapProps = vi.fn();
-vi.mock("./AisMap", () => ({
-  AisMap: (props: { vessels: { mmsi: number }[]; selected: number | null }) => {
-    mapProps(props);
-    return <div data-testid="map">{props.vessels.map((v) => v.mmsi).join(",")}</div>;
-  },
-}));
-
-const NOW = 1_790_000_000_000;
-
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-  vi.setSystemTime(NOW);
-  mapProps.mockClear();
-});
-afterEach(() => vi.useRealTimers());
-
-let nextId = 1;
-const report = (agoMs: number, data: Record<string, unknown>): DecoderEvent => {
-  const e = parseEvent({
-    id: nextId++,
-    ts_ms: NOW - agoMs,
-    device: "dev0",
-    vfo: 1,
-    freq_hz: 162_000_000,
-    mode: null,
-    kind: AIS_VESSEL,
-    source: "org.superhet.decoder.ais",
-    value: "",
-    meta: { instance: "i-1", data: { class: "A", summary: "x", ...data } },
-  });
-  if (!e) throw new Error("fixture");
-  return e;
-};
-
-const flush = () => act(() => vi.advanceTimersByTimeAsync(0));
 
 describe("vessels", () => {
   it("keeps the newest picture and the track, whatever the event order", () => {
@@ -201,91 +160,50 @@ describe("the log row", () => {
   });
 });
 
-describe("AisMapView", () => {
-  it("lists vessels newest first and draws the ones with a position", async () => {
-    render(
-      <AisMapView
-        events={[
-          report(120_000, { mmsi: 211000001, name: "OLD", lat: 54, lon: 8, sog_kn: 3 }),
-          report(5_000, { mmsi: 211000002, name: "NEW", lat: 54.1, lon: 8.1, sog_kn: 10.2 }),
-          report(1_000, { mmsi: 211000003, name: "NO FIX" }),
-        ]}
-      />,
+describe("what the panel needs from the events", () => {
+  it("takes the reference point, the rate of turn and the message types", () => {
+    const [v] = vessels(
+      [
+        report(9000, {
+          mmsi: 5,
+          lat: 1,
+          lon: 1,
+          sog_kn: 4,
+          msg_types: [1],
+          messages: 3,
+          dim_bow_m: 300,
+          dim_stern_m: 100,
+          dim_port_m: 20,
+          dim_starboard_m: 38,
+        }),
+        report(1000, {
+          mmsi: 5,
+          lat: 1.1,
+          lon: 1.1,
+          sog_kn: 9,
+          rot_deg_min: 6.5,
+          msg_types: [1, 5],
+          messages: 9,
+          length_m: 400,
+          beam_m: 58,
+        }),
+      ],
+      NOW,
     );
-    await flush();
-    const list = within(screen.getByRole("region", { name: "AIS vessels" }));
-    expect(list.getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "NO FIX",
-      "NEW10.2 kn",
-      "OLD3.0 kn",
-    ]);
-    expect(screen.getByTestId("map")).toHaveTextContent("211000003,211000002,211000001");
+    // The exact reference point is not replaced by the guess from length and beam.
+    expect(v?.dims).toEqual({ bow: 300, stern: 100, port: 20, starboard: 38, exact: true });
+    expect(v?.rotDegMin).toBe(6.5);
+    expect(v?.msgTypes).toEqual([1, 5]);
+    expect(v?.messages).toBe(9);
+    expect(v?.firstHeardMs).toBe(NOW - 9000);
+    expect(v?.lastPositionMs).toBe(NOW - 1000);
+    // The speed of each position goes with it, for the colour of the track.
+    expect(v?.track.map((p) => p.sogKn)).toEqual([4, 9]);
   });
 
-  it("shows the details of the picked vessel in knots and km/h and hides them again", async () => {
-    render(
-      <AisMapView
-        events={[
-          report(10_000, {
-            mmsi: 244670316,
-            name: "EVER GIVEN",
-            callsign: "PH1234",
-            imo: 9321483,
-            ship_type_text: "Cargo",
-            status_text: "Under way using engine",
-            lat: 52.0123,
-            lon: 4.1234,
-            sog_kn: 12.3,
-            cog_deg: 270.4,
-            heading_deg: 268,
-            destination: "NLRTM",
-            eta: "11-24 18:30",
-            draught_m: 14.5,
-            length_m: 400,
-            beam_m: 58,
-          }),
-        ]}
-      />,
-    );
-    await flush();
-    expect(screen.queryByTestId("ais-details")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /EVER GIVEN/ }));
-    const d = screen.getByTestId("ais-details");
-    expect(d).toHaveTextContent("244670316");
-    expect(d).toHaveTextContent("PH1234");
-    expect(d).toHaveTextContent("Cargo");
-    expect(d).toHaveTextContent("12.3 kn · 22.8 km/h");
-    expect(d).toHaveTextContent("270°");
-    expect(d).toHaveTextContent("NLRTM");
-    expect(d).toHaveTextContent("400 m × 58 m");
-    expect(d).toHaveTextContent("52.01230, 4.12340");
-    expect(mapProps).toHaveBeenLastCalledWith(expect.objectContaining({ selected: 244670316 }));
-    fireEvent.click(within(d).getByRole("button", { name: "Close details" }));
-    expect(screen.queryByTestId("ais-details")).toBeNull();
-  });
-
-  it("filters the list and says so while nothing has a position", async () => {
-    render(
-      <AisMapView
-        events={[
-          report(1000, { mmsi: 211000001, name: "ANNA", lat: 54, lon: 8 }),
-          report(1000, { mmsi: 211000002, name: "BERTA", lat: 54, lon: 8 }),
-        ]}
-      />,
-    );
-    await flush();
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search vessels" }), {
-      target: { value: "bert" },
-    });
-    expect(screen.getByTestId("map")).toHaveTextContent("211000002");
-    expect(screen.getByTestId("map")).not.toHaveTextContent("211000001");
-  });
-
-  it("says so while no vessel has a position", async () => {
-    render(<AisMapView events={[report(1000, { mmsi: 211000009 })]} />);
-    await flush();
-    expect(
-      screen.getByText("No vessel matches (or none has sent a position)."),
-    ).toBeInTheDocument();
+  it("assumes the antenna amidships when only length and beam are known", () => {
+    const [v] = vessels([report(1000, { mmsi: 6, length_m: 30, beam_m: 8 })], NOW);
+    expect(v?.dims).toEqual({ bow: 15, stern: 15, port: 4, starboard: 4, exact: false });
+    expect(vessels([report(1000, { mmsi: 7 })], NOW)[0]?.dims).toBeNull();
   });
 });

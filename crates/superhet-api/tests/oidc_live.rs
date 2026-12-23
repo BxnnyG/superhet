@@ -753,6 +753,29 @@ fn last_refusal(rig: &Rig) -> Value {
     rig.admin("GET", "/api/v1/admin/oidc", None).json()["last_refusal"].clone()
 }
 
+fn users(rig: &Rig) -> Vec<Value> {
+    let reply = rig.admin("GET", "/api/v1/admin/users", None);
+    reply.json()["users"].as_array().cloned().expect("users")
+}
+
+fn role_of(rig: &Rig, id: i64) -> Value {
+    let user = users(rig)
+        .into_iter()
+        .find(|u| u["id"].as_i64() == Some(id));
+    user.expect("user")["role"].clone()
+}
+
+/// The details of the latest refused login in the audit log.
+fn audited_refusal(rig: &Rig) -> Value {
+    let reply = rig.admin("GET", "/api/v1/admin/audit?limit=200", None);
+    let events = reply.json()["events"].as_array().cloned().expect("events");
+    let event = events
+        .into_iter()
+        .filter(|e| e["action"] == "auth.oidc_login_failed")
+        .max_by_key(|e| e["id"].as_i64());
+    event.expect("a refused login")["details"].clone()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn claims_missing_from_the_id_token_come_from_userinfo() {
     let rig = rig!("userinfo");
@@ -774,13 +797,11 @@ async fn claims_missing_from_the_id_token_come_from_userinfo() {
     rig.idp
         .set_userinfo(200, zitadel_userinfo("z1", "carol@example.org", &[]));
     failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "no_role");
-    let users = rig.admin("GET", "/api/v1/admin/users", None).json();
-    let carol = users["users"]
-        .as_array()
-        .and_then(|u| u.iter().find(|u| u["id"].as_i64() == Some(id)))
-        .cloned()
-        .expect("carol");
-    assert_eq!(carol["role"], "admin", "a refused login changes nothing");
+    assert_eq!(
+        role_of(&rig, id),
+        "admin",
+        "a refused login changes nothing"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -826,6 +847,9 @@ async fn a_refused_login_tells_the_admin_what_is_missing() {
         !refusal.to_string().contains("home.auth.example"),
         "names of claims, not their values: {refusal}"
     );
+    let audited = audited_refusal(&rig);
+    assert_eq!(audited["reason"], "no_role");
+    assert_eq!(audited["detail"], refusal["message"], "{audited}");
 
     // The public status says nothing about it.
     let public = req(rig.port, "GET", "/api/v1/auth/status", None, None);
@@ -846,6 +870,8 @@ async fn a_rejected_token_is_explained_to_the_admin() {
     let rig = rig!("rejected");
     let mut settings = zitadel_settings(&rig);
     settings["accept_audiences_with_azp"] = json!(false);
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
     rig.configure(settings);
     failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "token_invalid");
     let refusal = last_refusal(&rig);
@@ -856,7 +882,7 @@ async fn a_rejected_token_is_explained_to_the_admin() {
             .is_some_and(|m| m.contains("not a trusted audience")),
         "{refusal}"
     );
-    assert_eq!(rig.idp.userinfo_requests(), 0);
+    assert_eq!(rig.idp.userinfo_requests(), 0, "nothing is asked for it");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -872,33 +898,129 @@ async fn a_userinfo_answer_about_somebody_else_is_never_used() {
     assert_eq!(rig.idp.userinfo_requests(), 1);
 }
 
+/// Answers that leave the claims unknown: "not now", refused for good, and nothing to read.
+fn failing_answers() -> [(u16, Value); 5] {
+    [
+        (503, json!({})),
+        (403, json!({"error": "nope"})),
+        (404, json!({})),
+        (200, json!("not an object")),
+        (200, json!({"email": "carol@example.org"})),
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_userinfo_outage_refuses_and_an_unusable_endpoint_is_skipped() {
-    let rig = rig!("uioutage");
+async fn a_userinfo_failure_never_changes_a_linked_account() {
+    let rig = rig!("uilinked");
+    let id = set_email(&rig, "carol", "carol@example.org");
+    let mut settings = zitadel_settings(&rig);
+    // What somebody without any group gets.
+    settings["default_role"] = json!("listener");
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    rig.configure(settings.clone());
+    let running = session_of(&rig.login(zitadel_token("z1"), Flaw::None)).expect("session");
+    assert_eq!(rig.status(&running)["role"], "admin");
+
+    for (status, body) in failing_answers() {
+        rig.idp.set_userinfo(status, body.clone());
+        failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "unavailable");
+        assert_eq!(role_of(&rig, id), "admin", "HTTP {status} {body}");
+        let refusal = last_refusal(&rig);
+        assert_eq!(refusal["code"], "unavailable");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("UserInfo")),
+            "{refusal}"
+        );
+        assert_eq!(audited_refusal(&rig)["detail"], refusal["message"]);
+        assert_eq!(audited_refusal(&rig)["subject"], "z1");
+    }
+    assert_eq!(rig.status(&running)["role"], "admin", "a running session");
+
+    // With roles kept here nothing depends on the endpoint: it is not even asked.
+    settings["sync_roles"] = json!(false);
+    rig.configure(settings);
+    let asked = rig.idp.userinfo_requests();
+    let reply = rig.login(zitadel_token("z1"), Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["role"], "admin", "{me}");
+    assert_eq!(rig.idp.userinfo_requests(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_login_waits_for_the_claims_that_decide_the_account() {
+    let rig = rig!("uifirst");
+    set_email(&rig, "carol", "carol@example.org");
+    let mut settings = zitadel_settings(&rig);
+    settings["auto_provision"] = json!(true);
+    settings["default_role"] = json!("listener");
+    rig.idp.set_userinfo(503, json!({}));
+    rig.configure(settings);
+    let before = users(&rig).len();
+    for (status, body) in failing_answers() {
+        rig.idp.set_userinfo(status, body);
+        failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "unavailable");
+        assert_eq!(users(&rig).len(), before, "no second account for carol");
+    }
+
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    let reply = rig.login(zitadel_token("z1"), Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["username"], "carol", "{me}");
+    assert_eq!(me["role"], "admin", "{me}");
+    assert_eq!(users(&rig).len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_complete_id_token_makes_userinfo_irrelevant() {
+    let rig = rig!("uiskip");
     let mut settings = base_settings(&rig.idp, rig.port);
     settings["link_by_email"] = json!(true);
-    let mut token = claims("u1", "dora@example.org", true, &[]);
-    token.as_object_mut().expect("object").remove("groups");
-
-    // "Not now": refused, so nobody loses a role because the groups were unavailable.
     rig.idp.set_userinfo(503, json!({}));
-    rig.configure(settings.clone());
-    failed_with(&rig.login(token.clone(), Flaw::None), "unavailable");
-    assert_eq!(last_refusal(&rig)["code"], "unavailable");
-
-    // Refused for good: the login goes on with the ID token alone, as without the endpoint.
-    rig.idp.set_userinfo(403, json!({"error": "nope"}));
     rig.configure(settings);
+    let token = claims("u1", "dora@example.org", true, &["sh-ops"]);
     let reply = rig.login(token, Flaw::None);
     let me = rig.status(&session_of(&reply).expect("session"));
-    assert_eq!(me["role"], "listener", "the default role: {me}");
-    let asked = rig.idp.userinfo_requests();
+    assert_eq!(me["role"], "operator", "{me}");
+    assert_eq!(rig.idp.userinfo_requests(), 0);
+}
 
-    // A token that has every claim needs no UserInfo request.
-    let full = claims("u1", "dora@example.org", true, &["sh-ops"]);
-    let reply = rig.login(full, Flaw::None);
-    assert!(session_of(&reply).is_some(), "{reply:?}");
-    assert_eq!(rig.idp.userinfo_requests(), asked);
+#[tokio::test(flavor = "multi_thread")]
+async fn visitors_and_other_users_cannot_hide_why_a_login_was_refused() {
+    let rig = rig!("note");
+    set_email(&rig, "carol", "carol@example.org");
+    set_email(&rig, "dora", "dora@example.org");
+    let mut settings = zitadel_settings(&rig);
+    settings["groups_claim"] = json!("groups");
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    rig.configure(settings);
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "no_role");
+
+    // Anybody can start a login and come back with an error or a made-up code.
+    for (query, code) in [
+        ("error=access_denied", "provider_denied"),
+        ("code=made-up", "unavailable"),
+    ] {
+        let (location, cookie) = rig.start();
+        let state = state_of(&location);
+        let reply = rig.callback(&format!("{query}&state={state}"), Some(&cookie));
+        failed_with(&reply, code);
+        assert_eq!(last_refusal(&rig)["code"], "no_role", "after {query}");
+    }
+
+    // Somebody else getting in says nothing about the one who was refused.
+    let dora = claims("d1", "dora@example.org", true, &["admin"]);
+    assert!(session_of(&rig.login(dora, Flaw::None)).is_some());
+    assert_eq!(last_refusal(&rig)["code"], "no_role");
+
+    let mut token = zitadel_token("z1");
+    token["groups"] = json!(["admin"]);
+    assert!(session_of(&rig.login(token, Flaw::None)).is_some());
+    assert_eq!(last_refusal(&rig), Value::Null, "settled");
 }
 
 fn with_sid(mut claims: Value, sid: &str) -> Value {
@@ -1479,6 +1601,10 @@ async fn a_signed_in_account_connects_its_identity_and_can_then_use_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_only_finishes_where_it_started_and_never_takes_over_an_identity() {
     let rig = rig!("connect_guard");
+    rig.idp.set_userinfo(
+        200,
+        json!({"sub": "sub-x", "email": "shown@example.org", "email_verified": true}),
+    );
     rig.configure(manual_only(&rig));
     let anna = make_user(rig.port, &rig.admin, "anna", "operator");
     let bert = make_user(rig.port, &rig.admin, "bert", "listener");
@@ -1525,7 +1651,12 @@ async fn a_link_only_finishes_where_it_started_and_never_takes_over_an_identity(
     failed_with(&reply, "token_invalid");
     assert_eq!(rig.mine(&anna)["identities"], json!([]));
 
-    linked(&rig.connect(&anna, &password_of("anna"), identity.clone()));
+    let bare = json!({"sub": "sub-x"});
+    linked(&rig.connect(&anna, &password_of("anna"), bare));
+    assert_eq!(
+        rig.mine(&anna)["identities"][0]["email"],
+        "shown@example.org"
+    );
     let reply = rig.connect(&bert, &password_of("bert"), identity);
     failed_with(&reply, "identity_in_use");
     assert_eq!(rig.mine(&bert)["identities"], json!([]));
@@ -1588,6 +1719,11 @@ async fn disconnecting_needs_the_password_and_never_locks_the_person_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admin_links_the_identity_of_a_refused_sign_in() {
     let rig = rig!("admin_link");
+    // The token will carry no address: UserInfo is asked for it, for the admin's sake.
+    rig.idp.set_userinfo(
+        200,
+        json!({"sub": "sub-anna", "email": "anna@example.org", "email_verified": true}),
+    );
     rig.configure(manual_only(&rig));
     let anna = make_user(rig.port, &rig.admin, "anna", "operator");
     let id = rig.status(&anna)["user_id"].as_i64().expect("id");
@@ -1600,7 +1736,15 @@ async fn an_admin_links_the_identity_of_a_refused_sign_in() {
     let refusal = last_refusal(&rig);
     assert_eq!(refusal["identity"]["subject"], "sub-anna", "{refusal}");
     assert_eq!(refusal["identity"]["name"], "Anna Example", "{refusal}");
-    assert_eq!(refusal["identity"]["email"], Value::Null, "{refusal}");
+    assert_eq!(
+        refusal["identity"]["email"], "anna@example.org",
+        "{refusal}"
+    );
+    // A visitor who never signed in at the provider cannot replace the note.
+    let (location, cookie) = rig.start();
+    let query = format!("error=access_denied&state={}", state_of(&location));
+    failed_with(&rig.callback(&query, Some(&cookie)), "provider_denied");
+    assert_eq!(last_refusal(&rig)["id"], refusal["id"]);
 
     let body = |refusal: &Value| json!({"refusal_id": refusal["id"], "user_id": id});
     for refused in [body(&old), body(&json!({"id": "made-up"}))] {

@@ -122,6 +122,24 @@ export const DSD_RAW = {
   install: { acknowledge: { text: "Needs dsd-fme, which you install yourself." } },
 };
 
+export const DRM_ID = "org.superhet.decoder.drm";
+
+export const DRM_RAW = {
+  plugin: {
+    id: DRM_ID,
+    name: "DRM (Dream)",
+    version: "0.1.0",
+    protocol: 1,
+    license: "AGPL-3.0-only",
+    type: "decoder",
+    description: "Digital Radio Mondiale: station, text, mode, signal quality and the audio",
+  },
+  runtime: { kind: "process", transport: "framed", command: ["superhet-plugin-adapter", "drm"] },
+  input: { kind: "iq", sample_rate: 48000, format: "cs16", bandwidth_hz: 10000 },
+  device: { exclusive: false },
+  install: { acknowledge: { text: "Runs Dream as a separate process." } },
+};
+
 export const TETRA_ID = "org.superhet.decoder.tetra";
 
 export const TETRA_RAW = {
@@ -161,6 +179,7 @@ export const FT8_RAW = {
 };
 
 export const aprs: PluginManifest = parseManifest(APRS_RAW);
+export const drm: PluginManifest = parseManifest(DRM_RAW);
 export const dsd: PluginManifest = parseManifest(DSD_RAW);
 export const ft8: PluginManifest = parseManifest(FT8_RAW);
 export const m17: PluginManifest = parseManifest(M17_RAW);

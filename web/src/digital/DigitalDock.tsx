@@ -7,6 +7,15 @@ import { formatMhz, formatTime, type DecoderEvent } from "../decoders/events";
 import { DecoderEventStore } from "../decoders/store";
 import { describeHttpError } from "../http";
 import type { PluginInstance } from "../plugins/api";
+import { DrmNow } from "../drm/DrmNow";
+import {
+  DRM_LOG_KINDS,
+  DRM_PLUGIN_ID,
+  playingService,
+  serviceName,
+  type DrmStatus,
+} from "../drm/model";
+import { useDrmStatus } from "../drm/useDrmStatus";
 import { DsdNow } from "../dsd/DsdNow";
 import { DSD_CALL_END, DSD_PLUGIN_ID, sourceLabel, type DsdStatus } from "../dsd/model";
 import { useDsdStatus } from "../dsd/useDsdStatus";
@@ -177,6 +186,11 @@ function DockPanel({
   const dsd = useDsdStatus(mode.pluginId === DSD_PLUGIN_ID ? instance.id : null);
   const dsdOnAir = dsd.stale ? undefined : dsd.status.now[0];
   const needsTool = !dsd.stale && dsd.status.tool.state === "missing";
+  // DRM: the station on the air, and whether Dream is there.
+  const drm = useDrmStatus(mode.pluginId === DRM_PLUGIN_ID ? instance.id : null);
+  const drmStation = !drm.stale && drm.status.locked ? playingService(drm.status) : null;
+  const drmNeedsTool =
+    !drm.stale && (drm.status.tool.state === "missing" || drm.status.tool.state === "unsupported");
   // TETRA: the cell, the calls on the air, and whether tetra-rx and the user's ETSI codec are there.
   const tetra = useTetraStatus(mode.pluginId === TETRA_PLUGIN_ID ? instance.id : null);
   const tetraOnAir = tetra.stale ? undefined : tetra.status.now[0];
@@ -248,6 +262,12 @@ function DockPanel({
           </Badge>
         )}
         {needsTool && <Badge tone="warn">needs dsd-fme</Badge>}
+        {drmNeedsTool && <Badge tone="warn">needs Dream</Badge>}
+        {drmStation !== null && (
+          <Badge tone="success" dot pulse>
+            <span className="max-w-40 truncate">{serviceName(drmStation)}</span>
+          </Badge>
+        )}
         {mode.pluginId === TETRA_PLUGIN_ID &&
           !tetra.stale &&
           tetra.status.tool.state === "missing" && <Badge tone="warn">needs tetra-rx</Badge>}
@@ -338,6 +358,7 @@ function DockPanel({
             readOnly={readOnly}
             m17={mode.id === "m17" ? m17 : null}
             dsd={mode.pluginId === DSD_PLUGIN_ID ? dsd : null}
+            drm={mode.pluginId === DRM_PLUGIN_ID ? drm : null}
             tetra={mode.pluginId === TETRA_PLUGIN_ID ? tetra : null}
             adsb={adsb}
           />
@@ -356,6 +377,7 @@ const COLUMNS: Record<DigitalMode["id"], readonly [string, string, string]> = {
   dpmr: ["Call", "Colour code", "Duration · encryption"],
   nxdn: ["Call", "RAN", "Duration · encryption"],
   tetra: ["Call · message", "Channel · encryption", "Duration · text"],
+  drm: ["Event", "Station", "Detail"],
   ais: ["Vessel", "MMSI · type", "Speed · course · destination"],
   acars: ["Aircraft", "Flight · label", "Text"],
   vdl2: ["Aircraft", "Flight · label", "Text"],
@@ -376,6 +398,7 @@ function Output({
   readOnly,
   m17,
   dsd,
+  drm,
   tetra,
   adsb,
 }: {
@@ -391,6 +414,8 @@ function Output({
   m17: { status: M17Status; stale: boolean } | null;
   /** DMR / dPMR / NXDN only: the plugin's status poll. */
   dsd: { status: DsdStatus; stale: boolean } | null;
+  /** DRM only: the plugin's status poll. */
+  drm: { status: DrmStatus; stale: boolean } | null;
   /** TETRA only: the plugin's status poll. */
   tetra: { status: TetraStatus; stale: boolean } | null;
   /** ACARS / VDL2: the ADS-B picture the messages are linked to. */
@@ -415,9 +440,11 @@ function Output({
       ? [M17_CALL_END]
       : dsd !== null
         ? [DSD_CALL_END]
-        : tetra !== null
-          ? [TETRA_CALL_END, TETRA_SDS, TETRA_STATUS]
-          : null;
+        : drm !== null
+          ? DRM_LOG_KINDS
+          : tetra !== null
+            ? [TETRA_CALL_END, TETRA_SDS, TETRA_STATUS]
+            : null;
   const rows = snap.events
     .filter(
       (e) => e.meta.instance === instance.id && (logKinds === null || logKinds.includes(e.kind)),
@@ -426,7 +453,6 @@ function Output({
   const [h1, h2, h3] = COLUMNS[mode.id];
   const [view, setView] = useState<"list" | "map">("list");
   const hasMap = mode.id === "aprs" || mode.id === "ais";
-  const MapView = mode.id === "ais" ? AisMapView : AprsMapView;
   // Datalink messages that name an aircraft the ADS-B decoder currently sees get a button.
   const linkable = mode.id === "acars" || mode.id === "vdl2";
   const aircraftFor = useAircraftLinks(linkable ? adsb : undefined);
@@ -468,6 +494,13 @@ function Output({
           running={instance.state === "running" && verdictTone === "success"}
         />
       )}
+      {drm !== null && (
+        <DrmNow
+          status={drm.status}
+          stale={drm.stale}
+          running={instance.state === "running" && healthy}
+        />
+      )}
       {dsd !== null && (
         <DsdNow
           status={dsd.status}
@@ -497,18 +530,28 @@ function Output({
             </p>
           }
         >
-          <MapView events={mapEvents} />
+          {mode.id === "ais" ? (
+            // The vessel panel needs room: it opens full screen like the ADS-B view; closing it
+            // leaves the small map in the dock.
+            <AisMapView events={mapEvents} startExpanded />
+          ) : (
+            <AprsMapView events={mapEvents} />
+          )}
         </Suspense>
       ) : rows.length === 0 ? (
         <div className="px-4 py-5 text-sm text-fg-muted" data-testid="dock-empty">
           <p className="font-medium text-fg">
             {dsd !== null && !dsd.stale && dsd.status.tool.state === "missing"
               ? "Waiting for dsd-fme"
-              : tetra !== null && !tetra.stale && tetra.status.tool.state === "missing"
-                ? "Waiting for tetra-rx"
-                : instance.state === "running"
-                  ? "Listening…"
-                  : "Waiting for the decoder"}
+              : drm !== null &&
+                  !drm.stale &&
+                  (drm.status.tool.state === "missing" || drm.status.tool.state === "unsupported")
+                ? "Waiting for Dream"
+                : tetra !== null && !tetra.stale && tetra.status.tool.state === "missing"
+                  ? "Waiting for tetra-rx"
+                  : instance.state === "running"
+                    ? "Listening…"
+                    : "Waiting for the decoder"}
           </p>
           <p className="mt-1 max-w-prose">{expectText(mode, vfo?.freqHz ?? instance.freqHz)}</p>
           {!snap.loaded && <p className="mt-1 text-xs text-fg-subtle">Loading history…</p>}

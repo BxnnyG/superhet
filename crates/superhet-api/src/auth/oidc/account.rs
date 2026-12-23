@@ -23,6 +23,7 @@ use superhet_db::oidc as db;
 
 use super::config::{Identity, OidcSettings};
 use super::flow::{self, LinkTarget};
+use super::refusal;
 use super::routes::{failure_code, verify};
 use crate::auth::routes::{
     account_who, check_rate, invalid_credentials, parse_json, record_failure,
@@ -290,7 +291,7 @@ pub(super) async fn finish_link(
             )
             .await;
     };
-    let verified = match verify(auth, settings, code, pending).await {
+    let (provider, mut verified) = match verify(auth, settings, code, pending).await {
         Ok(v) => v,
         Err(err) => {
             tracing::warn!(%err, "OIDC linking failed");
@@ -299,6 +300,15 @@ pub(super) async fn finish_link(
             return Err(code);
         }
     };
+    // Only for the address shown next to the link, so a failure changes nothing.
+    if !(verified.payload.get("email").is_some()
+        && verified.payload.get("email_verified").is_some())
+    {
+        verified.userinfo = provider
+            .userinfo(auth.oidc().providers.http(), &verified)
+            .await
+            .unwrap_or_default();
+    }
     let identity = Identity::from_claims(
         &verified.issuer,
         &verified.subject,
@@ -309,14 +319,18 @@ pub(super) async fn finish_link(
     let email = identity
         .email
         .as_deref()
-        .filter(|_| identity.email_verified);
-    let details = json!({"issuer": identity.issuer, "subject": identity.subject});
+        .filter(|_| identity.email_verified)
+        .map(refusal::text);
+    let details = json!({
+        "issuer": refusal::text(&identity.issuer),
+        "subject": refusal::text(&identity.subject),
+    });
     let linked = db::link(
         pool,
         session.user_id,
         &identity.issuer,
         &identity.subject,
-        email,
+        email.as_deref(),
     )
     .await
     .map_err(|err| {

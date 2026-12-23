@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -14,6 +14,8 @@ use crate::auth::token;
 
 /// Longest text kept (parts of it come from the provider).
 const MAX_TEXT: usize = 600;
+/// How long a refusal is worth showing; the audit log has them all.
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// Most claim names kept, and the longest one.
 const MAX_CLAIMS: usize = 40;
 const MAX_CLAIM_NAME: usize = 128;
@@ -75,10 +77,12 @@ pub struct RefusedIdentity {
 }
 
 impl RefusedIdentity {
-    /// From a verified login. `None` if issuer or subject are too long to be stored.
+    /// From a verified login. `None` if issuer or subject cannot be stored and shown exactly as
+    /// they are (too long, or with control characters).
     #[must_use]
     pub fn new(identity: &Identity, token: &Value, userinfo: Option<&Value>) -> Option<Self> {
-        if identity.issuer.chars().count() > 512 || identity.subject.chars().count() > 255 {
+        let exact = |raw: &str, max: usize| bounded(raw, max) == raw;
+        if !exact(&identity.issuer, 512) || !exact(&identity.subject, 255) {
             return None;
         }
         let name = ["name", "preferred_username"].iter().find_map(|claim| {
@@ -97,41 +101,91 @@ impl RefusedIdentity {
     }
 }
 
-/// Holds the last [`Refusal`] until a sign-in succeeds or the settings change.
-#[derive(Debug, Default)]
-pub struct LastRefusal(Mutex<Option<Refusal>>);
-
-impl LastRefusal {
-    /// Remember a refusal.
-    pub fn note(&self, code: &'static str, message: &str, claims: Vec<String>) {
-        self.note_identity(code, message, claims, None);
-    }
-
-    /// Remember a refusal together with who was refused.
-    pub fn note_identity(
-        &self,
-        code: &'static str,
-        message: &str,
-        claims: Vec<String>,
-        identity: Option<RefusedIdentity>,
-    ) {
+impl Refusal {
+    /// A refusal that happened now.
+    #[must_use]
+    pub fn new(code: &'static str, message: &str, claims: Vec<String>) -> Self {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_secs()).ok())
             .unwrap_or(0);
-        self.set(Some(Refusal {
+        Self {
             at,
             code,
-            message: bounded(message, MAX_TEXT),
+            message: text(message),
             claims,
             // Without randomness there is no id to name, so the identity cannot be linked.
             id: token::generate_token().unwrap_or_default(),
-            identity,
+            identity: None,
+        }
+    }
+
+    /// The same refusal, naming who was refused.
+    #[must_use]
+    pub fn about(mut self, identity: Option<RefusedIdentity>) -> Self {
+        self.identity = identity;
+        self
+    }
+}
+
+#[derive(Debug)]
+struct Kept {
+    refusal: Refusal,
+    /// The refused identity, if a token was accepted.
+    subject: Option<String>,
+    /// Somebody had signed in at the provider. Any visitor can cause the other failures.
+    signed_in: bool,
+    since: Instant,
+}
+
+/// Holds the last [`Refusal`] for a day, until the same person gets in or the settings change.
+#[derive(Debug, Default)]
+pub struct LastRefusal(Mutex<Option<Kept>>);
+
+impl LastRefusal {
+    /// Remember a refusal of somebody who had signed in at the provider; `subject` if the token
+    /// was accepted.
+    pub fn note(&self, refusal: Refusal, subject: Option<&str>) {
+        self.set(Some(Kept {
+            refusal,
+            subject: subject.map(str::to_owned),
+            signed_in: true,
+            since: Instant::now(),
         }));
     }
 
-    /// The identity of the refusal called `id`, if that is still the last one.
+    /// Remember a failure that a visitor can cause without signing in at the provider. It never
+    /// replaces a refusal from [`Self::note`].
+    pub fn note_unproven(&self, refusal: Refusal) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|k| k.signed_in && k.since.elapsed() < KEPT_FOR)
+        {
+            return;
+        }
+        *slot = Some(Kept {
+            refusal,
+            subject: None,
+            signed_in: false,
+            since: Instant::now(),
+        });
+    }
+
+    /// `subject` got in: drop what was noted about them, or about the provider as a whole. A
+    /// refusal of somebody else stays.
+    pub fn succeeded(&self, subject: &str) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|k| k.subject.as_deref().is_none_or(|s| s == subject))
+        {
+            *slot = None;
+        }
+    }
+
+    /// The identity of the refusal called `id`, if that is still the one shown.
     #[must_use]
     pub fn identity_of(&self, id: &str) -> Option<RefusedIdentity> {
         if id.is_empty() {
@@ -142,9 +196,9 @@ impl LastRefusal {
 
     /// Forget the refusal called `id`, unless another one replaced it meanwhile.
     pub fn clear_id(&self, id: &str) {
-        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.as_ref().is_some_and(|r| r.id == id) {
-            *last = None;
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|k| k.refusal.id == id) {
+            *slot = None;
         }
     }
 
@@ -159,21 +213,38 @@ impl LastRefusal {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .filter(|k| k.since.elapsed() < KEPT_FOR)
+            .map(|k| k.refusal.clone())
     }
 
-    fn set(&self, value: Option<Refusal>) {
+    fn set(&self, value: Option<Kept>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = value;
     }
 }
 
-/// At most `max` characters of `text`.
-#[must_use]
-pub fn bounded(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
+/// At most `max` characters of `raw`, without control characters (a NUL cannot be stored in the
+/// audit log) and without the marks that reorder text on screen.
+fn bounded(raw: &str, max: usize) -> String {
+    let mut out: String = raw
+        .chars()
+        .take(max)
+        .map(|c| match c {
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    if raw.chars().nth(max).is_some() {
+        out.push('…');
     }
+    out
+}
+
+/// A cause fit for the note and the audit log.
+#[must_use]
+pub fn text(raw: &str) -> String {
+    bounded(raw, MAX_TEXT)
 }
 
 /// Names of the claims about the user in the ID token and the UserInfo answer.
@@ -201,14 +272,15 @@ pub fn explain(
     identity: &Identity,
     claims: &[String],
 ) -> String {
-    match denial {
+    let cause = match denial {
         Denial::NoRole => no_role(settings, identity, claims),
         Denial::NoAccount => no_account(settings, identity),
         Denial::Disabled => "The account is disabled here.".to_owned(),
         Denial::AlreadyLinked => "The account with this email address already belongs to another \
                                   identity at this provider."
             .to_owned(),
-    }
+    };
+    text(&cause)
 }
 
 fn no_role(settings: &OidcSettings, identity: &Identity, claims: &[String]) -> String {
@@ -377,11 +449,57 @@ mod tests {
         );
     }
 
+    fn refusal(code: &'static str) -> Refusal {
+        Refusal::new(code, "why", Vec::new())
+    }
+
+    fn kept(last: &LastRefusal) -> Option<&'static str> {
+        last.get().map(|r| r.code)
+    }
+
+    #[test]
+    fn what_a_visitor_can_cause_never_hides_a_real_refusal() {
+        let last = LastRefusal::default();
+        last.note_unproven(refusal("provider_denied"));
+        assert_eq!(kept(&last), Some("provider_denied"), "better than nothing");
+        last.note_unproven(refusal("unavailable"));
+        assert_eq!(kept(&last), Some("unavailable"));
+        last.note(refusal("no_role"), Some("s1"));
+        last.note_unproven(refusal("provider_denied"));
+        assert_eq!(kept(&last), Some("no_role"));
+        last.note(refusal("token_invalid"), None);
+        assert_eq!(kept(&last), Some("token_invalid"), "the latest real one");
+    }
+
+    #[test]
+    fn only_the_refused_person_getting_in_settles_their_refusal() {
+        let last = LastRefusal::default();
+        last.note(refusal("no_role"), Some("s1"));
+        last.succeeded("the-admin-who-came-to-read-it");
+        assert_eq!(kept(&last), Some("no_role"));
+        last.succeeded("s1");
+        assert_eq!(kept(&last), None);
+        // About the provider as a whole: anybody getting in shows that it works.
+        last.note(refusal("token_invalid"), None);
+        last.succeeded("s2");
+        assert_eq!(kept(&last), None);
+    }
+
+    #[test]
+    fn control_and_reordering_characters_are_taken_out() {
+        let odd = "a\u{0}b\nc\u{202E}d";
+        assert_eq!(text(odd), "a b c d");
+        let id = identity(None, false, &[odd]);
+        let cause = explain(Denial::NoRole, &settings(), &id, &[]);
+        assert!(!cause.chars().any(char::is_control), "{cause}");
+    }
+
     #[test]
     fn the_last_refusal_is_kept_until_cleared_and_bounded() {
         let last = LastRefusal::default();
         assert_eq!(last.get(), None);
-        last.note("no_role", &"ü".repeat(5000), vec!["email".into()]);
+        let long = Refusal::new("no_role", &"ü".repeat(5000), vec!["email".into()]);
+        last.note(long, Some("s1"));
         let kept = last.get().expect("kept");
         assert_eq!(kept.code, "no_role");
         assert_eq!(kept.message.chars().count(), MAX_TEXT + 1);

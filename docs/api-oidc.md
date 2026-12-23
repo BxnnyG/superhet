@@ -30,15 +30,20 @@ Callback URL to register at the provider (shown, with a copy button, on the admi
 
 ### When a sign-in is refused
 
-The login page only says that it did not work. Admins see the cause on the same page: the last refused sign-in is kept in memory (`last_refusal` in `GET /api/v1/admin/oidc`: `{"at", "code", "message", "claims"}`) until the next success, a settings change or a restart. `message` says what was missing (no email address, an unverified one, no account with it, no groups in the configured claim and which claim looks like it, a rejected audience) and `claims` lists the names, never the values, of the claims the provider sent about the user. The audit event `auth.oidc_login_failed` carries the same text as `detail`.
+The login page only says that it did not work. Admins see the cause on the same page: the last refused sign-in is kept in memory (`last_refusal` in `GET /api/v1/admin/oidc`: `{"at", "code", "message", "claims", "id", "identity"}`) for up to 24 hours, until that person gets in, the settings change or the api restarts. What any visitor can cause without signing in at the provider (a cancelled sign-in, a made-up code) never replaces it. `message` says what was missing (no email address, an unverified one, no account with it, no groups in the configured claim and which claim looks like it, a rejected audience) and `claims` lists the names, never the values, of the claims the provider sent about the user. The audit event `auth.oidc_login_failed` carries the same text as `detail`.
+
+For `no_account`, `identity` is who was refused: `{"issuer", "subject", "name", "email", "email_verified"}` from the verified token, completed from UserInfo (asked once more here, best effort). An admin can give it to an account with "Link to account" (`POST /api/v1/admin/oidc/link` with `{"refusal_id": id, "user_id"}`, `docs/api-users.md`); link only if you know that this attempt was that person. `identity` is `null` for every other refusal.
 
 ## Claims
 
-Email address, user name and groups are read from the ID token. If it lacks one of them (`email`, `email_verified`, the username claim or the groups claim), Superhet asks the provider's UserInfo endpoint with the access token of the same login and fills in what is missing; a claim the ID token has always wins, and an email address is only ever used together with the `email_verified` of the same source.
+Email address, user name and groups are read from the ID token. If it lacks one that this sign-in uses, Superhet asks the provider's UserInfo endpoint with the access token of the same login and fills the gap. A claim the ID token has wins. The email address and its `email_verified` always come from the same source: if the ID token has only one of the two and UserInfo has an address, both are taken from UserInfo.
 
-- The answer must be about the same `sub`, otherwise the login is refused (`token_invalid`).
-- No answer, HTTP 429 or 5xx: the login is refused (`unavailable`), so that nobody loses a role because the groups could not be read. Any other status, or an answer that is not JSON: logged, and the login goes on with the ID token alone.
-- Groups may be an array of names, one name, or an object whose keys are the names (ZITADEL roles). A key counts only if its value is `true` or an object with content.
+- **Needed** are the groups if they decide the role (groups are assigned to roles here, and the account is new or `sync_roles` is on), and `email` with `email_verified` for a first sign-in with `link_by_email`. If they cannot be read (no answer, any HTTP status but 200, not JSON, no `sub`, not https), the sign-in is refused (`unavailable`): unknown is neither "no groups" nor "no address", so an outage takes or gives nobody a role and creates no second account.
+- **Helpful** are the username claim and the email address for an account that is created. If they cannot be read, that is logged and the sign-in goes on.
+- If nothing depends on UserInfo, it is not asked. Roles kept in Superhet (`sync_roles` off) make the sign-in of existing accounts independent of it.
+
+- The answer must be about the same `sub`. Another one is never used, and refuses the sign-in (`token_invalid`) if a needed claim depends on it.
+- Groups may be an array of names, one name, or an object whose keys are the names (ZITADEL roles). A key counts only if its value is `true` or an object with text in it (ZITADEL: `{"admin": {"<organisation id>": "<domain>"}}`).
 
 ## Environment
 
@@ -52,6 +57,15 @@ If `SUPERHET_OIDC_ISSUER` is set, the whole configuration comes from these varia
 - `SUPERHET_OIDC_AUTO_PROVISION`, `SUPERHET_OIDC_LINK_BY_EMAIL`, `SUPERHET_OIDC_SYNC_ROLES` (default on), `SUPERHET_OIDC_LOCAL_LOGIN` (default on)
 - `SUPERHET_OIDC_RP_LOGOUT`, `SUPERHET_OIDC_BACKCHANNEL_LOGOUT` (both default on; see "Logout")
 - `SUPERHET_OIDC_KEEP_LOCAL_LOGIN` (recovery: password logins on whatever the settings say), `SUPERHET_OIDC_ALLOW_HTTP` (accept plain-http providers on non-loopback hosts; insecure)
+
+## Connecting and disconnecting your own account
+
+Account menu, "Single sign-on" (`docs/adr/0040-oidc-account-linking.md`). It needs the account's password; accounts without one (created by single sign-on) can do neither.
+
+- `GET /api/v1/auth/oidc/link` (session): `{"enabled", "name", "has_password", "local_login", "identities": [{"issuer", "subject", "email", "linked_at_ms", "last_login_ms"}]}`.
+- `POST /api/v1/auth/oidc/link` with `{"current_password"}` (session, `Origin` required, rate limited like a sign-in): `{"url"}`, to be opened in the same browser; sets the binding cookie. `401 invalid_credentials`, `409 not_enabled` / `no_password` / `already_linked`, `503 unavailable`.
+- The provider sends the browser to the ordinary callback. It connects the identity only if the session is the same one as at the start, then redirects to `/?oidc_linked=1`, or to `/?oidc_error=<code>` (`session_changed`, `identity_in_use`, `account_has_identity`, or one of the sign-in codes). No session is created or changed and no role is touched. Because the session cookie is `SameSite=Strict`, the callback may first answer a small page that requests it again from this origin.
+- `DELETE /api/v1/auth/oidc/link` with `{"current_password"}`: `204`; the other sessions that came from the identity end. `409 no_password` / `local_login_disabled`: it would lock you out.
 
 ## Rules
 
@@ -74,6 +88,6 @@ Design in ADR-0024. Two independent switches, both default on (admin page, "Sign
 - `POST /api/v1/auth/oidc/backchannel-logout` (public, called by the provider, not the browser): see "Logout".
 - `GET /api/v1/auth/status` gains `"oidc": {"enabled": bool, "name": string|null, "login_url": string|null}`; the login page shows "Sign in with <name>".
 - Admin (role admin, CSRF header as for other admin writes): `GET`/`PUT /api/v1/admin/oidc` return `{"oidc": {...settings...}, "source": "env"|"database", "redirect_url", "client_secret_set", "oidc_admin_exists", "local_login_active", "keep_local_login"}` (`PUT` answers 409 `managed_by_env` in env mode); `POST /api/v1/admin/oidc/test` returns `{"ok": bool, "issuer"?, "end_session"?, "error"?, "status"?, "url"?, "hint"?, "suggested_issuer"?}` (`status`/`url`: HTTP status and discovery URL of a failed request; `hint`, `suggested_issuer`: see "When the issuer is wrong"). The view also carries `last_error` (`{at, issuer, url, status, message}` or null). The view also carries `post_logout_url` and `backchannel_url` (null until the public URL is set), the settings carry `rp_logout` and `backchannel_logout`.
-- Users in `docs/api-users.md` responses carry `email` and `oidc` (linked identity).
+- Users in `docs/api-users.md` responses carry `email`, `oidc` and `identities`.
 
-Audit actions: `auth.oidc_backchannel_logout`, `auth.logout` (`provider_logout`), `auth.oidc_login`, `auth.oidc_login_failed`, `auth.oidc_link`, `auth.oidc_provision`, `user.role_change` (`source: oidc`), `settings.change`.
+Audit actions: `auth.oidc_backchannel_logout`, `auth.logout` (`provider_logout`), `auth.oidc_login`, `auth.oidc_login_failed`, `auth.oidc_link`, `auth.oidc_unlink`, `auth.oidc_provision`, `user.role_change` (`source: oidc`), `settings.change`.

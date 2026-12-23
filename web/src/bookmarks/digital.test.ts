@@ -40,12 +40,14 @@ const saved = (id: string, over: Partial<Bookmark> = {}): Bookmark => ({
 describe("digital modes in bookmarks", () => {
   it("offers every mode of the Digital picker as a protocol", () => {
     // LRPT (weather satellites, ADR-0034) is not stored with bookmarks: no migration, a bookmark
-    // of 137.9 MHz tunes the frequency only (`channelOf` answers null for it).
-    for (const m of DIGITAL_MODES.filter((mode) => mode.id !== "lrpt")) {
+    // of 137.9 MHz tunes the frequency only (`channelOf` answers null for it). The same holds for
+    // DRM (ADR-0038): a bookmark keeps frequency and width, the decoder is started by hand.
+    for (const m of DIGITAL_MODES.filter((mode) => mode.id !== "lrpt" && mode.id !== "drm")) {
       expect(DIGITAL_PROTOCOLS).toContain(m.id);
       expect(PROTOCOL_LABEL[m.id as keyof typeof PROTOCOL_LABEL]).toBe(m.label);
       expect(modeOfProtocol(m.id)?.pluginId).toBe(m.pluginId);
     }
+    expect(channelOf(digitalMode("drm"))).toBeNull();
     // P25 is stored but has no decoder to start.
     expect(modeOfProtocol("p25")).toBeNull();
   });
