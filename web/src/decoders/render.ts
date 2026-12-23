@@ -7,6 +7,17 @@
 import { isRec, type Rec } from "../spectrum/api";
 import { FT8_MESSAGE, WSPR_SPOT, gridCentre } from "../ft8/model";
 import {
+  DRM_MODE,
+  DRM_SERVICE,
+  DRM_SIGNAL,
+  DRM_TEXT,
+  formatDb as drmDb,
+  modeLabel as drmModeLabel,
+  parseService as parseDrmService,
+  serviceFacts as drmFacts,
+  serviceName as drmName,
+} from "../drm/model";
+import {
   DSD_CALL_END,
   DSD_CALL_START,
   channelLabel,
@@ -589,6 +600,118 @@ function dsd(e: DecoderEvent, d: Rec): EventView | null {
   };
 }
 
+// ---------- DRM ----------
+
+function numberOf(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function drm(e: DecoderEvent, d: Rec): EventView | null {
+  const base = { link: null, mono: false, raw: rawJson(d) };
+  switch (e.kind) {
+    case DRM_SIGNAL: {
+      const locked = d.locked === true;
+      const fields: EventField[] = [];
+      const snr = numberOf(d.snr_db);
+      const mer = numberOf(d.mer_db);
+      put(fields, "SNR", snr === null ? null : drmDb(snr));
+      put(fields, "MER", mer === null ? null : drmDb(mer));
+      put(fields, "Mode", typeof d.mode === "string" ? d.mode : null);
+      const width = numberOf(d.bandwidth_khz);
+      put(fields, "Bandwidth", width === null ? null : `${width} kHz`);
+      return {
+        label: "DRM",
+        tone: locked ? "success" : "neutral",
+        title: locked ? "DRM signal locked" : "DRM signal lost",
+        headline: locked ? "Signal locked" : "Signal lost",
+        tags: width === null ? [] : [`${width} kHz`],
+        detail: null,
+        fields,
+        ...base,
+      };
+    }
+    case DRM_MODE: {
+      const width = numberOf(d.bandwidth_khz);
+      const mode = {
+        robustness: typeof d.robustness === "string" ? d.robustness : "?",
+        bandwidthKhz: width,
+        interleaver: typeof d.interleaver === "string" ? d.interleaver : "?",
+        sdcMode: typeof d.sdc_mode === "string" ? d.sdc_mode : "?",
+        mscMode: typeof d.msc_mode === "string" ? d.msc_mode : "?",
+        protectionA: numberOf(d.protection_a) ?? 0,
+        protectionB: numberOf(d.protection_b) ?? 0,
+        audioServices: numberOf(d.audio_services) ?? 0,
+        dataServices: numberOf(d.data_services) ?? 0,
+      };
+      const fields: EventField[] = [];
+      put(fields, "Robustness mode", mode.robustness);
+      put(fields, "Bandwidth", width === null ? null : `${width} kHz`);
+      put(fields, "MSC modulation", mode.mscMode);
+      put(fields, "SDC modulation", mode.sdcMode);
+      put(fields, "Interleaver", mode.interleaver);
+      put(fields, "Protection (A / B)", `${mode.protectionA} / ${mode.protectionB}`);
+      put(fields, "Audio services", mode.audioServices);
+      put(fields, "Data services", mode.dataServices);
+      return {
+        label: "Mode",
+        tone: "neutral",
+        title: "DRM transmission mode",
+        headline: drmModeLabel(mode),
+        tags: [],
+        detail: `${mode.sdcMode} SDC · ${mode.interleaver} interleaver`,
+        fields,
+        ...base,
+      };
+    }
+    case DRM_SERVICE: {
+      const service = parseDrmService(d);
+      if (service === null) return null;
+      const fields: EventField[] = [];
+      put(fields, "Label", service.label);
+      put(fields, "Service ID", service.id, true);
+      put(fields, "Type", service.audio ? "audio" : "data");
+      put(fields, "Coding", service.codec);
+      put(
+        fields,
+        "Bit rate",
+        service.bitrateKbps === null ? null : `${service.bitrateKbps} kbit/s`,
+      );
+      put(fields, "Playable", service.playable ? "yes" : "no (needs a Dream with fdk-aac)");
+      return {
+        label: "Station",
+        tone: service.playable ? "accent" : "warn",
+        title: "DRM service",
+        headline: drmName(service),
+        tags: [],
+        detail: drmFacts(service),
+        fields,
+        ...base,
+      };
+    }
+    case DRM_TEXT: {
+      const text = typeof d.text === "string" ? d.text : null;
+      if (text === null) return null;
+      const label = typeof d.label === "string" ? d.label : "";
+      const fields: EventField[] = [];
+      put(fields, "Text", text);
+      put(fields, "Station", label);
+      put(fields, "Service ID", typeof d.service === "string" ? d.service : null, true);
+      return {
+        label: "Text",
+        tone: "neutral",
+        title: "DRM text message",
+        headline: label !== "" ? label : "Text message",
+        tags: [],
+        detail: text,
+        fields,
+        ...base,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 // ---------- TETRA ----------
 
 function tetraCall(e: DecoderEvent, d: Rec): EventView | null {
@@ -942,6 +1065,11 @@ export function describeEvent(e: DecoderEvent): EventView {
     case DSD_CALL_START:
     case DSD_CALL_END:
       return dsd(e, d) ?? generic(e, d);
+    case DRM_SIGNAL:
+    case DRM_MODE:
+    case DRM_SERVICE:
+    case DRM_TEXT:
+      return drm(e, d) ?? generic(e, d);
     case TETRA_CALL_START:
     case TETRA_CALL_END:
     case TETRA_SDS:

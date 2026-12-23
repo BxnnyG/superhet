@@ -9,7 +9,7 @@ policy shows decoder events) and nothing of the plugin management.
 
 The decoders are presented like OpenWebRX's "digital modes" (`web/src/digital/`). Next to the
 analog mode buttons (WFM NFM AM USB LSB CW) the tuning strip has a **Digital** select with
-**POCSAG**, **APRS**, **ISM** (rtl_433), **M17** (digital voice, `docs/plugins-m17.md`) and **DMR**, **dPMR**, **NXDN** (one plugin around a user-installed dsd-fme, `docs/plugins-dsd.md`; the select starts it with that protocol) **TETRA** (`docs/plugins-tetra.md`; sets the receiver to NFM, 25 kHz) and **FT8**, **FT4**, **WSPR** (`docs/plugins-ft8.md`; sets the receiver to USB, 3 kHz, and adds a **Band** select with the dial frequencies); a mode is listed when its plugin is installed.
+**POCSAG**, **APRS**, **ISM** (rtl_433), **M17** (digital voice, `docs/plugins-m17.md`) and **DMR**, **dPMR**, **NXDN** (one plugin around a user-installed dsd-fme, `docs/plugins-dsd.md`; the select starts it with that protocol) **TETRA** (`docs/plugins-tetra.md`; sets the receiver to NFM, 25 kHz), **DRM** (`docs/plugins-drm.md`; NFM, 10 kHz VFO) and **FT8**, **FT4**, **WSPR** (`docs/plugins-ft8.md`; sets the receiver to USB, 3 kHz, and adds a **Band** select with the dial frequencies); a mode is listed when its plugin is installed.
 
 - **Pick one**: the receiver is set up (NFM, the bandwidth the decoder wants: 12.5 kHz for POCSAG
   and APRS, 250 kHz for ISM; squelch off), other digital decoders on the receiver are stopped, the
@@ -42,6 +42,8 @@ analog mode buttons (WFM NFM AM USB LSB CW) the tuning strip has a **Digital** s
   count, an encryption badge), the calls on the air (talking party, group, traffic channel, encryption, clock),
   a log of finished calls, short messages and status values, and "voice needs the ETSI codec" while the
   user-installed codec is missing (`web/src/tetra/`).
+  **DRM** shows the station (label, codec, bit rate, text message), the transmission mode, SNR / MER, FAC / SDC / MSC
+  indicators and the other services of the multiplex, and a "Needs Dream" notice while the tool is missing (`web/src/drm/`).
 - **Counters**: input received (bytes and level in dBFS), decoded events, time of the last one,
   dropped input chunks, rejected output lines and restarts, from the instance counters of the host
   (`docs/api-plugins.md`). Under an empty table a verdict names the likely cause: no samples have

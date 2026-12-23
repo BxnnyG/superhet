@@ -1,4 +1,4 @@
-//! `superhet-plugin-adapter <pocsag|aprs|rtl433|dab|adsb|m17|dsd|tetra|ft8|ais|acars|vdl2|weather|weather-decode>`: runs the external decoder for one of the
+//! `superhet-plugin-adapter <pocsag|aprs|rtl433|dab|adsb|m17|dsd|drm|tetra|ft8|ais|acars|vdl2|weather|weather-decode>`: runs the external decoder for one of the
 //! first-party plugins (see the library docs). Samples arrive on stdin, events leave on stdout,
 //! the instance configuration is read from `SUPERHET_CONFIG`.
 
@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 use superhet_plugin_adapters::{
-    acars, adsb, ais, aprs, dab, dsd, ft8, m17, pager, rtl433,
+    acars, adsb, ais, aprs, dab, drm, dsd, ft8, m17, pager, rtl433,
     run::{run, run_many},
     tetra, vdl2, weather,
 };
@@ -81,6 +81,14 @@ fn start(mode: &str) -> Result<ExitCode, String> {
             let dir = std::env::current_dir().map_err(|err| format!("working directory: {err}"))?;
             Ok(dsd::run(&config, &socket, &dir))
         }
+        "drm" => {
+            // Dream ships in the image; the tool may still be missing in other installs
+            // (docs/plugins-drm.md).
+            let socket = std::env::var("SUPERHET_SOCKET")
+                .map_err(|_| "SUPERHET_SOCKET is not set (framed plugin)".to_owned())?;
+            let dir = std::env::current_dir().map_err(|err| format!("working directory: {err}"))?;
+            Ok(drm::run(&config, &socket, &dir))
+        }
         "tetra" => {
             // tetra-rx ships in the image; the ETSI codec is the user's (docs/plugins-tetra.md).
             let socket = std::env::var("SUPERHET_SOCKET")
@@ -103,7 +111,7 @@ fn start(mode: &str) -> Result<ExitCode, String> {
         "weather" => weather::start(&config),
         "weather-decode" => weather::decode_cli(&std::env::args().skip(2).collect::<Vec<_>>()),
         other => Err(format!(
-            "unknown mode {other:?} (pocsag, aprs, rtl433, dab, adsb, m17, dsd, tetra, ft8, ais, acars, vdl2, weather, weather-decode)"
+            "unknown mode {other:?} (pocsag, aprs, rtl433, dab, adsb, m17, dsd, drm, tetra, ft8, ais, acars, vdl2, weather, weather-decode)"
         )),
     }
 }
@@ -111,7 +119,7 @@ fn start(mode: &str) -> Result<ExitCode, String> {
 fn main() -> ExitCode {
     let Some(mode) = std::env::args().nth(1) else {
         eprintln!(
-            "usage: superhet-plugin-adapter <pocsag|aprs|rtl433|dab|adsb|m17|dsd|tetra|ft8|ais|acars|vdl2|weather|weather-decode>"
+            "usage: superhet-plugin-adapter <pocsag|aprs|rtl433|dab|adsb|m17|dsd|drm|tetra|ft8|ais|acars|vdl2|weather|weather-decode>"
         );
         return ExitCode::from(2);
     };
