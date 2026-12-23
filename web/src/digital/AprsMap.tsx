@@ -5,6 +5,7 @@ import L from "leaflet";
 import { useEffect, useRef } from "react";
 import { MapCanvas, useBaseMap } from "../map/BaseMap";
 import type { MapConfig } from "../map/mapConfig";
+import { escapeHtml, textNode } from "../map/safeHtml";
 import { aprsSymbolName } from "../decoders/render";
 import { stationOpacity, type AprsStation } from "./aprsStations";
 
@@ -30,7 +31,7 @@ function iconFor(s: AprsStation, selected: boolean): { key: string; icon: L.DivI
   const code = s.symbol?.[1] ?? "?";
   const key = `${code}|${s.live}|${selected}`;
   const ring = selected ? '<span class="aprs-ring"></span>' : "";
-  const glyph = code.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const glyph = escapeHtml(code);
   const icon = L.divIcon({
     className: "aprs-icon",
     html: `${ring}<span class="aprs-badge${s.live ? "" : " aprs-badge-dead"}">${glyph}</span>`,
@@ -76,7 +77,7 @@ export function AprsMap({ stations, selected, onSelect, fitSignal, nowMs, tiles 
       let entry = entries.current.get(s.id);
       if (entry === undefined) {
         const marker = L.marker(at, { icon, keyboard: false, riseOnHover: true })
-          .bindTooltip(s.id, {
+          .bindTooltip(textNode(s.id), {
             permanent: true,
             direction: "right",
             offset: [10, 0],
