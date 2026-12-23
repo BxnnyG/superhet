@@ -500,7 +500,8 @@ pub fn claim<'a>(payload: &'a Value, name: &str) -> Option<&'a Value> {
 
 /// A claim as a list of strings: an array of strings, one string, or an object whose keys are
 /// the names. ZITADEL sends roles like that (`{"admin": {"<org id>": "<domain>"}}`); a key
-/// counts only when its value grants something, i.e. is `true` or an object with content.
+/// counts only when its value grants something, i.e. is `true` or an object that names something
+/// in a string. Anything else (`false`, `{"active": false}`, `{"<org id>": null}`) does not.
 #[must_use]
 pub fn string_list(value: Option<&Value>) -> Vec<String> {
     match value {
@@ -513,7 +514,9 @@ pub fn string_list(value: Option<&Value>) -> Vec<String> {
             .iter()
             .filter(|(_, v)| match v {
                 Value::Bool(granted) => *granted,
-                Value::Object(inner) => !inner.is_empty(),
+                Value::Object(inner) => inner
+                    .values()
+                    .any(|v| v.as_str().is_some_and(|s| !s.is_empty())),
                 _ => false,
             })
             .map(|(name, _)| name.clone())
@@ -522,18 +525,49 @@ pub fn string_list(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-/// Whether the ID token leaves out a claim the settings read, so that the provider's UserInfo
-/// endpoint has to be asked.
+/// A claim that is there and not `null`.
+fn present<'a>(payload: &'a Value, name: &str) -> Option<&'a Value> {
+    claim(payload, name).filter(|v| !v.is_null())
+}
+
+/// How much a login depends on claims the ID token does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserInfoNeed {
+    /// The token has everything this login uses.
+    Nothing,
+    /// Only the name or the address of a new account would be better.
+    Helpful,
+    /// They decide which account or role the login gets. Without an answer it must be refused:
+    /// "unknown" is not "no groups" and not "no address".
+    Required,
+}
+
+/// What the login of an identity, `linked` to an account or not, needs from UserInfo.
 #[must_use]
-pub fn lacks_claims(token: &Value, settings: &OidcSettings) -> bool {
-    [
-        "email",
-        "email_verified",
-        &settings.username_claim,
-        &settings.groups_claim,
+pub fn userinfo_need(settings: &OidcSettings, token: &Value, linked: bool) -> UserInfoNeed {
+    let has = |name: &str| present(token, name).is_some();
+    let maps_groups = [
+        &settings.admin_groups,
+        &settings.operator_groups,
+        &settings.listener_groups,
     ]
     .into_iter()
-    .any(|name| !name.is_empty() && claim(token, name).is_none())
+    .any(|groups| !groups.is_empty());
+    let role_applies = if linked {
+        settings.sync_roles
+    } else {
+        settings.auto_provision || (settings.link_by_email && settings.sync_roles)
+    };
+    let groups = maps_groups && role_applies && !has(&settings.groups_claim);
+    let address = !linked && settings.link_by_email && !(has("email") && has("email_verified"));
+    if groups || address {
+        return UserInfoNeed::Required;
+    }
+    let new_account = !linked && settings.auto_provision;
+    if new_account && !(has(&settings.username_claim) && has("email")) {
+        return UserInfoNeed::Helpful;
+    }
+    UserInfoNeed::Nothing
 }
 
 /// Some providers send `email_verified` as the string "true".
@@ -593,19 +627,21 @@ impl Identity {
         settings: &OidcSettings,
     ) -> Self {
         let find = |name: &str| {
-            claim(token, name).or_else(|| userinfo.and_then(|answer| claim(answer, name)))
+            present(token, name).or_else(|| userinfo.and_then(|answer| present(answer, name)))
         };
         // An address and its "verified" mark only mean something together, so both come from
         // the same source.
-        let has_both = |v: &Value| v.get("email").is_some() && v.get("email_verified").is_some();
+        let has_both =
+            |v: &Value| present(v, "email").is_some() && present(v, "email_verified").is_some();
         let mail = userinfo
-            .filter(|answer| !has_both(token) && answer.get("email").is_some())
+            .filter(|answer| !has_both(token) && present(answer, "email").is_some())
             .unwrap_or(token);
         let email = mail
             .get("email")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|e| (3..=254).contains(&e.len()) && e.contains('@'))
+            .filter(|e| !e.chars().any(char::is_control))
             .map(str::to_owned);
         let from_claim = find(&settings.username_claim)
             .and_then(Value::as_str)
@@ -694,21 +730,76 @@ mod tests {
         let zitadel = json!({"admin": {"3901": "home.auth.example"}, "viewer": {"3901": "x"}});
         assert_eq!(string_list(Some(&zitadel)), g(&["admin", "viewer"]));
         let flags = json!({"admin": false, "operator": true, "old": null, "none": {}, "n": 1,
-                           "text": "admin"});
+                           "text": "admin", "inactive": {"active": false}, "left": {"3901": null},
+                           "blank": {"3901": ""}, "list": ["x"]});
         assert_eq!(string_list(Some(&flags)), g(&["operator"]));
     }
 
+    fn full_token() -> Value {
+        json!({"email": "a@x.org", "email_verified": false, "preferred_username": "a",
+               "groups": []})
+    }
+
+    fn without(name: &str) -> Value {
+        let mut token = full_token();
+        token.as_object_mut().expect("object").remove(name);
+        token
+    }
+
     #[test]
-    fn userinfo_is_asked_only_for_claims_the_token_lacks() {
-        let s = OidcSettings::default();
-        let full = json!({"email": "a@x.org", "email_verified": false,
-                          "preferred_username": "a", "groups": []});
-        assert!(!lacks_claims(&full, &s));
-        for name in ["email", "email_verified", "preferred_username", "groups"] {
-            let mut part = full.clone();
-            part.as_object_mut().expect("object").remove(name);
-            assert!(lacks_claims(&part, &s), "{name}");
-        }
+    fn a_linked_login_needs_userinfo_only_for_roles_that_follow_the_provider() {
+        let s = mapping();
+        assert!(s.sync_roles);
+        let need = |s: &OidcSettings, token: &Value| userinfo_need(s, token, true);
+        assert_eq!(need(&s, &without("groups")), UserInfoNeed::Required);
+        assert_eq!(need(&s, &full_token()), UserInfoNeed::Nothing);
+        assert_eq!(need(&s, &without("email")), UserInfoNeed::Nothing);
+        // Roles kept here, or no group mapped to anything: the groups change nothing.
+        let own_roles = OidcSettings {
+            sync_roles: false,
+            ..mapping()
+        };
+        assert_eq!(need(&own_roles, &json!({})), UserInfoNeed::Nothing);
+        assert_eq!(
+            need(&OidcSettings::default(), &json!({})),
+            UserInfoNeed::Nothing
+        );
+    }
+
+    #[test]
+    fn a_first_login_needs_userinfo_for_what_decides_the_account() {
+        let need = |s: &OidcSettings, token: &Value| userinfo_need(s, token, false);
+        // Neither linking nor accounts on demand: refused whatever UserInfo says.
+        assert_eq!(need(&mapping(), &json!({})), UserInfoNeed::Nothing);
+
+        let link = OidcSettings {
+            link_by_email: true,
+            sync_roles: false,
+            ..mapping()
+        };
+        assert_eq!(need(&link, &without("email")), UserInfoNeed::Required);
+        assert_eq!(
+            need(&link, &without("email_verified")),
+            UserInfoNeed::Required
+        );
+        assert_eq!(need(&link, &without("groups")), UserInfoNeed::Nothing);
+
+        let provision = OidcSettings {
+            auto_provision: true,
+            ..mapping()
+        };
+        assert_eq!(need(&provision, &without("groups")), UserInfoNeed::Required);
+        assert_eq!(need(&provision, &without("email")), UserInfoNeed::Helpful);
+        assert_eq!(
+            need(&provision, &without("preferred_username")),
+            UserInfoNeed::Helpful
+        );
+        assert_eq!(need(&provision, &full_token()), UserInfoNeed::Nothing);
+
+        // A claim that is there but null is missing.
+        let mut token = full_token();
+        token["groups"] = Value::Null;
+        assert_eq!(need(&provision, &token), UserInfoNeed::Required);
     }
 
     #[test]

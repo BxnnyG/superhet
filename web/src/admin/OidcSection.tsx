@@ -341,7 +341,7 @@ export function OidcSection({ api }: { api: AdminApi }) {
 
             <Card
               title="Roles"
-              description="Groups are read from the ID token. A user gets the highest role any of their groups grants."
+              description="Groups are read from the ID token, or from the provider's UserInfo endpoint if they are missing there. A user gets the highest role any of their groups grants."
             >
               <div className="flex flex-col gap-4 p-4">
                 <div className="grid gap-4 sm:grid-cols-2">

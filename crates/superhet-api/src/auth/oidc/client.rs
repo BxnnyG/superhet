@@ -44,8 +44,8 @@ pub enum OidcError {
     /// The ID token is missing or did not verify.
     #[error("ID token rejected: {0}")]
     Token(String),
-    /// The provider's UserInfo answer is needed and could not be used.
-    #[error(transparent)]
+    /// The login depends on claims the ID token does not have, and UserInfo gave no answer.
+    #[error("the ID token lacks claims this sign-in depends on, and {0}")]
     UserInfo(#[from] UserInfoError),
 }
 
@@ -206,6 +206,8 @@ pub struct Provider {
     /// The key set the provider published at discovery (back-channel logout tokens).
     jwks: CoreJsonWebKeySet,
     endpoints: Endpoints,
+    /// Plain http endpoints are acceptable (lab set-ups).
+    plain_ok: bool,
     fetched: Instant,
 }
 
@@ -303,9 +305,6 @@ impl Provider {
         if let Some(token) = metadata.token_endpoint() {
             require_https("token endpoint", token.as_str(), plain_ok)?;
         }
-        if let Some(userinfo) = metadata.userinfo_endpoint() {
-            require_https("UserInfo endpoint", userinfo.as_str(), plain_ok)?;
-        }
         let end_session = metadata
             .additional_metadata()
             .end_session_endpoint
@@ -343,6 +342,7 @@ impl Provider {
             end_session,
             jwks,
             endpoints,
+            plain_ok,
             fetched: Instant::now(),
         })
     }
@@ -443,27 +443,23 @@ impl Provider {
         })
     }
 
-    /// What the provider's UserInfo endpoint says about the user of `verified`. `None` if it has
-    /// no such endpoint, or one that cannot be used; the login then goes on with the ID token.
+    /// What the provider's UserInfo endpoint says about the user of `verified`; `None` if the
+    /// provider has no such endpoint, so that the ID token is all there is.
     ///
     /// # Errors
-    /// The endpoint gave no answer, or one about another user.
+    /// There is no answer to use: see [`UserInfoError`].
     pub async fn userinfo(
         &self,
         http: &Http,
         verified: &Verified,
-    ) -> Result<Option<Value>, OidcError> {
+    ) -> Result<Option<Value>, UserInfoError> {
         let Some(endpoint) = &self.endpoints.userinfo else {
             return Ok(None);
         };
-        match userinfo::fetch(http, endpoint, &verified.access_token, &verified.subject).await {
-            Ok(answer) => Ok(Some(answer)),
-            Err(err @ UserInfoError::Unusable(_)) => {
-                tracing::warn!(%err, "OIDC login continues with the ID token alone");
-                Ok(None)
-            }
-            Err(err) => Err(err.into()),
-        }
+        userinfo::check_transport(endpoint, self.plain_ok)?;
+        userinfo::fetch(http, endpoint, &verified.access_token, &verified.subject)
+            .await
+            .map(Some)
     }
 
     /// Whether the provider advertised an `end_session_endpoint` at discovery.
