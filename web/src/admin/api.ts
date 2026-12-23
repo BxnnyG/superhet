@@ -477,6 +477,8 @@ export interface OidcSettings {
   listenerGroups: string[];
   /** ID token audiences accepted besides the client id. */
   trustedAudiences: string[];
+  /** Accept further audiences when azp is this client (ZITADEL project ids). */
+  acceptAudiencesWithAzp: boolean;
   /** "" (refuse users no group matches), "listener", "operator" or "admin". */
   defaultRole: "" | Role;
   autoProvision: boolean;
@@ -564,6 +566,7 @@ export const DEFAULT_OIDC_SETTINGS: OidcSettings = {
   operatorGroups: [],
   listenerGroups: [],
   trustedAudiences: [],
+  acceptAudiencesWithAzp: false,
   defaultRole: "",
   autoProvision: false,
   linkByEmail: false,
@@ -594,6 +597,7 @@ export function parseOidcView(raw: unknown): OidcView {
       operatorGroups: strList(o.operator_groups),
       listenerGroups: strList(o.listener_groups),
       trustedAudiences: strList(o.trusted_audiences),
+      acceptAudiencesWithAzp: o.accept_audiences_with_azp === true,
       defaultRole: (role as Role | undefined) ?? "",
       autoProvision: o.auto_provision === true,
       linkByEmail: o.link_by_email === true,
@@ -641,6 +645,7 @@ export function oidcSettingsBody(s: OidcSettings): Json {
     operator_groups: s.operatorGroups,
     listener_groups: s.listenerGroups,
     trusted_audiences: s.trustedAudiences,
+    accept_audiences_with_azp: s.acceptAudiencesWithAzp,
     default_role: s.defaultRole,
     auto_provision: s.autoProvision,
     link_by_email: s.linkByEmail,
