@@ -21,6 +21,7 @@ import {
   type Ft8Mode,
 } from "../ft8/model";
 import type { VfoPatch } from "../vfo/api";
+import { DRM_LOG_KINDS, DRM_PLUGIN_ID } from "../drm/model";
 import { DSD_CALL_END, DSD_CALL_START, DSD_PLUGIN_ID } from "../dsd/model";
 import { M17_CALL_END, M17_CALL_START, M17_PLUGIN_ID } from "../m17/model";
 import { isRec, type Rec } from "../spectrum/api";
@@ -42,6 +43,7 @@ export type DigitalModeId =
   | "dpmr"
   | "nxdn"
   | "tetra"
+  | "drm"
   | "ft8"
   | "ft4"
   | "wspr"
@@ -215,6 +217,23 @@ export const DIGITAL_MODES: readonly DigitalMode[] = [
     noun: "calls and messages",
     expect:
       "Tune onto the downlink carrier of a TETRA cell you may listen to (25 kHz raster; an RTL-SDR with an uncorrected clock can be a few kHz off at 400 MHz, which is the limit of the decoder). The cell shows as soon as it is in sync; voice needs the ETSI speech codec that you install yourself (the panel says when it is missing). Encrypted calls are flagged and never decrypted. Direct mode (DMO) is not decoded.",
+  },
+  {
+    id: "drm",
+    label: "DRM",
+    title:
+      "DRM (Digital Radio Mondiale) on long, medium and short wave: station, text message, mode, signal quality and the audio",
+    pluginId: DRM_PLUGIN_ID,
+    eventKinds: DRM_LOG_KINDS,
+    // The plugin takes the VFO's complex baseband (centred on the DRM channel); the receiver's own
+    // audio is the noise-like signal and is muted while the decoder runs. 10 kHz is the common width
+    // on shortwave (9 kHz on medium wave); widen the VFO for 18 / 20 kHz, narrow it for 4.5 / 5 kHz.
+    vfo: { mode: "nfm", bandwidthHz: 10_000, squelchDbfs: null },
+    // DRM schedules change; there is no fixed frequency to suggest.
+    hints: [],
+    noun: "events",
+    expect:
+      "Needs a receiver that reaches the band: long, medium and short wave are below what an RTL-SDR tunes without an upconverter or direct sampling. Put the VFO on the centre of the DRM channel and give it the width of the signal (10 kHz on shortwave, 9 kHz on medium wave, 18 or 20 kHz for the wide modes). The station shows as soon as the signal locks, usually within a few seconds; DRM signals fade a lot, so a station can come and go. AAC stations play; xHE-AAC stations are shown but not decoded.",
   },
   {
     id: "ais",

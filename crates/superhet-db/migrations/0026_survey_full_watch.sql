@@ -3,4 +3,4 @@
 ALTER TABLE superhet.survey_hops ADD COLUMN IF NOT EXISTS last_full_watch timestamptz;
 UPDATE superhet.survey_hops SET last_full_watch = last_watched WHERE last_watched IS NOT NULL;
 
-UPDATE superhet.schema_version SET version = 25, applied_at = now();
+UPDATE superhet.schema_version SET version = 26, applied_at = now();

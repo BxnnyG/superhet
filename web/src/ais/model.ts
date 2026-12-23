@@ -71,6 +71,21 @@ export interface TrackPoint {
   lat: number;
   lon: number;
   tsMs: number;
+  /** Speed over ground at this point, knots (colours the track). */
+  sogKn: number | null;
+}
+
+/**
+ * Where the antenna (the position reference point) sits in the hull: metres to the bow, stern,
+ * port and starboard side (AIS dimensions A, B, C and D).
+ */
+export interface HullDims {
+  bow: number;
+  stern: number;
+  port: number;
+  starboard: number;
+  /** False when only length and beam are known and the reference point is assumed amidships. */
+  exact: boolean;
 }
 
 export interface Vessel {
@@ -96,6 +111,19 @@ export interface Vessel {
   draughtM: number | null;
   lengthM: number | null;
   beamM: number | null;
+  dims: HullDims | null;
+  /** Rate of turn, degrees per minute, positive to starboard. */
+  rotDegMin: number | null;
+  /** The mother ship of an auxiliary craft (MMSI 98...). */
+  mothershipMmsi: number | null;
+  /** AIS message types heard from this vessel, ascending (1 = class A position report ...). */
+  msgTypes: number[];
+  /** Messages the decoder counted for it since it started; null for older events. */
+  messages: number | null;
+  /** The first event of the loaded history (not the first time ever; see the history query). */
+  firstHeardMs: number;
+  /** When the last position arrived. */
+  lastPositionMs: number | null;
   lastHeardMs: number;
   /** Events seen for this vessel (not messages: the decoder rations them). */
   reports: number;
@@ -148,6 +176,13 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
         draughtM: null,
         lengthM: null,
         beamM: null,
+        dims: null,
+        rotDegMin: null,
+        mothershipMmsi: null,
+        msgTypes: [],
+        messages: null,
+        firstHeardMs: e.tsMs,
+        lastPositionMs: null,
         lastHeardMs: e.tsMs,
         reports: 0,
         track: [],
@@ -172,15 +207,30 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
     v.lengthM = num(d.length_m) ?? v.lengthM;
     v.beamM = num(d.beam_m) ?? v.beamM;
     v.altitudeM = num(d.altitude_m) ?? v.altitudeM;
+    const hull = hullOf(d);
+    // An exact reference point is not replaced by a guess.
+    if (hull !== null && (hull.exact || v.dims === null || !v.dims.exact)) v.dims = hull;
+    v.messages = num(d.messages) ?? v.messages;
+    v.mothershipMmsi = num(d.mothership_mmsi) ?? v.mothershipMmsi;
+    if (Array.isArray(d.msg_types)) {
+      for (const t of d.msg_types) {
+        if (typeof t === "number" && Number.isInteger(t) && !v.msgTypes.includes(t)) {
+          v.msgTypes.push(t);
+        }
+      }
+      v.msgTypes.sort((a, b) => a - b);
+    }
     if (valid) {
       v.lat = lat;
       v.lon = lon;
       v.sogKn = num(d.sog_kn);
       v.cogDeg = num(d.cog_deg);
       v.headingDeg = num(d.heading_deg);
+      v.rotDegMin = num(d.rot_deg_min);
+      v.lastPositionMs = e.tsMs;
       const last = v.track[v.track.length - 1];
       if (last === undefined || last.lat !== lat || last.lon !== lon) {
-        v.track.push({ lat, lon, tsMs: e.tsMs });
+        v.track.push({ lat, lon, tsMs: e.tsMs, sogKn: v.sogKn });
         if (v.track.length > MAX_TRACK) v.track.shift();
       }
     }
@@ -188,6 +238,30 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
   return [...byMmsi.values()]
     .filter((v) => nowMs - v.lastHeardMs <= DROP_AFTER_MS)
     .sort((a, b) => b.lastHeardMs - a.lastHeardMs);
+}
+
+/** The hull's reference point from an event: the four distances, else length and beam amidships. */
+function hullOf(d: Record<string, unknown>): HullDims | null {
+  const bow = num(d.dim_bow_m);
+  const stern = num(d.dim_stern_m);
+  const port = num(d.dim_port_m);
+  const starboard = num(d.dim_starboard_m);
+  if (bow !== null && stern !== null && port !== null && starboard !== null) {
+    if (bow + stern > 0 && port + starboard > 0)
+      return { bow, stern, port, starboard, exact: true };
+  }
+  const length = num(d.length_m);
+  const beam = num(d.beam_m);
+  if (length !== null && beam !== null && length > 0 && beam > 0) {
+    return {
+      bow: length / 2,
+      stern: length / 2,
+      port: beam / 2,
+      starboard: beam / 2,
+      exact: false,
+    };
+  }
+  return null;
 }
 
 /** Vessels that have a position to draw. */

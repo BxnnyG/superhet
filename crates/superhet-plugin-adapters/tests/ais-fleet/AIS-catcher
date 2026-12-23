@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in for AIS-catcher in tests/datalink_plugins.rs: three cycles of the fleet of fleet.py,
+# then it drains stdin like the real tool would while the adapter is still feeding it.
+python3 "$(dirname "$0")/fleet.py" --once
+cat >/dev/null

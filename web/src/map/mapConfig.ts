@@ -4,6 +4,7 @@
 // the browser never contacts the provider. An older server without the route simply gets the
 // OpenStreetMap default, fetched directly.
 
+import { escapeHtml } from "./safeHtml";
 import { useEffect, useState } from "react";
 import { apiFetch } from "../auth/session";
 
@@ -78,10 +79,6 @@ export function useMapConfig(): MapConfig | null {
     };
   }, []);
   return config;
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 /** The attribution as the HTML Leaflet wants; text and link are escaped, the link opens safely. */

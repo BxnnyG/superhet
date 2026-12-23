@@ -258,6 +258,8 @@ pub const RULES: &[Rule] = &[
     // the switches behind the latter are an admin setting.
     rule("GET", "/api/v1/adsb/history", GuestDecoder),
     rule("GET", "/api/v1/adsb/online", GuestDecoder),
+    // Seen-before statistics of one vessel (local, ADR-0039).
+    rule("GET", "/api/v1/ais/history", GuestDecoder),
     rule("GET", "/api/v1/admin/adsb/online", Admin),
     rule("PUT", "/api/v1/admin/adsb/online", Admin),
     rule("DELETE", "/api/v1/adsb/range", Operator),
@@ -617,6 +619,7 @@ mod tests {
             include_str!("adsb.rs"),
             include_str!("online.rs"),
             include_str!("channel_plans.rs"),
+            include_str!("ais.rs"),
             include_str!("admin/mod.rs"),
         ];
         let mut paths = Vec::new();
