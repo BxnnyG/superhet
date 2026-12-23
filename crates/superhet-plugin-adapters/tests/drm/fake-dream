@@ -15,6 +15,10 @@ Environment:
   FAKE_DREAM_ARGS      file to write the command line (without the program name) and the working
                        directory to
   FAKE_DREAM_STDIN     file to keep the number of bytes read from stdin in
+  FAKE_DREAM_STALL=1   stop rewriting the status file after the last snapshot (no input)
+  FAKE_DREAM_DEAF=1    never read stdin
+  "<BAD>" in a snapshot is written as a non-UTF-8 byte and a raw control character, the way
+  Dream copies garbled over-the-air text.
   FAKE_DREAM_STDERR    text to print to stderr at start (codec lines), default "Got FAAD2 library"
 """
 
@@ -77,14 +81,20 @@ def reader():
                 out.write(str(received[0]))
 
 
-threading.Thread(target=reader, daemon=True).start()
+if os.environ.get("FAKE_DREAM_DEAF") != "1":
+    threading.Thread(target=reader, daemon=True).start()
+
+
+def publish(line):
+    tmp = status_path + ".tmp"
+    with open(tmp, "wb") as out:
+        out.write(line.encode().replace(b"<BAD>", b"\xff\x01") + b"\n")
+    os.rename(tmp, status_path)
+
 
 phase = 0.0
 for line in snapshots:
-    tmp = status_path + ".tmp"
-    with open(tmp, "w") as out:
-        out.write(line + "\n")
-    os.rename(tmp, status_path)
+    publish(line)
     playing = json.loads(line).get("msc") == "O" and not muted
     # 0.3 s of the status step: audio in 20 ms blocks while the MSC decodes.
     for _ in range(15):
@@ -100,5 +110,8 @@ for line in snapshots:
 if os.environ.get("FAKE_DREAM_DIE") == "1":
     os._exit(3)
 # Like Dream, never end on our own: the adapter stops the tool when the host closes the instance.
+# And like Dream with input it keeps rewriting the status file.
 while True:
-    time.sleep(1)
+    time.sleep(0.3)
+    if os.environ.get("FAKE_DREAM_STALL") != "1":
+        publish(snapshots[-1])

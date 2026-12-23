@@ -47,4 +47,4 @@ channels = 1
 schema = "schema/config.json"
 
 [install]
-acknowledge = { text = "Runs Dream (GPL-2.0-or-later) as a separate process; it decodes DRM audio with FAAD2 (GPL-2.0-or-later, DRM branch). AAC audio codecs are covered by patents in some countries and Superhet takes no position on that. xHE-AAC services need a Dream built with the Fraunhofer fdk-aac library, whose licence is not GPL-compatible; the image does not contain it. Receive only; DRM broadcasts are public, and receiving them is allowed in Germany.", url = "https://github.com/Drm-tools/dream" }
+acknowledge = { text = "Runs Dream (GPL-2.0-or-later) as a separate process; it decodes DRM audio with FAAD2 (GPL-2.0-or-later, DRM branch). Code from FAAD2 is copyright (c) Nero AG, www.nero.com. AAC audio codecs are covered by patents in some countries and Superhet takes no position on that. xHE-AAC services need a Dream built with the Fraunhofer fdk-aac library, whose licence is not GPL-compatible; the image does not contain it. Receive only; DRM broadcasts are public, and receiving them is allowed in Germany.", url = "https://github.com/Drm-tools/dream" }

@@ -7,6 +7,9 @@
 //! reception. Everything here is a plain function of snapshots and a poll counter (no clock, no
 //! I/O), which is what the unit tests and the golden test rely on.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use serde_json::{Value, json};
 
 /// Spectrum occupancy index of Dream (`Parameters.GetSpectrumOccup()`) to kHz: 4.5, 5, 9, 10, 18,
@@ -18,6 +21,11 @@ const LOCK_POLLS: u32 = 2;
 /// Polls without a signal before the lock is declared lost. Dream drops "signal" for a moment on
 /// a deep fade and picks it up again; 4 polls ride that out.
 const LOSS_POLLS: u32 = 6;
+/// A DRM label has 16 characters and a text message 128 bytes; these leave room to spare.
+const MAX_LABEL_CHARS: usize = 64;
+const MAX_TEXT_CHARS: usize = 512;
+/// A DRM multiplex carries at most four services.
+const MAX_SERVICES: usize = 4;
 /// Polls a service or text must be unchanged before it is announced.
 const STABLE_POLLS: u32 = 2;
 
@@ -220,22 +228,36 @@ fn small(object: &Value, key: &str) -> u8 {
         .unwrap_or(0)
 }
 
-fn text(object: &Value, key: &str) -> String {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+/// The first `max` characters: what comes over the air gets no more room than this.
+fn capped(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
+}
+
+fn text(object: &Value, key: &str, max: usize) -> String {
+    capped(
+        object.get(key).and_then(Value::as_str).unwrap_or_default(),
+        max,
+    )
 }
 
 impl Snapshot {
+    /// Parse the status file as read from disk. Dream copies over-the-air labels and text into
+    /// it unchecked, so bytes that are not UTF-8 become replacement characters.
+    ///
+    /// # Errors
+    /// As [`Snapshot::parse`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse(&String::from_utf8_lossy(bytes))
+    }
+
     /// Parse the status file.
     ///
     /// # Errors
     /// The text is not a JSON object (a half-written file cannot happen, Dream renames it into
     /// place, but a different Dream version could write something else).
     pub fn parse(text_in: &str) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(text_in).map_err(|err| format!("status: {err}"))?;
+        let value: Value = serde_json::from_str(&escape_controls(text_in))
+            .map_err(|err| format!("status: {err}"))?;
         if !value.is_object() {
             return Err("status is not an object".to_owned());
         }
@@ -258,11 +280,11 @@ impl Snapshot {
             sample_offset_hz: number(&value, "sample_offset_hz"),
         });
         let mode = (signal && value.get("robustness").is_some()).then(|| Mode {
-            robustness: text(&value, "robustness"),
+            robustness: text(&value, "robustness", 8),
             spectrum: small(&value, "spectrum"),
-            interleaver: text(&value, "interleaver"),
-            sdc_mode: text(&value, "sdc_mode"),
-            msc_mode: text(&value, "msc_mode"),
+            interleaver: text(&value, "interleaver", 32),
+            sdc_mode: text(&value, "sdc_mode", 32),
+            msc_mode: text(&value, "msc_mode", 32),
             protection_a: small(&value, "protection_a"),
             protection_b: small(&value, "protection_b"),
             audio_services: small(&value, "audio_services"),
@@ -273,12 +295,13 @@ impl Snapshot {
             .and_then(Value::as_array)
             .map(|list| {
                 list.iter()
+                    .take(MAX_SERVICES)
                     .map(|s| Service {
                         index: small(s, "index"),
-                        id: text(s, "id"),
-                        label: text(s, "label").trim().to_owned(),
+                        id: text(s, "id", 16),
+                        label: text(s, "label", MAX_LABEL_CHARS),
                         audio: s.get("audio").and_then(Value::as_bool) == Some(true),
-                        codec: text(s, "codec"),
+                        codec: text(s, "codec", 32),
                         stereo: s.get("stereo").and_then(Value::as_bool) == Some(true),
                         bitrate_kbps: number(s, "bitrate"),
                         selected: s.get("selected").and_then(Value::as_bool) == Some(true),
@@ -296,14 +319,44 @@ impl Snapshot {
             text: value
                 .get("text")
                 .and_then(Value::as_str)
-                .map(|t| t.trim().to_owned())
+                .map(|t| capped(t, MAX_TEXT_CHARS))
                 .filter(|t| !t.is_empty()),
             time_utc: value
                 .get("time_utc")
                 .and_then(Value::as_str)
-                .map(str::to_owned),
+                .map(|t| capped(t, 32)),
         })
     }
+}
+
+/// Escape raw control characters inside JSON strings. They come from over-the-air text and
+/// would make the whole document unreadable.
+fn escape_controls(json: &str) -> Cow<'_, str> {
+    if !json.chars().any(|c| c < ' ') {
+        return Cow::Borrowed(json);
+    }
+    let mut out = String::with_capacity(json.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in json.chars() {
+        if in_string && c < ' ' {
+            // A backslash right before it is completed to the same escape.
+            if !escaped {
+                out.push('\\');
+            }
+            let _ = write!(out, "u{:04x}", u32::from(c));
+            escaped = false;
+            continue;
+        }
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = in_string;
+        } else if c == '"' {
+            in_string = !in_string;
+        }
+        out.push(c);
+    }
+    Cow::Owned(out)
 }
 
 /// An event to send to the host.
@@ -548,6 +601,29 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn garbled_over_the_air_bytes_do_not_break_the_status() {
+        let bytes = b"{\"signal\":true,\"text\":\"a\xffb\x01c\nd\\\te\",\"services\":[{\"index\":1,\"label\":\"X\xc3\"}]}\n";
+        let snapshot = Snapshot::from_bytes(bytes).expect("readable");
+        assert_eq!(snapshot.text.as_deref(), Some("a\u{fffd}b\u{1}c\nd\te"));
+        assert_eq!(snapshot.services[0].label, "X\u{fffd}");
+    }
+
+    #[test]
+    fn over_the_air_strings_and_the_service_list_are_capped() {
+        let long = "ä".repeat(2000);
+        let service = json!({ "index": 1, "id": long, "label": long, "codec": long });
+        let document = json!({ "text": long, "services": vec![service; 9] });
+        let snapshot = Snapshot::parse(&document.to_string()).expect("readable");
+        assert_eq!(
+            snapshot.text.map(|t| t.chars().count()),
+            Some(MAX_TEXT_CHARS)
+        );
+        assert_eq!(snapshot.services.len(), MAX_SERVICES);
+        assert_eq!(snapshot.services[0].label.chars().count(), MAX_LABEL_CHARS);
+        assert_eq!(snapshot.services[0].id.chars().count(), 16);
+    }
 
     const LOCKED: &str = r#"{"io":"O","time":"O","frame":"O","fac":"O","sdc":"O","msc":"O","if_level":-10.3,"signal":true,"snr":35.0,"wmer":57.0,"mer":57.0,"dc_freq":6000.00,"sample_offset_hz":0.00,"doppler_hz":0.38,"delay_ms":2.15,"robustness":"B","spectrum":3,"interleaver":"long","sdc_mode":"16-QAM","msc_mode":"64-QAM","protection_a":0,"protection_b":1,"audio_services":1,"data_services":0,"services":[{"index":1,"id":"4D2","label":"Superhet Test","audio":true,"codec":"AAC","stereo":false,"bitrate":20.96,"selected":true}]}"#;
     const NO_SIGNAL: &str = r#"{"io":"O","time":" ","frame":" ","fac":" ","sdc":" ","msc":" ","if_level":null,"signal":false,"services":[]}"#;

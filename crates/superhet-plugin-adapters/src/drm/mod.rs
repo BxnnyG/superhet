@@ -19,13 +19,14 @@ pub mod status;
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -41,6 +42,11 @@ pub const TOOL: &str = "dream";
 pub const PATH_ENV: &str = "SUPERHET_DREAM_PATH";
 /// The status file is read this often (Dream rewrites it once a second).
 const POLL: Duration = Duration::from_millis(500);
+/// Dream writes the status file about once a second while it gets input.
+const STALE_AFTER: Duration = Duration::from_secs(5);
+const MAX_STATUS_BYTES: u64 = 64 * 1024;
+const MAX_LINE_BYTES: u64 = 4096;
+const MAX_LINE_CHARS: usize = 512;
 /// Unrecognised lines of the tool's log forwarded to the host log.
 const MAX_LOGGED_LINES: usize = 20;
 /// Last lines of the tool's output kept for the error report when it dies.
@@ -156,7 +162,7 @@ pub fn locate(
             given
         };
         if file.is_file() {
-            return Ok(file);
+            return Ok(absolute(file));
         }
         searched.push(format!("{PATH_ENV}={} (no such file)", file.display()));
     }
@@ -166,7 +172,7 @@ pub fn locate(
             on_path = true;
             let candidate = dir.join(TOOL);
             if candidate.is_file() {
-                return Ok(candidate);
+                return Ok(absolute(candidate));
             }
         }
     }
@@ -177,10 +183,16 @@ pub fn locate(
     });
     let local = plugin_dir.join("bin").join(TOOL);
     if local.is_file() {
-        return Ok(local);
+        return Ok(absolute(local));
     }
     searched.push(local.display().to_string());
     Err(searched)
+}
+
+/// The tool is started in a private working directory, where a relative path would no longer
+/// lead to it.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Does this Dream have the headless interface (`--status-file`)? Dream prints its usage on
@@ -520,11 +532,12 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
         }
     }
     shared.stopping.store(true, Ordering::SeqCst);
-    drop(input);
-    let _ = writer.join();
-    // Dream ends when its input does only after a while (it keeps reading zeros); do not wait.
+    // Kill before joining the writer: a tool that stopped reading leaves it blocked on a full
+    // pipe. (Dream also ends only a while after its input does; do not wait for that.)
     let _ = child.kill();
     let status = child.wait().ok();
+    drop(input);
+    let _ = writer.join();
     let _ = audio.join();
     let _ = log.join();
     if shared.tool_died.load(Ordering::SeqCst) {
@@ -588,7 +601,8 @@ fn idle(link: &Arc<Link>, incoming: &mut link::Incoming, tool: &Value, log_line:
 /// Heartbeats, and the status file turned into events and status documents.
 fn poll_status(path: &Path, shared: &Shared) {
     let mut last_beat = Instant::now();
-    let mut last_bad = String::new();
+    let mut last_bad = Vec::new();
+    let mut written = Freshness::default();
     while !shared.stopping.load(Ordering::SeqCst) {
         std::thread::sleep(POLL);
         if last_beat.elapsed() >= HEARTBEAT_EVERY {
@@ -597,12 +611,17 @@ fn poll_status(path: &Path, shared: &Shared) {
             }
             last_beat = Instant::now();
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Some((mut bytes, modified)) = read_status(path) else {
             continue;
         };
-        // Every poll counts, also when the file did not change: the tracker's debounce is in
+        // Dream rewrites the file only while it gets input. A file left standing says nothing
+        // about now: read it as "no signal", so the tracker reports the loss.
+        if written.stale(modified, Instant::now()) {
+            bytes = b"{}".to_vec();
+        }
+        // Every poll counts, also when the readings did not change: the tracker's debounce is in
         // polls (Dream's readings change every second, but a still picture is still a reading).
-        match Snapshot::parse(&text) {
+        match Snapshot::from_bytes(&bytes) {
             Ok(snapshot) => {
                 let mut tracker = shared.tracker();
                 let emits = tracker.update(snapshot);
@@ -610,12 +629,53 @@ fn poll_status(path: &Path, shared: &Shared) {
             }
             Err(err) => {
                 // A half-read file cannot happen (renamed into place); a changed format can.
-                if text != last_bad {
+                if bytes != last_bad {
                     let _ = shared.link.log(&format!("{TOOL} status file: {err}"));
-                    last_bad = text;
+                    last_bad = bytes;
                 }
             }
         }
+    }
+}
+
+/// The status file (at most [`MAX_STATUS_BYTES`]) and when it was written.
+fn read_status(path: &Path) -> Option<(Vec<u8>, SystemTime)> {
+    let file = File::open(path).ok()?;
+    let modified = file.metadata().ok()?.modified().ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STATUS_BYTES).read_to_end(&mut bytes).ok()?;
+    Some((bytes, modified))
+}
+
+/// How long ago the status file was last rewritten.
+#[derive(Default)]
+struct Freshness(Option<(SystemTime, Instant)>);
+
+impl Freshness {
+    fn stale(&mut self, modified: SystemTime, now: Instant) -> bool {
+        match self.0 {
+            Some((seen, since)) if seen == modified => now.duration_since(since) >= STALE_AFTER,
+            _ => {
+                self.0 = Some((modified, now));
+                false
+            }
+        }
+    }
+}
+
+/// The next line of the tool's log, decoded lossily and cut to [`MAX_LINE_CHARS`]; `None` at the
+/// end. An endless line is read in pieces.
+fn next_line(reader: &mut impl BufRead) -> Option<String> {
+    let mut raw = Vec::new();
+    match reader.take(MAX_LINE_BYTES).read_until(b'\n', &mut raw) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(
+            String::from_utf8_lossy(&raw)
+                .trim()
+                .chars()
+                .take(MAX_LINE_CHARS)
+                .collect(),
+        ),
     }
 }
 
@@ -653,17 +713,10 @@ fn voice(mut stdout: impl Read, shared: &Shared) {
 /// The tool's log: which codec libraries it found, and a few lines for the host log.
 fn watch_stderr(stderr: impl Read, shared: &Shared) {
     let mut reader = BufReader::new(stderr);
-    let mut raw = Vec::new();
     let mut logged = 0usize;
     let mut codecs = Codecs::default();
-    loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(&raw);
-        let line = text.trim();
+    while let Some(line) = next_line(&mut reader) {
+        let line = line.as_str();
         if line.is_empty() {
             continue;
         }
@@ -696,6 +749,38 @@ fn watch_stderr(stderr: impl Read, shared: &Shared) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_status_file_left_standing_goes_stale() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let (first, second) = (SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH + POLL);
+        let mut written = Freshness::default();
+        assert!(!written.stale(first, at(0)));
+        assert!(!written.stale(first, at(4)));
+        assert!(written.stale(first, at(5)));
+        assert!(!written.stale(second, at(6)), "rewritten: current again");
+    }
+
+    #[test]
+    fn a_relative_tool_path_is_made_absolute() {
+        let found = locate(Some("tests/drm/fake-dream"), None, Path::new("."))
+            .expect("relative to the crate directory");
+        assert!(found.is_absolute(), "{}", found.display());
+        assert!(found.ends_with("tests/drm/fake-dream"));
+    }
+
+    #[test]
+    fn log_lines_of_the_tool_are_cut_on_character_boundaries() {
+        let long = format!("{}\nnext\n", "ä".repeat(5000));
+        let mut reader = BufReader::new(long.as_bytes());
+        let mut lines = Vec::new();
+        while let Some(line) = next_line(&mut reader) {
+            lines.push(line);
+        }
+        assert!(lines.iter().all(|l| l.chars().count() <= MAX_LINE_CHARS));
+        assert_eq!(lines.last().map(String::as_str), Some("next"));
+    }
 
     #[test]
     fn defaults_play_audio_and_read_positive_baseband() {

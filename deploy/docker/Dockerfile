@@ -387,6 +387,7 @@ COPY --from=dream /tmp/dream-build/dream /usr/bin/dream
 COPY --from=dream /src/dream/COPYING /usr/share/doc/dream/copyright
 COPY --from=dream /usr/local/lib/libfaad_drm.so* /usr/local/lib/
 COPY --from=dream /src/faad2/README /usr/share/doc/faad2-drm/copyright
+COPY --from=dream /src/faad2/COPYING /usr/share/doc/faad2-drm/COPYING
 RUN ldconfig
 
 COPY --from=rust /usr/local/lib/libsuperhet-loopback-bind.so /usr/local/lib/superhet/libsuperhet-loopback-bind.so

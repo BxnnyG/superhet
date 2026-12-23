@@ -51,7 +51,11 @@ The Superhet image contains Dream **2.4.0pre9** at `/usr/bin/dream` and `libfaad
 (`/usr/local/lib`), both built from pinned commits in the Dockerfile stage `dream` and checked by a
 self-test against a recording (`docs/third-party.md`, `docs/licenses.md`). Licences: Dream
 GPL-2.0-or-later, FAAD2-DRM GPL-2.0-or-later ("any non-GPL usage forbidden"), source in the pinned
-upstream repositories. Outside the image the adapter looks for the tool in this order:
+upstream repositories.
+
+"Code from FAAD2 is copyright (c) Nero AG, www.nero.com"
+
+Outside the image the adapter looks for the tool in this order:
 
 1. `SUPERHET_DREAM_PATH` (a file, or a directory containing `dream`; passed to plugins by the
    plugin host),
@@ -66,6 +70,8 @@ directory, so the adapter runs it in a private directory under `TMPDIR` that is 
 
 ## Limits (honest list)
 
+- **Never tested with a real over-the-air DRM signal.** Decoding was only verified with a synthetic
+  recording made by Dream's own transmitter; fading, interference and real broadcasters are untested.
 - **xHE-AAC is not decoded.** It needs fdk-aac, whose licence is incompatible with the GPL, so no
   Dream with it is distributed. The service is listed and marked as not playable. If you build
   Dream with fdk-aac for your own use and point `SUPERHET_DREAM_PATH` at it, the plugin notices the
@@ -78,6 +84,7 @@ directory, so the adapter runs it in a private directory under `TMPDIR` that is 
   the first audio service and lists the others.
 - **Pre-release pin.** `2.4.0pre9` is the newest tag upstream; it is a pre-release and the pin is
   raised deliberately.
+- **A tool that stops reporting** (no input, hung) is shown as no signal after about 8 seconds.
 - **Dream does not exit at the end of its input**; the adapter stops it when the plugin stops.
 - **Patents.** AAC audio codecs are covered by patents in some countries. The install notice says
   so; Superhet takes no position, you are responsible for how you use it.

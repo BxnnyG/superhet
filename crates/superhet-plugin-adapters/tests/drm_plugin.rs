@@ -417,3 +417,61 @@ fn the_manifest_is_valid_framed_with_complex_input_and_audio_output() {
         .text;
     assert!(notice.contains("fdk-aac"), "{notice}");
 }
+
+#[test]
+fn a_label_with_garbled_bytes_still_reaches_the_status() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let mut rig = start(Tool::OnPath("bad-bytes.jsonl", &[]), "null");
+    rig.host
+        .wait_for("the service", 20, |f| count(f, "drm.service") >= 1);
+    let all = events(&rig.host.frames);
+    let label = all
+        .iter()
+        .find(|e| e["type"] == "drm.service")
+        .and_then(|e| e["data"]["label"].as_str())
+        .expect("label");
+    assert_eq!(label, "Radio \u{fffd}\u{1}");
+    assert!(rig.stop().success());
+}
+
+#[test]
+fn a_status_file_that_stops_being_written_loses_the_lock() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let mut rig = start(
+        Tool::OnPath("xhe-aac.jsonl", &[("FAKE_DREAM_STALL", "1")]),
+        "null",
+    );
+    rig.host
+        .wait_for("the lock to be lost", 30, |f| count(f, "drm.signal") >= 2);
+    let all = events(&rig.host.frames);
+    let last = all
+        .iter()
+        .rfind(|e| e["type"] == "drm.signal")
+        .expect("signal event");
+    assert_eq!(last["data"]["locked"], false);
+    rig.host.drain(200);
+    let status = last_status(&rig.host.frames).expect("status");
+    assert_eq!(status["locked"], false);
+    assert!(rig.stop().success());
+}
+
+#[test]
+fn a_tool_that_stops_reading_does_not_hang_the_stop() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let mut rig = start(
+        Tool::OnPath("station.jsonl", &[("FAKE_DREAM_DEAF", "1")]),
+        "null",
+    );
+    // 192 kB/s of samples fill the pipe to the tool well within this.
+    rig.host.drain(3000);
+    assert!(rig.stop().success());
+}
