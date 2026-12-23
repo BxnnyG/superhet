@@ -15,7 +15,7 @@ use superhet_db::oidc as db;
 
 use super::{AdminState, bad, conflict, not_found};
 use crate::access::Principal;
-use crate::auth::{Reply, db_failed, flatten, parse_json, require_origin, token};
+use crate::auth::{Reply, db_failed, flatten, guard_origin, parse_json, token};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +42,7 @@ async fn link_inner(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Reply {
-    require_origin(&state.auth, headers)?;
+    guard_origin(&state.auth, headers)?;
     let pool = state.auth.db()?;
     let req: LinkBody = parse_json(headers, body)?;
     let refusal = &state.auth.oidc().refusal;
@@ -114,7 +114,7 @@ async fn unlink_inner(
     identity: &str,
     headers: &HeaderMap,
 ) -> Reply {
-    require_origin(&state.auth, headers)?;
+    guard_origin(&state.auth, headers)?;
     let pool = state.auth.db()?;
     let (id, identity) = (parse_id(id)?, parse_id(identity)?);
     let user = superhet_db::users::get(pool, id)

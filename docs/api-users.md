@@ -109,8 +109,6 @@ Every `User` carries `identities`: `[{"id","issuer","subject","email","linked_at
   `409 refusal_gone` (unknown, replaced, expired or used id), `409 already_linked`, `409
   disabled`, `404 not_found`.
 
-Both require the `Origin` header.
-
 ### Invites
 
 - `POST /api/v1/admin/invites` with `{"role","expires_in_hours"?(1..720, default 72),"note"?}` ->

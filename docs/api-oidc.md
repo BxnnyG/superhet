@@ -65,7 +65,7 @@ Account menu, "Single sign-on" (`docs/adr/0040-oidc-account-linking.md`). It nee
 - `GET /api/v1/auth/oidc/link` (session): `{"enabled", "name", "has_password", "local_login", "identities": [{"issuer", "subject", "email", "linked_at_ms", "last_login_ms"}]}`.
 - `POST /api/v1/auth/oidc/link` with `{"current_password"}` (session, `Origin` required, rate limited like a sign-in): `{"url"}`, to be opened in the same browser; sets the binding cookie. `401 invalid_credentials`, `409 not_enabled` / `no_password` / `already_linked`, `503 unavailable`.
 - The provider sends the browser to the ordinary callback. It connects the identity only if the session is the same one as at the start, then redirects to `/?oidc_linked=1`, or to `/?oidc_error=<code>` (`session_changed`, `identity_in_use`, `account_has_identity`, or one of the sign-in codes). No session is created or changed and no role is touched. Because the session cookie is `SameSite=Strict`, the callback may first answer a small page that requests it again from this origin.
-- `DELETE /api/v1/auth/oidc/link` with `{"current_password"}`: `204`; the other sessions that came from the identity end. `409 no_password` / `local_login_disabled`: it would lock you out.
+- `DELETE /api/v1/auth/oidc/link` with `{"current_password"}`: `204`; every session that came from the identity ends, also the one asking if it is one. `409 no_password` / `local_login_disabled`: it would lock you out.
 
 ## Rules
 

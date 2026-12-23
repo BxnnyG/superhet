@@ -1706,7 +1706,7 @@ async fn disconnecting_needs_the_password_and_never_locks_the_person_out() {
     assert_eq!(reply.status, 204, "{reply:?}");
     assert_eq!(rig.mine(&anna)["identities"], json!([]));
     assert!(!rig.signed_in(&sso), "the single sign-on session ended");
-    assert!(rig.signed_in(&anna), "the session asking stays");
+    assert!(rig.signed_in(&anna), "the password session stays");
     let entries = audit(rig.port, &rig.admin, "action=auth.oidc_unlink");
     assert!(
         entries
@@ -1758,14 +1758,14 @@ async fn an_admin_links_the_identity_of_a_refused_sign_in() {
     assert_eq!(reply.status, 400, "{reply:?}");
     let reply = rig.browser("POST", ADMIN_LINK, &anna, Some(body(&refusal)));
     assert_eq!(reply.status, 403, "not an admin: {reply:?}");
-    let reply = req(
-        rig.port,
-        "POST",
-        ADMIN_LINK,
-        Some(&rig.admin),
-        Some(&body(&refusal)),
-    );
-    assert_eq!(reply.status, 403, "without Origin: {reply:?}");
+    let text = body(&refusal).to_string();
+    let headers = [
+        ("Origin", "https://elsewhere.example"),
+        ("Cookie", rig.admin.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let reply = http(rig.port, "POST", ADMIN_LINK, &headers, &text);
+    assert_eq!(reply.status, 403, "foreign Origin: {reply:?}");
 
     let reply = rig.browser("POST", ADMIN_LINK, &rig.admin, Some(body(&refusal)));
     assert_eq!(reply.status, 204, "{reply:?}");
@@ -1826,4 +1826,42 @@ async fn the_last_admin_who_can_sign_in_keeps_the_identity() {
     assert_eq!(reply.status, 409, "{reply:?}");
     assert_eq!(reply.json()["error"], "last_admin");
     assert!(rig.signed_in(&root));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_on_its_way_gets_no_session_through_a_removed_link() {
+    let rig = rig!("unlink_race");
+    rig.idp
+        .set_userinfo(200, json!({"sub": "sub-anna", "groups": ["sh-ops"]}));
+    rig.configure(base_settings(&rig.idp, rig.port));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let id = rig.status(&anna)["user_id"].as_i64().expect("id");
+    let identity = claims("sub-anna", "anna@example.org", true, &[]);
+    linked(&rig.connect(&anna, &password_of("anna"), identity));
+
+    // Without groups in the token the linked account needs UserInfo, which takes a while.
+    rig.idp.delay_userinfo(std::time::Duration::from_secs(3));
+    let asked = rig.idp.userinfo_requests();
+    let token = json!({"sub": "sub-anna", "email": "anna@example.org", "email_verified": true});
+    let reply = std::thread::scope(|scope| {
+        let login = scope.spawn(|| rig.login(token, Flaw::None));
+        while rig.idp.userinfo_requests() == asked {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let user = rig
+            .admin("GET", &format!("/api/v1/admin/users/{id}"), None)
+            .json();
+        let link = user["user"]["identities"][0]["id"].clone();
+        let path = format!("/api/v1/admin/users/{id}/identities/{link}");
+        let reply = rig.browser("DELETE", &path, &rig.admin, None);
+        assert_eq!(reply.status, 204, "{reply:?}");
+        login.join().expect("login")
+    });
+    failed_with(&reply, "unavailable");
+    let user = rig
+        .admin("GET", &format!("/api/v1/admin/users/{id}"), None)
+        .json();
+    assert_eq!(user["user"]["identities"], json!([]), "{user}");
+    // Only the password session is left.
+    assert_eq!(user["user"]["sessions"], 1, "{user}");
 }

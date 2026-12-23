@@ -290,6 +290,29 @@ async fn finish(
             Err(err) => tracing::warn!(%err, "OIDC login goes on without UserInfo"),
         }
     }
+    // UserInfo can take a while; an identity linked or unlinked meanwhile must not be decided on
+    // what was true before.
+    let account = linked.as_ref().map(|u| u.id);
+    let linked = db::find_by_identity(db, &verified.issuer, &verified.subject)
+        .await
+        .map_err(|err| {
+            tracing::warn!(%err, "OIDC account lookup failed");
+            "unavailable"
+        })?;
+    if linked.as_ref().map(|u| u.id) != account {
+        audit_failure(
+            auth,
+            client,
+            "oidc",
+            "link_changed",
+            json!({
+                "issuer": refusal::text(&verified.issuer),
+                "subject": refusal::text(&verified.subject),
+            }),
+        )
+        .await;
+        return Err("unavailable");
+    }
     let identity = Identity::from_claims(
         &verified.issuer,
         &verified.subject,
@@ -364,6 +387,7 @@ async fn finish(
         client,
         &db::SessionOidc {
             issuer: &identity.issuer,
+            subject: &identity.subject,
             sid,
             id_token,
         },

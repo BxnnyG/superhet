@@ -407,7 +407,7 @@ async fn disconnect_inner(
         "auth.oidc_unlink",
     )
     .await?;
-    let (removed, ended) = db::unlink_own(pool, session.user_id, &session.token_hash)
+    let (removed, ended) = db::unlink_own(pool, session.user_id)
         .await
         .map_err(db_failed)?;
     for id in &ended {

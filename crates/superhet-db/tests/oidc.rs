@@ -222,16 +222,29 @@ async fn session(pool: &superhet_db::PgPool, tag: &str, user: i64, oidc_sid: Opt
             (None, None, None),
             &oidc::SessionOidc {
                 issuer,
+                subject: &subject_of(pool, user, issuer).await,
                 sid: Some(sid),
                 id_token: Some("header.payload.sig"),
             },
         )
         .await
+        .map(|stored| assert!(stored, "linked"))
         .expect("oidc session"),
         None => superhet_db::auth::create_session(pool, &key(tag), user, None, None)
             .await
             .expect("password session"),
     }
+}
+
+/// The subject `user` is linked with at `issuer`.
+async fn subject_of(pool: &superhet_db::PgPool, user: i64, issuer: &str) -> String {
+    oidc::list_identities(pool, Some(user))
+        .await
+        .expect("identities")
+        .into_iter()
+        .find(|i| i.issuer == issuer)
+        .expect("linked at the issuer")
+        .subject
 }
 
 /// Session ids are 32 bytes.
@@ -257,6 +270,9 @@ async fn logout_ends_exactly_the_matching_oidc_sessions() {
     let bob = local_user(p, "bob", Role::Listener).await;
     oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
     oidc::link(p, bob, ISS, "sub-b", None).await.expect("link");
+    oidc::link(p, bob, "https://other.example", "sub-b", None)
+        .await
+        .expect("link");
     session(p, "a-sid1", anna, Some((ISS, "sid-1"))).await;
     session(p, "a-sid2", anna, Some((ISS, "sid-2"))).await;
     session(p, "a-pw", anna, None).await;
@@ -287,6 +303,7 @@ async fn ending_a_session_reports_its_oidc_login() {
     let db = db!("oidc_end");
     let p = &db.pool;
     let anna = local_user(p, "anna", Role::Operator).await;
+    oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
     session(p, "oidc", anna, Some((ISS, "sid-1"))).await;
     session(p, "pw", anna, None).await;
     let ended = oidc::end_session(p, &key("oidc")).await.expect("end");
@@ -306,4 +323,25 @@ async fn ending_a_session_reports_its_oidc_login() {
         })
     );
     assert_eq!(oidc::end_session(p, &key("pw")).await.expect("again"), None);
+}
+
+#[tokio::test]
+async fn no_session_is_stored_for_an_identity_that_is_not_linked() {
+    let db = db!("oidc_unlinked");
+    let p = &db.pool;
+    let anna = local_user(p, "anna", Role::Operator).await;
+    oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
+    let login = |subject| oidc::SessionOidc {
+        issuer: ISS,
+        subject,
+        sid: None,
+        id_token: None,
+    };
+    let client = (None, None, None);
+    let other = oidc::create_session(p, &key("other"), anna, client, &login("sub-b")).await;
+    assert!(!other.expect("q"));
+    oidc::unlink_own(p, anna).await.expect("unlink");
+    let gone = oidc::create_session(p, &key("gone"), anna, client, &login("sub-a")).await;
+    assert!(!gone.expect("q"));
+    assert!(!alive(p, "other").await && !alive(p, "gone").await);
 }

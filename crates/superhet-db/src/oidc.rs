@@ -302,20 +302,17 @@ pub enum Unlinked {
     LastAdmin,
 }
 
-/// Delete the sessions of `user_id` that came from `issuer`, except `keep`.
+/// Delete the sessions of `user_id` that came from `issuer`.
 async fn end_identity_sessions(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: i64,
     issuer: &str,
-    keep: Option<&[u8]>,
 ) -> Result<Vec<Vec<u8>>, Error> {
     Ok(sqlx::query_scalar(
-        "DELETE FROM superhet.sessions WHERE user_id = $1 AND oidc_issuer = $2 \
-         AND ($3::bytea IS NULL OR id <> $3) RETURNING id",
+        "DELETE FROM superhet.sessions WHERE user_id = $1 AND oidc_issuer = $2 RETURNING id",
     )
     .bind(user_id)
     .bind(issuer)
-    .bind(keep)
     .fetch_all(&mut **tx)
     .await?)
 }
@@ -369,7 +366,7 @@ pub async fn unlink(
         }
     }
     let issuer: String = removed.get("issuer");
-    let ended = end_identity_sessions(&mut tx, user_id, &issuer, None).await?;
+    let ended = end_identity_sessions(&mut tx, user_id, &issuer).await?;
     tx.commit().await?;
     Ok(Unlinked::Done {
         subject: removed.get("subject"),
@@ -379,15 +376,14 @@ pub async fn unlink(
 }
 
 /// Remove every link of an account (self-service; the caller has checked that the password
-/// keeps working). Its SSO sessions end, except `keep`, the one asking. Returns the removed
-/// `(issuer, subject)` pairs and the ids of the ended sessions.
+/// keeps working). All its SSO sessions end, also the one asking if it is one. Returns the
+/// removed `(issuer, subject)` pairs and the ids of the ended sessions.
 ///
 /// # Errors
 /// Fails if a query fails.
 pub async fn unlink_own(
     pool: &PgPool,
     user_id: i64,
-    keep: &[u8],
 ) -> Result<(Vec<(String, String)>, Vec<Vec<u8>>), Error> {
     let mut tx = pool.begin().await?;
     let rows = sqlx::query(
@@ -400,7 +396,7 @@ pub async fn unlink_own(
     let mut ended = Vec::new();
     for row in rows {
         let issuer: String = row.get("issuer");
-        ended.extend(end_identity_sessions(&mut tx, user_id, &issuer, Some(keep)).await?);
+        ended.extend(end_identity_sessions(&mut tx, user_id, &issuer).await?);
         removed.push((issuer, row.get("subject")));
     }
     tx.commit().await?;
@@ -427,14 +423,19 @@ pub async fn has_active_oidc_admin(pool: &PgPool) -> Result<bool, Error> {
 pub struct SessionOidc<'a> {
     /// Issuer that authenticated the user.
     pub issuer: &'a str,
+    /// The identity that signed in; the session is only stored while it is linked.
+    pub subject: &'a str,
     /// The provider's session id (`sid` claim), if the ID token had one.
     pub sid: Option<&'a str>,
     /// The ID token, kept as `id_token_hint` for the provider logout.
     pub id_token: Option<&'a str>,
 }
 
-/// Store a new session that came from an OIDC login. `client` is user agent, client address and
-/// TCP peer address.
+/// Store a new session that came from an OIDC login, if the identity is still linked to the
+/// account (`false` otherwise). `client` is user agent, client address and TCP peer address.
+///
+/// The link stays locked until the session is stored, so an unlink running at the same time
+/// either prevents the session or ends it.
 ///
 /// # Errors
 /// Fails if the insert fails.
@@ -444,12 +445,19 @@ pub async fn create_session(
     user_id: i64,
     client: (Option<&str>, Option<&str>, Option<&str>),
     oidc: &SessionOidc<'_>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let (user_agent, ip, peer) = client;
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    // The account first, the link second: the order unlinking locks them in.
+    sqlx::query("SELECT 1 FROM superhet.users WHERE id = $1 FOR KEY SHARE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let stored = sqlx::query(
         "INSERT INTO superhet.sessions \
          (id, user_id, user_agent, ip, peer_ip, oidc_issuer, oidc_sid, oidc_id_token) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         SELECT $1, i.user_id, $3, $4, $5, i.issuer, $7, $8 FROM superhet.oidc_identities i \
+         WHERE i.user_id = $2 AND i.issuer = $6 AND i.subject = $9 FOR SHARE",
     )
     .bind(id)
     .bind(user_id)
@@ -459,9 +467,12 @@ pub async fn create_session(
     .bind(oidc.issuer)
     .bind(oidc.sid)
     .bind(oidc.id_token)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .bind(oidc.subject)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(stored > 0)
 }
 
 /// The OIDC part of a session that was just ended.

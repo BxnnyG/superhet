@@ -5,7 +5,7 @@ import { formatDateTime, formatRelative } from "../format";
 import { HttpError, describeHttpError } from "../http";
 import { Alert, Button, Dialog, PasswordField, toasts } from "../ui";
 import { leaveTo } from "./leave";
-import { notifyUnauthorized } from "./session";
+import { notifyUnauthorized, verifySession } from "./session";
 import { createSsoApi, type SsoApi } from "./ssoApi";
 
 /** Connect or disconnect one's own single sign-on identity. */
@@ -45,6 +45,8 @@ export function SsoDialog({ onClose, api: injected }: { onClose: () => void; api
         setPassword("");
         toasts.push({ tone: "success", title: "Single sign-on disconnected" });
         account.reload();
+        // Disconnecting ends this session too if it came from single sign-on.
+        void verifySession();
       } else {
         leaveTo(await api.connect(password));
         return;
