@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DRM (Dream) instance configuration",
+  "type": "object",
+  "properties": {
+    "audio": {
+      "description": "Pass the decoded audio on. Off still decodes and reports the station and the signal, but plays nothing.",
+      "type": "boolean"
+    },
+    "invert": {
+      "description": "The spectrum is mirrored (a receiver chain that inverts it): reads the baseband as I/Q negative.",
+      "type": "boolean"
+    },
+    "mlc_iterations": {
+      "description": "Iterations of Dream's multilevel decoder. 1 is Dream's default; more costs CPU and helps a little on poor signals, 0 is fastest.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    }
+  },
+  "additionalProperties": false
+}

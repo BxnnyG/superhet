@@ -21,6 +21,7 @@ describe("digital modes", () => {
       "dpmr",
       "nxdn",
       "tetra",
+      "drm",
       "ais",
       "acars",
       "vdl2",

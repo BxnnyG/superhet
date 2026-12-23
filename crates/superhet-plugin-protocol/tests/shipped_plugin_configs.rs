@@ -106,6 +106,23 @@ fn dsd() {
 }
 
 #[test]
+fn drm() {
+    assert_eq!(check("drm", &json!({})), Ok(()));
+    assert_eq!(
+        check(
+            "drm",
+            &json!({"audio": false, "invert": true, "mlc_iterations": 4})
+        ),
+        Ok(())
+    );
+    let field = |config: Value| check("drm", &config).expect_err("refused").0;
+    assert_eq!(field(json!({"audio": "yes"})), "audio");
+    assert_eq!(field(json!({"mlc_iterations": 5})), "mlc_iterations");
+    assert_eq!(field(json!({"mlc_iterations": -1})), "mlc_iterations");
+    assert_eq!(field(json!({"x": 1})), "x");
+}
+
+#[test]
 fn tetra() {
     assert_eq!(check("tetra", &json!({})), Ok(()));
     assert_eq!(
