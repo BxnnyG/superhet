@@ -62,7 +62,7 @@ The memory is allocated once at start (zeroed pages, committed by the OS as the 
 sized for the rate the device runs at then; if you later raise the rate, the same bytes hold
 fewer seconds (the Receiver tab shows what a save returns right now). A retune or rate change
 starts a new run: a save returns the newest stretch with one centre and rate only. The default cap
-(512 MB) cuts windows above about 85 s at 2.4 MS/s; raise `SUPERHET_IQ_RING_MAX_MB` for more.
+(512 MB) cuts windows above 89 s at 2.4 MS/s; raise `SUPERHET_IQ_RING_MAX_MB` for more.
 
 **What a setting costs:** `seconds x sample rate x 2 bytes x 1.25`, at most
 `SUPERHET_IQ_RING_MAX_MB`, resident for as long as the daemon runs, per device daemon. At
