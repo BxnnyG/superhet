@@ -5,11 +5,11 @@
 //! *is* that offset. Each burst is then demodulated on its own.
 //!
 //! Positions are sample indices of the filtered stream at 144 kHz (8 samples per symbol).
-//! A burst's position `t0` is the instant of its first symbol (SN1); the timeslot starts 17
+//! A burst's position `t0` is the instant of its first symbol (SN1); the timeslot starts 18
 //! symbols earlier for both burst types, so two bursts in the same slot of a frame are a
 //! multiple of a frame apart.
 
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_4, TAU};
 
 use num_complex::Complex32;
 
@@ -24,7 +24,11 @@ const SYMBOLS: usize = 235;
 /// Index (from zero) of the last symbol of both training sequences (bit 252).
 const TRAINING_END: usize = 125;
 
-/// Preamble-independent training sequences (clause 9.4.3.3.3 and 9.4.3.3.4).
+/// The preambles (the first 12 bits of a burst) and training sequences (ending with bit 252) of
+/// clauses 9.4.3.3.3 and 9.4.3.3.4.
+pub const SYNC_PREAMBLE: [u8; 12] = [0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1];
+pub const NORMAL_PREAMBLE_1: [u8; 12] = [0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1];
+pub const NORMAL_PREAMBLE_2: [u8; 12] = [1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1];
 pub const SYNC_TRAINING: [u8; 38] = [
     1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1,
     1, 0, 0, 1, 1, 1,
@@ -39,9 +43,9 @@ pub const NORMAL_TRAINING_2: [u8; 22] = [
 /// Smallest normalised correlation of a synchronisation burst and of a normal burst.
 const SYNC_THRESHOLD: f32 = 0.6;
 const NORMAL_THRESHOLD: f32 = 0.6;
-/// Training sequence bits that may be wrong.
-const SYNC_ERRORS: usize = 5;
-const NORMAL_ERRORS: usize = 4;
+/// Preamble and training bits that may be wrong (of 50 and of 34).
+const SYNC_ERRORS: usize = 7;
+const NORMAL_ERRORS: usize = 5;
 /// A correlation peak must be the largest within this many samples on each side.
 const PEAK: usize = SPS;
 
@@ -76,20 +80,32 @@ impl Burst {
     }
 }
 
+/// The known symbols of one burst type: its preamble and its training sequence. Both are
+/// correlated coherently; the training sequence alone occurs too often in the data.
 struct Pattern {
     kind: Kind,
-    /// `e^(-j step)` of each symbol of the training sequence.
-    reference: Vec<Complex32>,
-    bits: &'static [u8],
+    /// Symbol index in the burst and `e^(-j step)` of the known step.
+    reference: Vec<(usize, Complex32)>,
+    bits: Vec<(usize, u8)>,
 }
 
 impl Pattern {
-    fn new(kind: Kind, bits: &'static [u8]) -> Self {
+    fn new(kind: Kind, preamble: &[u8], training: &[u8]) -> Self {
+        let first = 2 * (TRAINING_END + 1) - training.len();
+        let bits: Vec<(usize, u8)> = preamble
+            .iter()
+            .enumerate()
+            .chain(training.iter().enumerate().map(|(i, b)| (first + i, b)))
+            .map(|(i, b)| (i, *b))
+            .collect();
         let reference = bits
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|pair| Complex32::from_polar(1.0, -(bits_step(*pair) as f32) * FRAC_PI_4))
+            .map(|[a, b]| {
+                let step = bits_step([a.1, b.1]) as f32 * FRAC_PI_4;
+                (a.0 / 2, Complex32::from_polar(1.0, -step))
+            })
             .collect();
         Self {
             kind,
@@ -126,9 +142,9 @@ impl Scanner {
             base: 0,
             q: [Vec::new(), Vec::new(), Vec::new()],
             patterns: [
-                Pattern::new(Kind::Sync, &SYNC_TRAINING),
-                Pattern::new(Kind::Normal, &NORMAL_TRAINING_1),
-                Pattern::new(Kind::Stolen, &NORMAL_TRAINING_2),
+                Pattern::new(Kind::Sync, &SYNC_PREAMBLE, &SYNC_TRAINING),
+                Pattern::new(Kind::Normal, &NORMAL_PREAMBLE_1, &NORMAL_TRAINING_1),
+                Pattern::new(Kind::Stolen, &NORMAL_PREAMBLE_2, &NORMAL_TRAINING_2),
             ],
             next: 0,
         }
@@ -177,11 +193,11 @@ impl Scanner {
 
     /// Correlation at training sequence end `i` (index into `d`).
     fn correlation(&self, pattern: &Pattern, i: usize) -> (Complex32, f32) {
-        let first = i - (pattern.reference.len() - 1) * SPS;
+        let start = i - TRAINING_END * SPS;
         let mut sum = Complex32::new(0.0, 0.0);
         let mut magnitude = 0.0f32;
-        for (k, reference) in pattern.reference.iter().enumerate() {
-            let step = self.d[first + k * SPS];
+        for (symbol, reference) in &pattern.reference {
+            let step = self.d[start + symbol * SPS];
             sum += step * reference;
             magnitude += step.norm();
         }
@@ -191,7 +207,7 @@ impl Scanner {
     fn correlate(&mut self) {
         for which in 0..3 {
             for i in self.q[which].len()..self.y.len() {
-                let span = self.patterns[which].reference.len() * SPS;
+                let span = TRAINING_END * SPS + SPS;
                 let value = if i < span {
                     0.0
                 } else {
@@ -208,8 +224,8 @@ impl Scanner {
     }
 
     fn detect(&mut self, out: &mut Vec<Burst>) {
-        let behind = (SYMBOLS - TRAINING_END) * SPS;
-        let ahead = TRAINING_END * SPS + SPS;
+        let behind = (SYMBOLS - TRAINING_END + 1) * SPS;
+        let ahead = TRAINING_END * SPS + 2 * SPS;
         while self.next + (behind as i64) < self.position() {
             let at = self.next;
             self.next += 1;
@@ -243,12 +259,36 @@ impl Scanner {
     /// its training bits are wrong.
     fn demodulate(&self, pattern: &Pattern, i: usize) -> Option<Burst> {
         let start = i - TRAINING_END * SPS;
+        // The correlation says where the burst is to within a few samples; the symbol rate
+        // line of its envelope (Oerder and Meyr, over all 235 symbols) gives the sampling
+        // instant much better.
+        let mut line = Complex32::new(0.0, 0.0);
+        for n in 0..SYMBOLS * SPS {
+            let phase = TAU * (n % SPS) as f32 / SPS as f32;
+            line += Complex32::from_polar(self.y[start + n].norm_sqr(), -phase);
+        }
+        let half = SPS as f32 / 2.0;
+        let shift = (-line.arg() / TAU * SPS as f32 + half).rem_euclid(SPS as f32) - half;
+        let at = |k: usize| {
+            let position = (start + k * SPS) as f32;
+            let whole = shift.floor();
+            let lower = (position + whole) as usize;
+            let fraction = shift - whole;
+            let value = |i: usize| self.y[i] * (1.0 - fraction) + self.y[i + 1] * fraction;
+            (value(lower), value(lower - SPS))
+        };
+        let steps: Vec<(Complex32, f32)> = (0..SYMBOLS)
+            .map(|k| {
+                let (now, before) = at(k);
+                (now * before.conj(), now.norm())
+            })
+            .collect();
         let (sum, _) = self.correlation(pattern, i);
         let mut offset = sum.arg();
         // One decision-directed pass over the whole burst refines the offset.
         let mut fine = Complex32::new(0.0, 0.0);
-        for k in 0..SYMBOLS {
-            let step = self.d[start + k * SPS] * Complex32::from_polar(1.0, -offset);
+        for (step, _) in &steps {
+            let step = *step * Complex32::from_polar(1.0, -offset);
             let decided = Complex32::new(step.re.signum(), step.im.signum());
             fine += step * decided.conj();
         }
@@ -259,10 +299,10 @@ impl Scanner {
         let mut soft = Vec::with_capacity(2 * SYMBOLS);
         let mut magnitude = 0.0f32;
         let mut level = 0.0f32;
-        for k in 0..SYMBOLS {
-            let step = self.d[start + k * SPS] * rotation;
+        for (step, amplitude) in &steps {
+            let step = *step * rotation;
             magnitude += step.norm();
-            level += self.y[start + k * SPS].norm();
+            level += amplitude;
             // Bit pairs of table 1 (clause 5.4): the first is the sign of the step, the second
             // tells 3 pi/4 from pi/4.
             soft.push(-step.im);
@@ -275,12 +315,10 @@ impl Scanner {
         for value in &mut soft {
             *value *= scale;
         }
-        let first = 2 * (TRAINING_END + 1) - pattern.bits.len();
         let wrong = pattern
             .bits
             .iter()
-            .zip(&soft[first..])
-            .filter(|(bit, value)| u8::from(**value > 0.0) != **bit)
+            .filter(|(at, bit)| u8::from(soft[*at] > 0.0) != *bit)
             .count();
         let allowed = if pattern.kind == Kind::Sync {
             SYNC_ERRORS

@@ -190,7 +190,7 @@ impl Receiver {
         let Some((call, colour, _)) = self.tracker.traffic_slot(burst.t0, burst.level) else {
             return;
         };
-        if self.tracker.voice(call, true, now) == Some(Voice::Play)
+        if self.tracker.voice(call, burst.t0, true, now) == Some(Voice::Play)
             && play(coding::speech_block(&bits, colour))
         {
             self.tracker.played(call);
@@ -258,8 +258,11 @@ impl Receiver {
             _ => true,
         };
         let second = second_stolen.then(|| half(NORMAL_BLOCK_2)).flatten();
-        // Half a slot of speech is coded differently and is not decoded.
-        self.tracker.voice(call, false, now);
+        // A second half that is not stolen is speech, but half a slot of speech is coded
+        // differently and is not decoded.
+        if !second_stolen {
+            self.tracker.voice(call, burst.t0, false, now);
+        }
         let Some((context, source)) = self.tracker.context_of(call) else {
             return;
         };

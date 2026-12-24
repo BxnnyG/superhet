@@ -82,6 +82,8 @@ struct Call {
     encryption: Encryption,
     end_to_end: bool,
     circuit_mode: u8,
+    /// Position of the last traffic burst taken.
+    last_slot: i64,
     /// Colour code of the traffic; `None` when it cannot be computed.
     colour: Option<u32>,
     timing: Option<Timing>,
@@ -344,6 +346,7 @@ impl Tracker {
                 end_to_end: false,
                 circuit_mode: 0,
                 colour: None,
+                last_slot: i64::MIN / 2,
                 timing: None,
                 transmitting: false,
                 slave_seen: None,
@@ -491,11 +494,9 @@ impl Tracker {
     pub fn traffic_slot(&self, t0: i64, level: f32) -> Option<(usize, u32, Comm)> {
         self.active.iter().enumerate().find_map(|(i, call)| {
             let frame = call.timing?.traffic_frame(t0)?;
-            (frame != 18 && call.transmitting && level >= call.level * MIN_LEVEL).then_some((
-                i,
-                call.colour?,
-                call.comm,
-            ))
+            let fresh = t0 - call.last_slot > SLOT;
+            (frame != 18 && call.transmitting && fresh && level >= call.level * MIN_LEVEL)
+                .then_some((i, call.colour?, call.comm))
         })
     }
 
@@ -517,10 +518,11 @@ impl Tracker {
 
     /// One traffic slot of call `i`. `None` when it is not speech (circuit mode data).
     /// `audible` is false for a slot with a stolen half, which the channel decoder cannot take.
-    pub fn voice(&mut self, i: usize, audible: bool, now: u64) -> Option<Voice> {
+    pub fn voice(&mut self, i: usize, t0: i64, audible: bool, now: u64) -> Option<Voice> {
         let mute = self.mute_encrypted;
         let call = self.active.get_mut(i)?;
         call.last_activity = now;
+        call.last_slot = t0;
         if call.circuit_mode != 0 {
             return None;
         }
