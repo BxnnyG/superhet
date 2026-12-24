@@ -7,6 +7,7 @@ import {
   draftProblem,
   draftToBody,
   emptyDraft,
+  newTransmitterDraft,
   ruleToDraft,
   type ConditionDraft,
   type RuleDraft,
@@ -78,6 +79,21 @@ export function RuleEditor({
   return (
     <Dialog title={rule ? "Edit rule" : "New rule"} onClose={onClose} size="lg">
       <div className="flex flex-col gap-4">
+        {!rule && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+            <span>Start from:</span>
+            <Button size="sm" onClick={() => setDraft(emptyDraft())}>
+              Empty rule
+            </Button>
+            <Button
+              size="sm"
+              title="Fires when the band survey finds a channel it has not seen before; edit the frequency range to pick the band."
+              onClick={() => setDraft(newTransmitterDraft())}
+            >
+              New transmitter in a band (band survey)
+            </Button>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <TextField
             label="Name"

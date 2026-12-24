@@ -7,7 +7,8 @@
 //   GET    /api/v1/admin/survey/{dev}/channels/{id}   -> { channel }
 //   GET    /api/v1/admin/survey/{dev}/hops            -> { hops }
 //   GET    /api/v1/admin/survey/{dev}/heatmap         -> { cell_hz, cells }
-//   GET    /api/v1/admin/survey/{dev}/export?format=  -> CSV / JSON download
+//   GET    /api/v1/admin/survey/{dev}/changes?since_ms= -> { new, silent }
+//   GET    /api/v1/admin/survey/{dev}/export?format=  -> CSV / JSON / JSON Lines download
 //   DELETE /api/v1/admin/survey/{dev}/data            -> forget everything
 
 import { apiFetch } from "../auth/session";
@@ -24,10 +25,25 @@ export interface SurveyRange {
   watchDwellS: number | null;
 }
 
+/** One weekly window; `days` has bit 0 = Monday ... bit 6 = Sunday, times are minutes after local midnight. */
+export interface ScheduleWindow {
+  days: number;
+  startMin: number;
+  endMin: number;
+}
+
 export type Schedule =
   | { kind: "continuous" }
   | { kind: "manual" }
-  | { kind: "nightly"; startHour: number; endHour: number; utcOffsetMin: number };
+  | {
+      kind: "nightly";
+      startHour: number;
+      endHour: number;
+      utcOffsetMin: number;
+      /** IANA zone the hours are local to; the server follows its daylight saving time. */
+      timeZone?: string;
+    }
+  | { kind: "windows"; windows: ScheduleWindow[]; utcOffsetMin: number; timeZone?: string };
 
 export interface SurveyConfig {
   ranges: SurveyRange[];
@@ -49,6 +65,8 @@ export interface SurveySettings {
   enabled: boolean;
   schedule: Schedule;
   config: SurveyConfig;
+  /** Set by the server: a Start outside the schedule runs until then (unix seconds). */
+  overrideUntil?: number;
 }
 
 export interface SurveyHopNow {
@@ -67,6 +85,21 @@ export interface SurveyProbeNow {
   elapsedS: number;
 }
 
+/** How far the current pass (the discovery sweep or one watch round) is. */
+export interface SurveyPass {
+  kind: Phase;
+  /** Watch round number (1 = first); 0 while discovering. */
+  number: number;
+  done: number;
+  total: number;
+  remainingS: number;
+  /** Expected finish, unix ms; null while the survey waits for the device. */
+  etaMs: number | null;
+  /** Start of this watch round and of the one before it, unix ms. */
+  startedMs: number | null;
+  previousStartedMs: number | null;
+}
+
 export interface SurveyStatus {
   state: RunState;
   phase: Phase;
@@ -81,6 +114,7 @@ export interface SurveyStatus {
   waitingFor: string;
   hop: SurveyHopNow | null;
   probe: SurveyProbeNow | null;
+  pass: SurveyPass | null;
 }
 
 export interface SurveyOverview {
@@ -119,6 +153,8 @@ export interface SurveyChannel {
   cls: string;
   label: string;
   confidence: number;
+  /** A decoder probe confirmed the protocol. */
+  confirmed: boolean;
   suggest: Suggest;
   // Detail only.
   evidence: Evidence[];
@@ -161,12 +197,25 @@ export interface ChannelQuery {
   minConfidence?: number;
   minOccupancy?: number;
   seenWithinS?: number;
+  confirmed?: boolean;
   q?: string;
   sort?: "freq" | "last_seen" | "occupancy" | "level" | "confidence";
   desc?: boolean;
   limit?: number;
   offset?: number;
 }
+
+/** What changed since a point in time. */
+export interface SurveyChanges {
+  sinceMs: number;
+  nowMs: number;
+  /** First seen after `sinceMs`. */
+  added: SurveyChannel[];
+  /** Not seen since before `sinceMs` although their hop was watched afterwards. */
+  silent: SurveyChannel[];
+}
+
+export type ExportFormat = "csv" | "json" | "jsonl";
 
 export interface SurveyApi {
   overview(device: string, signal?: AbortSignal): Promise<SurveyOverview>;
@@ -188,9 +237,10 @@ export interface SurveyApi {
     hours: number,
     signal?: AbortSignal,
   ): Promise<Heatmap>;
+  changes(device: string, sinceMs: number, signal?: AbortSignal): Promise<SurveyChanges>;
   clear(device: string): Promise<void>;
   /** URL that downloads the (filtered) channel list. */
-  exportUrl(device: string, format: "csv" | "json", query: ChannelQuery): string;
+  exportUrl(device: string, format: ExportFormat, query: ChannelQuery): string;
 }
 
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
@@ -219,6 +269,7 @@ export function parseSettings(raw: unknown): SurveySettings {
   const o = isJson(raw) ? raw : {};
   const c = isJson(o.config) ? o.config : {};
   const s = isJson(o.schedule) ? o.schedule : {};
+  const zone = typeof s.time_zone === "string" ? { timeZone: s.time_zone } : {};
   const schedule: Schedule =
     s.kind === "nightly"
       ? {
@@ -226,13 +277,26 @@ export function parseSettings(raw: unknown): SurveySettings {
           startHour: num(s.start_hour, 22),
           endHour: num(s.end_hour, 6),
           utcOffsetMin: num(s.utc_offset_min),
+          ...zone,
         }
-      : s.kind === "manual"
-        ? { kind: "manual" }
-        : { kind: "continuous" };
+      : s.kind === "windows"
+        ? {
+            kind: "windows",
+            windows: list(s.windows).map((w) => ({
+              days: num(w.days, 127),
+              startMin: num(w.start_min),
+              endMin: num(w.end_min),
+            })),
+            utcOffsetMin: num(s.utc_offset_min),
+            ...zone,
+          }
+        : s.kind === "manual"
+          ? { kind: "manual" }
+          : { kind: "continuous" };
   return {
     enabled: o.enabled === true,
     schedule,
+    ...(typeof o.override_until === "number" ? { overrideUntil: o.override_until } : {}),
     config: {
       ranges: list(c.ranges).map(parseRange),
       exclusions: list(c.exclusions).map(parseRange),
@@ -258,8 +322,20 @@ export function settingsBody(s: SurveySettings): Json {
           start_hour: s.schedule.startHour,
           end_hour: s.schedule.endHour,
           utc_offset_min: s.schedule.utcOffsetMin,
+          time_zone: s.schedule.timeZone,
         }
-      : { kind: s.schedule.kind };
+      : s.schedule.kind === "windows"
+        ? {
+            kind: "windows",
+            windows: s.schedule.windows.map((w) => ({
+              days: w.days,
+              start_min: w.startMin,
+              end_min: w.endMin,
+            })),
+            utc_offset_min: s.schedule.utcOffsetMin,
+            time_zone: s.schedule.timeZone,
+          }
+        : { kind: s.schedule.kind };
   const c = s.config;
   return {
     enabled: s.enabled,
@@ -313,6 +389,18 @@ export function parseStatus(raw: unknown): SurveyStatus | null {
         }
       : null,
     hop,
+    pass: isJson(raw.pass)
+      ? {
+          kind: raw.pass.kind === "watch" ? "watch" : "discovery",
+          number: num(raw.pass.number),
+          done: num(raw.pass.done),
+          total: num(raw.pass.total),
+          remainingS: num(raw.pass.remaining_s),
+          etaMs: numOrNull(raw.pass.eta_ms),
+          startedMs: numOrNull(raw.pass.started_ms),
+          previousStartedMs: numOrNull(raw.pass.previous_started_ms),
+        }
+      : null,
   };
 }
 
@@ -338,6 +426,7 @@ export function parseChannel(raw: Json): SurveyChannel {
     cls: str(raw.class),
     label: str(raw.label),
     confidence: num(raw.confidence),
+    confirmed: raw.confirmed === true,
     suggest: {
       mode: typeof s.mode === "string" ? s.mode : null,
       bandwidthHz: numOrNull(s.bandwidth_hz),
@@ -379,6 +468,7 @@ export function queryString(q: ChannelQuery): string {
   if (q.minConfidence !== undefined) p.set("min_confidence", String(q.minConfidence));
   if (q.minOccupancy !== undefined) p.set("min_occupancy", String(q.minOccupancy));
   if (q.seenWithinS !== undefined) p.set("seen_within_s", String(Math.round(q.seenWithinS)));
+  if (q.confirmed !== undefined) p.set("confirmed", String(q.confirmed));
   if (q.q) p.set("q", q.q);
   if (q.sort) p.set("sort", q.sort);
   if (q.desc) p.set("order", "desc");
@@ -447,6 +537,16 @@ export function createSurveyApi(fetchImpl: FetchLike = apiFetch): SurveyApi {
           share: num(c.share),
           maxDb: num(c.max_db),
         })),
+      };
+    },
+    async changes(device, sinceMs, signal) {
+      const r = await get(`${base(device)}/changes?since_ms=${Math.round(sinceMs)}`, signal);
+      const b = isJson(r.body) ? r.body : {};
+      return {
+        sinceMs: num(b.since_ms, sinceMs),
+        nowMs: num(b.now_ms),
+        added: list(b.new).map(parseChannel),
+        silent: list(b.silent).map(parseChannel),
       };
     },
     async clear(device) {

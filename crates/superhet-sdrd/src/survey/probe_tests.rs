@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use superhet_device::{Complex32, IqBlock};
 use superhet_survey::probe::{Outcome, Spec, Tool, spec_for};
 
-use super::{Prober, locate};
+use super::{Prober, locate, remove_stale_scratch};
 use crate::tap::TapShared;
 
 const RATE: u32 = 1_024_000;
@@ -271,6 +271,77 @@ fn a_silent_decoder_gives_a_recorded_failure_after_the_time_box() {
 }
 
 #[test]
+fn a_decoder_that_stops_reading_cannot_hold_the_probe_past_its_time_box() {
+    let dir = scratch("stuck");
+    let pid = dir.join("pid");
+    // Never reads stdin: the pipe fills and a blocking write would hang the probe forever.
+    let tool = install(
+        &dir,
+        "multimon-ng",
+        &format!("echo $$ > \"{}\"\nexec sleep 60", pid.display()),
+    );
+    let taps = Arc::new(TapShared::default());
+    let mut prober = prober_with(&taps, Tool::MultimonNg, &tool);
+    let blocks = modulate(&recording("pocsag-mixed", 4.0));
+    let started = Instant::now();
+    assert!(prober.start(
+        CENTER,
+        CHANNEL_HZ,
+        short(spec_for("pocsag").expect("spec"), 2)
+    ));
+    let outcome = run(&mut prober, &taps, &blocks, Duration::from_secs(10)).expect("outcome");
+    assert!(!outcome.synced);
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "took {:?}",
+        started.elapsed()
+    );
+    // The decoder is gone with the probe.
+    let pid: u32 = std::fs::read_to_string(&pid)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let end = Instant::now() + Duration::from_secs(2);
+    while Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "decoder {pid} is still running"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_decoder_printing_endless_lines_is_read_with_bounded_memory() {
+    let dir = scratch("longline");
+    // A 3 MB line without a break, then a proper line.
+    let tool = install(
+        &dir,
+        "multimon-ng",
+        "head -c 3000000 /dev/zero | tr '\\0' 'x'\necho\necho 'POCSAG512: Address: 1'\ncat > /dev/null",
+    );
+    let taps = Arc::new(TapShared::default());
+    let mut prober = prober_with(&taps, Tool::MultimonNg, &tool);
+    let blocks = modulate(&recording("pocsag-mixed", 2.0));
+    assert!(prober.start(
+        CENTER,
+        CHANNEL_HZ,
+        short(spec_for("pocsag").expect("spec"), 4)
+    ));
+    let outcome = run(&mut prober, &taps, &blocks, Duration::from_secs(10)).expect("outcome");
+    // The overlong line is skipped, the following one still counts.
+    assert!(outcome.synced, "{outcome:?}");
+    assert!(
+        outcome.detail.contains("POCSAG 512 baud"),
+        "{}",
+        outcome.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cancelling_or_retuning_ends_the_probe_without_an_outcome() {
     let dir = scratch("cancel");
     let tool = install(&dir, "multimon-ng", "cat > /dev/null");
@@ -459,4 +530,36 @@ fn a_tetra_burst_reaches_tetra_rx_as_bits_and_only_the_cell_identity_is_kept() {
         dump.len()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_wrapper_script_cannot_leave_a_child_holding_the_pipes() {
+    let dir = scratch("group");
+    // The wrapper's child inherits stdout and would keep the reader threads waiting.
+    let tool = install(&dir, "multimon-ng", "sleep 60 &\ncat > /dev/null");
+    let taps = Arc::new(TapShared::default());
+    let mut prober = prober_with(&taps, Tool::MultimonNg, &tool);
+    let blocks = modulate(&recording("pocsag-mixed", 3.0));
+    assert!(prober.start(
+        CENTER,
+        CHANNEL_HZ,
+        short(spec_for("pocsag").expect("spec"), 2)
+    ));
+    let outcome = run(&mut prober, &taps, &blocks, Duration::from_secs(10)).expect("outcome");
+    assert!(!outcome.synced);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stale_scratch_directories_are_removed_and_nothing_else() {
+    let root = scratch("stale");
+    let stale = root.join("superhet-probe-123-456");
+    let other = root.join("superhet-probe-test-x-1-2");
+    std::fs::create_dir_all(&stale).expect("dir");
+    std::fs::create_dir_all(&other).expect("dir");
+    remove_stale_scratch(&root, Duration::from_secs(300));
+    assert!(stale.exists(), "young directories stay");
+    remove_stale_scratch(&root, Duration::ZERO);
+    assert!(!stale.exists() && other.exists());
+    let _ = std::fs::remove_dir_all(&root);
 }

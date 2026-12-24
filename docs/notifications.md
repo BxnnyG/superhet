@@ -36,6 +36,15 @@ error. Rules are re-read every 5 seconds. Events older than an hour are not noti
   `freq_mhz`, `where` (device, frequency, time). Unknown names render empty. No logic.
   Defaults: title `{{rule}}`, message `{{kind}}: {{value}}` and `{{where}}`.
 
+### Band survey events
+
+The band survey (`band-survey.md`) announces channels it finds for the first time during its long
+watch as events with source `survey` and type `survey.new-channel`: `freq_hz`, `value`
+("New transmitter 466.075 MHz: POCSAG paging (85 %)") and `data.class`, `data.label`, `data.band`,
+`data.confidence`, `data.bandwidth_hz`, `data.peak_dbfs`. "New rule" offers the preset **New
+transmitter in a band**: edit the `freq_hz` range to pick the band.
+The first complete long dwell of a hop is its baseline and announces nothing.
+
 ## Targets
 
 - **Webhook**: JSON POST by default:

@@ -547,6 +547,21 @@ fn a_dying_tool_fails_the_plugin_so_the_host_restarts_it() {
     assert!(!status.success(), "{status:?}");
 }
 
+#[test]
+fn a_tool_that_stops_reading_does_not_hang_the_stop() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let mut rig = start(
+        Tool::OnPath("dmr-two-slots.log", &[("FAKE_DSD_DEAF", "1")]),
+        "null",
+    );
+    // 96 kB/s and more of samples fill the pipe to the tool within this.
+    rig.host.drain(3000);
+    assert!(rig.stop().success());
+}
+
 // ------------------------------------------------------------------ without a tool
 
 #[test]

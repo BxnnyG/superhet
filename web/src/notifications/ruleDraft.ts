@@ -33,6 +33,10 @@ export const FIELD_SUGGESTIONS = [
   "data.talkgroup",
   "data.icao",
   "data.id",
+  // Band survey, event type survey.new-channel.
+  "data.class",
+  "data.band",
+  "data.confidence",
 ];
 
 export interface ConditionDraft {
@@ -75,6 +79,34 @@ export function emptyDraft(): RuleDraft {
     titleTemplate: "",
     bodyTemplate: "",
     targetIds: [],
+  };
+}
+
+/**
+ * Rule for "a new transmitter turned up in this band" (band survey, docs/band-survey.md): the
+ * survey announces each channel it finds during its long watch as a `survey.new-channel` event;
+ * the band is the frequency range. Defaults to the 70 cm amateur band.
+ */
+export function newTransmitterDraft(
+  lowHz = 430_000_000,
+  highHz = 440_000_000,
+  label = "70 cm",
+): RuleDraft {
+  const cond = (field: string, op: UiOp, value: string): ConditionDraft => ({
+    field,
+    op,
+    value,
+    caseSensitive: false,
+  });
+  return {
+    ...emptyDraft(),
+    name: `New transmitter in ${label}`,
+    source: "survey",
+    kind: "survey.new-channel",
+    conditions: [cond("freq_hz", "gte", String(lowHz)), cond("freq_hz", "lte", String(highHz))],
+    cooldownSecs: 300,
+    titleTemplate: "New transmitter: {{data.label}}",
+    bodyTemplate: "{{value}}\n{{where}}",
   };
 }
 

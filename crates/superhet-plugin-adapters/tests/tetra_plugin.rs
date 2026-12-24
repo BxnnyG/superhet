@@ -694,6 +694,19 @@ fn a_dying_decoder_fails_the_plugin_so_the_host_restarts_it() {
     assert!(!status.success(), "{status:?}");
 }
 
+#[test]
+fn a_decoder_that_stops_reading_does_not_hang_the_stop() {
+    need_python!();
+    let mut rig = start(
+        Tool::OnPath("group-call.udp", &[("FAKE_TETRA_DEAF", "1")]),
+        Codec::NotInstalled,
+        "null",
+    );
+    // One byte per bit, 36 kB/s and more: the pipe to the decoder is full well within this.
+    rig.host.drain(6000);
+    assert!(rig.stop().success());
+}
+
 // ------------------------------------------------------------------ without the decoder
 
 #[test]
