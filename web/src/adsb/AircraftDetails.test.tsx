@@ -343,3 +343,18 @@ describe("local parts", () => {
     expect(text).not.toMatch(/bearing|distance|receiver/i);
   });
 });
+
+describe("further aircraft data", () => {
+  it("shows the groups and the emergency state", () => {
+    setup({
+      a: aircraft({ emergency: "minfuel", nav_altitude_mcp_ft: 36000, source: "tisb_icao" }),
+    });
+    expect(screen.getByTestId("adsb-emergency-state").textContent).toContain("Minimum fuel");
+    expect(screen.getByTestId("adsb-details").dataset.emergency).toBe("minfuel");
+    expect(screen.getByRole("region", { name: "Autopilot and altimeter" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Source and quality" }).textContent).toContain(
+      "TIS-B",
+    );
+    expect(screen.queryByRole("region", { name: "Air data" })).toBeNull();
+  });
+});

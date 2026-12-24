@@ -9,12 +9,16 @@ import { usePermissions } from "../auth/context";
 import { describeHttpError } from "../http";
 import { Badge, Button, CloseIcon, CopyIcon, IconButton, LinkIcon, cn, toasts } from "../ui";
 import type { AdsbApi } from "./api";
+import { extraGroups, headingFields, type Field } from "./fields";
 import { compassName } from "./geo";
 import { countryOf, flagEmoji, operatorCode, photoLinks, trackerLinks } from "./icao";
 import type { InfoCache } from "./info";
 import { MiniChart } from "./MiniChart";
 import {
+  EMERGENCY_SQUAWKS,
+  emergencyCode,
   emergencyOf,
+  EMERGENCY_STATES,
   formatAlt,
   formatDistance,
   formatGeomAlt,
@@ -42,15 +46,6 @@ import { summaryText, typeName } from "./summary";
 import { SYMBOL_LABEL, symbolKind } from "./symbols";
 import { formatAltFt, formatSpeedKt, formatVrateFpm, type Measure, type UnitSystem } from "./units";
 import { forgetExtras, useHistory, useOnline, type Load } from "./useExtras";
-
-interface Field {
-  name: string;
-  value: string;
-  /** Tooltip: the value in the other unit. */
-  title?: string;
-  /** Emphasised (emergency squawk). */
-  alert?: boolean;
-}
 
 const fromMeasure = (name: string, m: Measure): Field => ({
   name,
@@ -180,6 +175,24 @@ function Charts({
   );
 }
 
+function FieldGrid({ fields }: { fields: Field[] }) {
+  return (
+    <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs sm:grid-cols-3">
+      {fields.map((f) => (
+        <div key={f.name} className={f.value === "–" ? "opacity-60" : undefined}>
+          <dt className="text-[11px] text-fg-muted">{f.name}</dt>
+          <dd
+            title={f.title}
+            className={cn("font-medium tabular-nums", f.alert && "font-semibold text-danger")}
+          >
+            {f.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function AircraftDetails({
   a,
   units,
@@ -302,11 +315,16 @@ export function AircraftDetails({
     fromMeasure("True airspeed", formatSpeed(a.tasKt, units)),
     { name: "Mach", value: formatMach(a.mach) },
     { name: "Track", value: formatTrack(a.trackDeg) },
-    { name: "Heading", value: formatTrack(a.headingDeg) },
+    ...headingFields(a),
     {
       name: "Squawk",
-      value: a.squawk === null ? "–" : emergency === null ? a.squawk : `${a.squawk} · ${emergency}`,
-      alert: emergency !== null,
+      value:
+        a.squawk === null
+          ? "–"
+          : EMERGENCY_SQUAWKS[a.squawk] === undefined
+            ? a.squawk
+            : `${a.squawk} · ${EMERGENCY_SQUAWKS[a.squawk]}`,
+      alert: a.squawk !== null && a.squawk in EMERGENCY_SQUAWKS,
     },
     {
       name: "Distance, bearing",
@@ -339,7 +357,7 @@ export function AircraftDetails({
   return (
     <div
       data-testid="adsb-details"
-      data-emergency={emergency !== null ? a.squawk : undefined}
+      data-emergency={emergencyCode(a) ?? undefined}
       className={cn(
         "max-h-[min(36rem,62vh)] shrink-0 overflow-y-auto overscroll-contain border-b border-border p-3",
         emergency !== null && "border-l-4 border-l-danger bg-danger-soft/40",
@@ -350,7 +368,7 @@ export function AircraftDetails({
         {known?.military === true && <Badge tone="warn">military</Badge>}
         {emergency !== null && (
           <Badge tone="danger" dot pulse title={emergency}>
-            Emergency {a.squawk}
+            Emergency {emergencyCode(a)}
           </Badge>
         )}
         <span className="flex-1" />
@@ -377,6 +395,15 @@ export function AircraftDetails({
       </div>
 
       <div className="flex flex-col gap-3">
+        {a.emergency !== null && (
+          <p
+            data-testid="adsb-emergency-state"
+            className="rounded-md bg-danger-soft px-3 py-2 text-xs font-semibold text-danger"
+          >
+            Emergency state: {EMERGENCY_STATES[a.emergency] ?? a.emergency}
+          </p>
+        )}
+
         <div className={cn("grid gap-3", showSide && "md:grid-cols-[minmax(0,15rem)_1fr]")}>
           {online?.photo != null ? (
             <PhotoCard
@@ -441,19 +468,17 @@ export function AircraftDetails({
 
         <Charts a={a} series={series} units={units} nowMs={now} />
 
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs sm:grid-cols-3">
-          {fields.map((f) => (
-            <div key={f.name} className={f.value === "–" ? "opacity-60" : undefined}>
-              <dt className="text-[11px] text-fg-muted">{f.name}</dt>
-              <dd
-                title={f.title}
-                className={cn("font-medium tabular-nums", f.alert && "font-semibold text-danger")}
-              >
-                {f.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <FieldGrid fields={fields} />
+
+        {extraGroups(a, units).map((group) => (
+          <section key={group.title} aria-label={group.title} data-testid="adsb-group">
+            <h4 className="mb-1 text-[11px] font-semibold text-fg-muted">{group.title}</h4>
+            {group.note !== undefined && (
+              <p className="mb-1 text-[11px] text-fg-subtle">{group.note}</p>
+            )}
+            <FieldGrid fields={group.fields} />
+          </section>
+        ))}
 
         <SeenCard load={seen} a={a} firstInViewMs={firstInView} nowMs={now} />
 

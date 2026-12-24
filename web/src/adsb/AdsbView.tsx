@@ -33,7 +33,9 @@ import { symbolKind, SYMBOL_LABEL } from "./symbols";
 import { loadUnits, saveUnits, unitNames, type UnitSystem } from "./units";
 import {
   altitudeLegend,
+  emergencyCode,
   emergencyOf,
+  sourceName,
   formatAge,
   formatAlt,
   formatDistance,
@@ -277,7 +279,7 @@ export function AdsbView({ r }: { r: Receiver }) {
                 className="shrink-0 rounded-full"
               >
                 <Badge tone="danger" dot pulse>
-                  {a.squawk} {label(a)}
+                  {emergencyCode(a)} {label(a)}
                 </Badge>
               </PlainButton>
             ))}
@@ -554,7 +556,7 @@ function Row({
   return (
     <tr
       data-testid={`adsb-row-${a.icao}`}
-      data-emergency={emergency !== null ? a.squawk : undefined}
+      data-emergency={emergencyCode(a) ?? undefined}
       data-selected={selected || undefined}
       aria-selected={selected}
       onClick={onSelect}
@@ -575,9 +577,14 @@ function Row({
             ·
           </span>
         )}
+        {a.source !== null && sourceName(a.source) !== "ADS-B" && (
+          <span className="ml-1 text-[10px] font-normal text-fg-muted" title="Message source">
+            {sourceName(a.source)}
+          </span>
+        )}
         {emergency !== null && (
           <div className="text-[11px] font-semibold text-danger" title={emergency}>
-            {a.squawk} emergency
+            {emergencyCode(a)} emergency
           </div>
         )}
         <div

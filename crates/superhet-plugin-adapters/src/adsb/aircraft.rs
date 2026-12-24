@@ -33,8 +33,6 @@ pub struct Aircraft {
     pub tas_kt: Option<f64>,
     /// Mach number.
     pub mach: Option<f64>,
-    /// Heading in degrees (0..360): true heading, else magnetic heading.
-    pub heading_deg: Option<f64>,
     /// Position, degrees (both or neither).
     pub lat: Option<f64>,
     /// See `lat`.
@@ -51,6 +49,9 @@ pub struct Aircraft {
     pub seen_s: f64,
     /// Seconds since the last position.
     pub seen_pos_s: Option<f64>,
+    /// Everything else readsb reports (autopilot, air data, attitude, quality, flags), already
+    /// validated and under the event's field names; absent fields are not listed.
+    pub details: Map<String, Value>,
 }
 
 /// A parsed `aircraft.json`.
@@ -134,8 +135,6 @@ fn parse_aircraft(entry: &Value) -> Option<Aircraft> {
         ias_kt: number(&entry["ias"], 0.0, 1_000.0),
         tas_kt: number(&entry["tas"], 0.0, 2_000.0),
         mach: number(&entry["mach"], 0.0, 10.0),
-        heading_deg: number(&entry["true_heading"], 0.0, 360.0)
-            .or_else(|| number(&entry["mag_heading"], 0.0, 360.0)),
         lat,
         lon,
         rssi: number(&entry["rssi"], -100.0, 10.0),
@@ -144,13 +143,115 @@ fn parse_aircraft(entry: &Value) -> Option<Aircraft> {
         messages: entry["messages"].as_u64().unwrap_or(0),
         seen_s: number(&entry["seen"], 0.0, 1.0e6).unwrap_or(0.0),
         seen_pos_s: number(&entry["seen_pos"], 0.0, 1.0e6),
+        details: details_of(entry),
     })
+}
+
+/// readsb's numeric fields beyond the basics: (readsb key, event key, range, decimals).
+const NUMBERS: [(&str, &str, f64, f64, u32); 18] = [
+    ("true_heading", "true_heading_deg", 0.0, 360.0, 1),
+    ("mag_heading", "mag_heading_deg", 0.0, 360.0, 1),
+    ("roll", "roll_deg", -180.0, 180.0, 1),
+    ("track_rate", "track_rate_dps", -100.0, 100.0, 2),
+    ("nav_qnh", "nav_qnh_hpa", 800.0, 1_200.0, 1),
+    ("nav_heading", "nav_heading_deg", 0.0, 360.0, 1),
+    (
+        "nav_altitude_mcp",
+        "nav_altitude_mcp_ft",
+        -2_000.0,
+        100_000.0,
+        0,
+    ),
+    (
+        "nav_altitude_fms",
+        "nav_altitude_fms_ft",
+        -2_000.0,
+        100_000.0,
+        0,
+    ),
+    // Wind and temperatures are computed by readsb, not sent by the aircraft.
+    ("wd", "wind_dir_deg", 0.0, 360.0, 0),
+    ("ws", "wind_speed_kt", 0.0, 500.0, 0),
+    ("oat", "oat_c", -120.0, 80.0, 0),
+    ("tat", "tat_c", -120.0, 120.0, 0),
+    ("nic", "nic", 0.0, 11.0, 0),
+    ("rc", "rc_m", 0.0, 100_000.0, 0),
+    ("nac_p", "nac_p", 0.0, 11.0, 0),
+    ("nac_v", "nac_v", 0.0, 4.0, 0),
+    ("sil", "sil", 0.0, 3.0, 0),
+    ("version", "adsb_version", 0.0, 7.0, 0),
+];
+
+/// Further small integers of the same kind.
+const QUALITY: [&str; 3] = ["nic_baro", "gva", "sda"];
+
+fn details_of(entry: &Value) -> Map<String, Value> {
+    let mut m = Map::new();
+    for (from, to, lo, hi, decimals) in NUMBERS {
+        if let Some(v) = number(&entry[from], lo, hi) {
+            m.insert(to.into(), decimal(v, decimals));
+        }
+    }
+    for key in QUALITY {
+        if let Some(v) = number(&entry[key], 0.0, 15.0) {
+            m.insert(key.into(), decimal(v, 0));
+        }
+    }
+    for (from, to) in [("type", "source"), ("sil_type", "sil_type")] {
+        if let Some(v) = text_of(&entry[from], 16) {
+            m.insert(to.into(), json!(v));
+        }
+    }
+    // "none" is the normal state and not worth a field.
+    if let Some(state) = text_of(&entry["emergency"], 16).filter(|s| s != "none") {
+        m.insert("emergency".into(), json!(state));
+    }
+    let modes: Vec<String> = entry["nav_modes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| text_of(mode, 16))
+        .take(8)
+        .collect();
+    if !modes.is_empty() {
+        m.insert("nav_modes".into(), json!(modes));
+    }
+    // Flight status bits: only worth a field while set.
+    for key in ["alert", "spi"] {
+        if entry[key].as_u64() == Some(1) || entry[key].as_bool() == Some(true) {
+            m.insert(key.into(), json!(true));
+        }
+    }
+    m
+}
+
+/// `value` rounded to `decimals`; whole numbers stay integers in JSON.
+#[allow(clippy::cast_possible_truncation)]
+fn decimal(value: f64, decimals: u32) -> Value {
+    if decimals == 0 {
+        return json!(value.round() as i64);
+    }
+    let factor = 10f64.powi(decimals.cast_signed());
+    json!((value * factor).round() / factor)
 }
 
 impl Aircraft {
     #[must_use]
     pub fn has_position(&self) -> bool {
         self.lat.is_some()
+    }
+
+    /// The emergency this aircraft signals: its ADS-B emergency state, else an emergency squawk.
+    #[must_use]
+    pub fn emergency(&self) -> Option<&str> {
+        self.details
+            .get("emergency")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                self.squawk
+                    .as_deref()
+                    .filter(|s| matches!(*s, "7500" | "7600" | "7700"))
+            })
     }
 
     /// The fields shared by events and the status document (absent means unknown).
@@ -182,7 +283,7 @@ impl Aircraft {
             "mach",
             self.mach.map(|v| json!((v * 1000.0).round() / 1000.0)),
         );
-        put("heading_deg", self.heading_deg.map(|v| json!(round1(v))));
+        m.extend(self.details.clone());
         m
     }
 
@@ -200,6 +301,9 @@ impl Aircraft {
         }
         if let Some(track) = self.track_deg {
             parts.push(format!("{track:.0}\u{b0}"));
+        }
+        if let Some(emergency) = self.emergency() {
+            parts.push(format!("EMERGENCY {emergency}"));
         }
         parts.join(" ")
     }
@@ -240,18 +344,56 @@ mod tests {
         assert_eq!(dlh.ias_kt, Some(281.0));
         assert_eq!(dlh.tas_kt, Some(468.0));
         assert_eq!(dlh.mach, Some(0.812));
-        // True heading wins over the magnetic one.
-        assert_eq!(dlh.heading_deg, Some(124.8));
+        // True and magnetic heading stay apart.
+        assert_eq!(dlh.details["true_heading_deg"], 124.8);
+        assert_eq!(dlh.details["mag_heading_deg"], 126.1);
+        assert_eq!(dlh.details["source"], "adsb_icao");
+        assert_eq!(dlh.details["nic"], 8);
         assert_eq!(dlh.geom_rate_fpm, Some(-32));
         let fields = dlh.fields();
         assert_eq!(fields["alt_geom_ft"], 35_525);
         assert_eq!(fields["mach"], 0.812);
         // Aircraft that sent none of them carry none.
         let bare = snap.aircraft[1].fields();
-        assert!(!bare.contains_key("ias_kt") && !bare.contains_key("heading_deg"));
-        let mag = parse_snapshot(r#"{"aircraft":[{"hex":"abcdef","mag_heading":90.04}]}"#)
-            .expect("parse");
-        assert_eq!(mag.aircraft[0].heading_deg, Some(90.04));
+        assert!(!bare.contains_key("ias_kt") && !bare.contains_key("true_heading_deg"));
+    }
+
+    #[test]
+    fn every_further_readsb_field_is_passed_on() {
+        let snap = parse_snapshot(
+            r#"{"aircraft":[{"hex":"abcdef","type":"mlat","emergency":"lifeguard",
+            "true_heading":1,"mag_heading":2.04,"roll":-3.55,"track_rate":0.125,"nav_qnh":1013.2,
+            "nav_heading":180,"nav_altitude_mcp":36000,"nav_altitude_fms":36016,
+            "nav_modes":["autopilot","vnav"],"wd":270,"ws":42,"oat":-54,"tat":-27,"nic":8,"rc":186,
+            "nac_p":9,"nac_v":2,"sil":3,"sil_type":"perhour","version":2,"nic_baro":1,"gva":2,
+            "sda":2,"alert":1,"spi":1}]}"#,
+        )
+        .expect("parse");
+        let f = snap.aircraft[0].fields();
+        let expected = json!({
+            "icao": "abcdef", "source": "mlat", "emergency": "lifeguard",
+            "true_heading_deg": 1.0, "mag_heading_deg": 2.0, "roll_deg": -3.6,
+            "track_rate_dps": 0.13, "nav_qnh_hpa": 1013.2, "nav_heading_deg": 180.0,
+            "nav_altitude_mcp_ft": 36000, "nav_altitude_fms_ft": 36016,
+            "nav_modes": ["autopilot", "vnav"], "wind_dir_deg": 270, "wind_speed_kt": 42,
+            "oat_c": -54, "tat_c": -27, "nic": 8, "rc_m": 186, "nac_p": 9, "nac_v": 2, "sil": 3,
+            "sil_type": "perhour", "adsb_version": 2, "nic_baro": 1, "gva": 2, "sda": 2,
+            "alert": true, "spi": true,
+        });
+        assert_eq!(Value::Object(f), expected);
+        assert_eq!(snap.aircraft[0].summary(), "abcdef EMERGENCY lifeguard");
+    }
+
+    #[test]
+    fn absent_implausible_and_normal_values_add_no_field() {
+        let snap = parse_snapshot(
+            r#"{"aircraft":[{"hex":"abcdef","emergency":"none","alert":0,"spi":0,"nav_modes":[],
+            "roll":999,"oat":"cold"},{"hex":"abcde0","squawk":"7600"}]}"#,
+        )
+        .expect("parse");
+        assert_eq!(snap.aircraft[0].fields().len(), 1);
+        assert_eq!(snap.aircraft[0].emergency(), None);
+        assert_eq!(snap.aircraft[1].emergency(), Some("7600"));
     }
 
     #[test]

@@ -80,9 +80,11 @@ to start):
 - **Filter** (button in the header): altitude window (in the chosen unit), aircraft type groups,
   military only, airborne / on ground. The badge counts active filters, the header says how many
   aircraft are hidden; table and map follow the filter.
-- **Emergencies:** squawk 7500 (hijack), 7600 (radio failure) or 7700 (general emergency) gets a red
-  badge in the header (click selects the aircraft), a red row, a pulsing red ring on the map and a
-  highlighted squawk in the details.
+- **Emergencies:** squawk 7500 (hijack), 7600 (radio failure) or 7700 (general emergency), or an
+  ADS-B emergency state (general, lifeguard, minimum fuel, no communications, unlawful
+  interference, downed), gets a red badge in the header (click selects the aircraft), a red row, a
+  pulsing red ring on the map and a highlighted squawk or state banner in the details. Sources other
+  than ADS-B (MLAT, TIS-B, Mode S only) are named next to the callsign in the table.
 - **Table:** callsign, ICAO, type, altitude, speed, track, distance from the receiver, signal
   (dBFS), seconds since last heard. Click a header to sort (again to reverse), type in the filter to
   match callsign, ICAO address or squawk, switch on "Only with position" to hide aircraft without a
@@ -148,22 +150,32 @@ and the OpenStreetMap default stays. The browser reads the source from `GET /api
  "total":3,"with_position":2,"truncated":false,"error":null,
  "aircraft":[{"icao":"3c6444","callsign":"DLH123","alt_ft":35000,"speed_kt":451.3,
    "track_deg":123.5,"vrate_fpm":-64,"lat":51.12345,"lon":6.98765,"rssi":-12.3,"squawk":"1000",
-   "category":"A3","alt_geom_ft":35525,"ias_kt":281,"tas_kt":468,"mach":0.812,"heading_deg":124.8,
+   "category":"A3","alt_geom_ft":35525,"ias_kt":281,"tas_kt":468,"mach":0.812,"true_heading_deg":124.8,"source":"adsb_icao",
    "messages":812,"seen_s":0.2,"seen_pos_s":0.4}]}
 ```
 
 `mode` is `starting` until readsb wrote its first file, then `running`, or `error` when readsb
 died (`error` names why). Fields an aircraft has not sent are absent (`on_ground: true` replaces
-the altitude on the ground). At most the freshest 400 aircraft are listed (`truncated`). `seen_s`
+the altitude on the ground). At most 400 aircraft, emergencies first and then the freshest, within the size limit are
+listed (`truncated`). `seen_s`
 is the age when the document was written; the browser adds the time since it arrived.
 
 ### Events (`plugins/adsb/schema/events.json`)
 
 `adsb.aircraft`: `icao`, `summary` (e.g. `DLH123 35000 ft 451 kt 123°`), optional `callsign`,
 `alt_ft`, `on_ground`, `speed_kt`, `track_deg`, `vrate_fpm`, `lat`, `lon`, `rssi`, `squawk`,
-`category`, and (when the aircraft sends them; added compatibly, older readers ignore them)
-`alt_geom_ft`, `geom_rate_fpm`, `ias_kt`, `tas_kt`, `mach`, `heading_deg` (true heading, else
-magnetic). `adsb.error`: `summary`, `message` when readsb exited.
+`category`, and (when received; added compatibly, older readers ignore them)
+`alt_geom_ft`, `geom_rate_fpm`, `ias_kt`, `tas_kt`, `mach`, `true_heading_deg`,
+`mag_heading_deg`, `roll_deg`, `track_rate_dps`, `source` (readsb's message source: `adsb_icao`,
+`mlat`, `tisb_*`, `mode_s`, ...), `emergency` (absent when none), the selected values
+`nav_altitude_mcp_ft`, `nav_altitude_fms_ft`, `nav_heading_deg`, `nav_qnh_hpa`, `nav_modes`,
+`wind_dir_deg`, `wind_speed_kt`, `oat_c`, `tat_c` (computed by readsb from speeds and headings,
+not sent by the aircraft; labelled as derived in the panel), the quality figures `nic`, `rc_m`,
+`nac_p`, `nac_v`, `nic_baro`, `sil`, `sil_type`, `gva`, `sda`, `adsb_version`, and `alert` /
+`spi` (present only while set). Events of earlier versions carry `heading_deg` (true heading, else
+magnetic) instead of the two headings; it is still read. The status document lists emergencies
+first and stops at 224 KiB (`truncated`), so a full sky stays under the protocol's limit.
+`adsb.error`: `summary`, `message` when readsb exited.
 
 `adsb.range` (once a minute) is not a history event: the worker diverts it into the range
 statistics (below) instead of `decoder_events`. It carries `minute_ms`, `msgs_per_s`, `aircraft`,
@@ -238,6 +250,9 @@ Select an aircraft (map or table) and the panel above the table shows, from top 
   progress.
 - **Squawk:** the standing meaning where there is one (7500 hijack, 7600 radio failure and
   7700 general emergency in red; 7000, 1200, 2000, 1000, 7004, 7400, 7777 as ordinary notes).
+- **Further data,** each group only when something was received: autopilot and altimeter
+  settings; air data (wind and temperatures, marked as derived); attitude (roll, turn rate, GNSS
+  vertical rate); source and quality figures. True and magnetic heading are listed apart.
 - **Charts:** altitude, ground speed and vertical rate from what this browser has received since
   the aircraft appeared (a sample every 5 s, up to 30 minutes). A chart needs a few updates first.
 - **Seen by this receiver:** now, first and last time in the decoder history, entries, days and the
