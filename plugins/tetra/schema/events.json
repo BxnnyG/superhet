@@ -4,6 +4,9 @@
   "description": "Validated against the complete event object (envelope included). tetra.cell is sent when the serving cell is first seen and whenever what is known about it changes; calls produce one tetra.call.start and one tetra.call.end (same call id and fields, plus the outcome). Subscriber numbers (SSI) are 24 bit; for a group call dst is the group (GSSI).",
   "$defs": {
     "ssi": { "type": "integer", "minimum": 0, "maximum": 16777215 },
+    "mode": { "description": "Set for direct mode (DMO); absent for trunked mode.", "const": "dmo" },
+    "via": { "description": "How a direct mode transmission travels: between radios, through a repeater, or through a gateway (with or without repeater).", "enum": ["direct", "repeater", "gateway"] },
+    "via_address": { "description": "10-bit address of the repeater or gateway.", "type": "integer", "minimum": 0, "maximum": 1023 },
     "call": {
       "type": "object",
       "properties": {
@@ -12,8 +15,16 @@
         "usage": { "description": "Traffic channel (usage marker) the voice is on.", "type": "integer", "minimum": 4, "maximum": 63 },
         "dst": { "description": "Called party: the GSSI of a group call, the subscriber of an individual call.", "$ref": "#/$defs/ssi" },
         "src": { "description": "Calling party named by the set-up.", "$ref": "#/$defs/ssi" },
+        "mode": { "$ref": "#/$defs/mode" },
+        "via": { "$ref": "#/$defs/via" },
+        "repeater_address": { "$ref": "#/$defs/via_address" },
+        "gateway_address": { "$ref": "#/$defs/via_address" },
+        "mcc": { "description": "Mobile country code of the direct mode call.", "type": "integer", "minimum": 0, "maximum": 1023 },
+        "mnc": { "description": "Mobile network code of the direct mode call.", "type": "integer", "minimum": 0, "maximum": 16383 },
+        "call_type": { "description": "Direct mode only.", "enum": ["group", "individual"] },
+        "end_to_end": { "description": "Direct mode: the set-up announces end-to-end encryption.", "type": "boolean" },
         "talker": { "description": "Party that last got the right to transmit.", "$ref": "#/$defs/ssi" },
-        "encrypted": { "description": "The air interface encryption flag was seen on the call's PDUs. Nothing is decrypted.", "type": "boolean" }
+        "encrypted": { "description": "Air interface (or, in direct mode, end-to-end) encryption was announced for the call. Nothing is decrypted.", "type": "boolean" }
       },
       "required": ["call", "encrypted"]
     }
@@ -75,7 +86,7 @@
             "audio_ms": { "description": "Voice handed to the codec, so what could be heard.", "type": "integer", "minimum": 0 },
             "muted": { "description": "True when audio was withheld (encrypted call).", "type": "boolean" },
             "reason": { "enum": ["release", "lost", "new-call", "stop"] },
-            "detail": { "description": "The network's notification text for a release.", "type": "string" }
+            "detail": { "description": "The network's notification text for a release; in direct mode the release cause.", "type": "string" }
           },
           "required": ["duration_ms", "voice_ms", "audio_ms", "reason"]
         }
@@ -92,7 +103,12 @@
             "dst": { "$ref": "#/$defs/ssi" },
             "protocol": { "description": "Protocol identifier as the decoder printed it.", "type": "string" },
             "text": { "description": "Text of a text message.", "type": "string" },
-            "info": { "description": "The decoder's one-line description of the message.", "type": "string", "maxLength": 300 }
+            "info": { "description": "One-line description of the message.", "type": "string", "maxLength": 300 },
+            "encrypted": { "description": "Direct mode: the content is encrypted and not interpreted.", "type": "boolean" },
+            "mode": { "$ref": "#/$defs/mode" },
+            "via": { "$ref": "#/$defs/via" },
+            "repeater_address": { "$ref": "#/$defs/via_address" },
+            "gateway_address": { "$ref": "#/$defs/via_address" }
           },
           "required": ["info"]
         }
@@ -107,7 +123,11 @@
           "properties": {
             "src": { "$ref": "#/$defs/ssi" },
             "dst": { "$ref": "#/$defs/ssi" },
-            "status": { "description": "Status value (16 bit).", "type": "integer", "minimum": 0, "maximum": 65535 }
+            "status": { "description": "Status value (16 bit).", "type": "integer", "minimum": 0, "maximum": 65535 },
+            "mode": { "$ref": "#/$defs/mode" },
+            "via": { "$ref": "#/$defs/via" },
+            "repeater_address": { "$ref": "#/$defs/via_address" },
+            "gateway_address": { "$ref": "#/$defs/via_address" }
           },
           "required": ["dst", "status"]
         }

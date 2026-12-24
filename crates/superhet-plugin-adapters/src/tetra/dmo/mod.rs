@@ -9,11 +9,11 @@ pub mod coding;
 pub mod pdu;
 pub mod sds;
 
-use num_complex::Complex32;
+use serde_json::{Value, json};
 
-use crate::tetra::call::{Emit, Voice};
+use crate::tetra::call::{Emit, SYNC_LOST_MS, Voice};
 use crate::tetra::phy::SAMPLE_RATE;
-use burst::{Burst, FRAME, Kind, Scanner};
+use burst::{Burst, FRAME, Kind};
 use call::{Context, Timing, Tracker};
 use pdu::{Encryption, Normal, Sch, Signalling};
 
@@ -23,20 +23,14 @@ pub const SYNC_BLOCK_2: (usize, usize) = (252, 468);
 pub const NORMAL_BLOCK_1: (usize, usize) = (14, 230);
 pub const NORMAL_BLOCK_2: (usize, usize) = (252, 468);
 
-/// A traffic slot to decode, with the call it belongs to.
-#[derive(Clone, Debug)]
-pub struct Speech {
-    pub call: usize,
-    pub block: Vec<u8>,
-}
-
 /// What a chunk of samples produced.
 #[derive(Debug, Default)]
 pub struct Output {
     pub emits: Vec<Emit>,
-    pub speech: Vec<Speech>,
     /// A direct mode synchronisation burst was decoded.
     pub synced: bool,
+    /// The first one after a pause.
+    pub first_sync: bool,
 }
 
 /// A fragmented message being collected (clause 8.5.4).
@@ -50,22 +44,25 @@ struct Fragments {
     at: i64,
 }
 
+/// Everything above the bursts. The samples go through a [`Scanner`] first, which the caller
+/// owns, so that this state is only locked while a burst is handled.
 pub struct Receiver {
-    scanner: Scanner,
     pub tracker: Tracker,
     fragments: Option<Fragments>,
     /// Carrier offset of the last synchronisation burst, Hz.
     offset_hz: f32,
+    /// Time of the last synchronisation burst, ms.
+    last_sync: Option<u64>,
 }
 
 impl Receiver {
     #[must_use]
-    pub fn new(invert: bool, mute_encrypted: bool) -> Self {
+    pub fn new(mute_encrypted: bool) -> Self {
         Self {
-            scanner: Scanner::new(invert),
             tracker: Tracker::new(mute_encrypted),
             fragments: None,
             offset_hz: 0.0,
+            last_sync: None,
         }
     }
 
@@ -74,20 +71,42 @@ impl Receiver {
         self.offset_hz
     }
 
-    /// Feed baseband samples. `now` is monotonic ms, `unix_ms` the wall clock.
-    pub fn process(&mut self, iq: &[Complex32], now: u64, unix_ms: u64) -> Output {
-        let mut bursts = Vec::new();
-        self.scanner.process(iq, &mut bursts);
+    /// Whether a synchronisation burst was decoded in the last `ms` milliseconds.
+    #[must_use]
+    pub fn synced_within(&self, ms: u64, now: u64) -> bool {
+        self.last_sync.is_some_and(|at| now.saturating_sub(at) < ms)
+    }
+
+    /// Add what direct mode knows to the status document.
+    pub fn describe(&self, status: &mut Value, now: u64) {
+        if self.synced_within(SYNC_LOST_MS, now) {
+            status["signal"] = json!({ "sync": true, "offset_hz": self.offset_hz.round() as i32 });
+        }
+        self.tracker.describe(status);
+    }
+
+    /// Handle the bursts a scanner found; `position` is the scanner's sample position, `now`
+    /// monotonic ms, `unix_ms` the wall clock. `play` takes each
+    /// speech traffic slot that should be heard, as the channel decoder's input block, and says
+    /// whether the decoder accepted it.
+    pub fn process(
+        &mut self,
+        bursts: &[Burst],
+        position: i64,
+        now: u64,
+        unix_ms: u64,
+        play: &mut dyn FnMut(Vec<u8>) -> bool,
+    ) -> Output {
         let mut out = Output::default();
         for burst in bursts {
             // Several bursts of one large chunk keep their order and distance in time.
-            let age = (self.scanner.position() - burst.t0).max(0) as u64;
+            let age = (position - burst.t0).max(0) as u64;
             let back = age * 1000 / u64::from(SAMPLE_RATE);
             let (now, unix_ms) = (now.saturating_sub(back), unix_ms.saturating_sub(back));
             match burst.kind {
-                Kind::Sync => self.sync_burst(&burst, now, unix_ms, &mut out),
-                Kind::Normal => self.normal_burst(&burst, now, unix_ms, &mut out),
-                Kind::Stolen => self.stolen_burst(&burst, now, unix_ms, &mut out),
+                Kind::Sync => self.sync_burst(burst, now, unix_ms, &mut out),
+                Kind::Normal => self.normal_burst(burst, now, unix_ms, play, &mut out),
+                Kind::Stolen => self.stolen_burst(burst, now, unix_ms, &mut out),
             }
         }
         out
@@ -101,6 +120,8 @@ impl Receiver {
             return;
         };
         out.synced = true;
+        out.first_sync |= !self.synced_within(SYNC_LOST_MS, now);
+        self.last_sync = Some(now);
         self.offset_hz =
             burst.offset * crate::tetra::phy::SYMBOL_RATE as f32 / std::f32::consts::TAU;
         let block = burst.bits(SYNC_BLOCK_2.0, SYNC_BLOCK_2.1);
@@ -153,7 +174,14 @@ impl Receiver {
         }
     }
 
-    fn normal_burst(&mut self, burst: &Burst, now: u64, unix_ms: u64, out: &mut Output) {
+    fn normal_burst(
+        &mut self,
+        burst: &Burst,
+        now: u64,
+        unix_ms: u64,
+        play: &mut dyn FnMut(Vec<u8>) -> bool,
+        out: &mut Output,
+    ) {
         let mut bits = burst.bits(NORMAL_BLOCK_1.0, NORMAL_BLOCK_1.1).to_vec();
         bits.extend_from_slice(burst.bits(NORMAL_BLOCK_2.0, NORMAL_BLOCK_2.1));
         if self.fragment(burst, &bits, now, unix_ms, out) {
@@ -162,11 +190,10 @@ impl Receiver {
         let Some((call, colour, _)) = self.tracker.traffic_slot(burst.t0, burst.level) else {
             return;
         };
-        if self.tracker.voice(call, true, now) == Some(Voice::Play) {
-            out.speech.push(Speech {
-                call,
-                block: coding::speech_block(&bits, colour),
-            });
+        if self.tracker.voice(call, true, now) == Some(Voice::Play)
+            && play(coding::speech_block(&bits, colour))
+        {
+            self.tracker.played(call);
         }
     }
 

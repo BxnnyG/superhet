@@ -367,6 +367,17 @@ impl Tracker {
         }
     }
 
+    /// Drop what is known about a cell: the channel turned out to carry direct mode.
+    pub fn forget_cell(&mut self) {
+        if self.cell.is_none() && self.neighbours.is_empty() {
+            return;
+        }
+        self.cell = None;
+        self.announced = None;
+        self.neighbours.clear();
+        self.dirty = true;
+    }
+
     /// The system information line of the console: the services the cell offers.
     pub fn sysinfo(&mut self, info: SysInfo, now: u64) -> Vec<Emit> {
         let Some(mut cell) = self.cell.clone() else {

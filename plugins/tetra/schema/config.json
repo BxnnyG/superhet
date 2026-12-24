@@ -3,6 +3,10 @@
   "title": "TETRA instance configuration",
   "type": "object",
   "properties": {
+    "mode": {
+      "description": "Air interface: auto (default) receives trunked mode (TMO, through tetra-rx) and direct mode (DMO), tmo only the former, dmo only the latter.",
+      "enum": ["auto", "tmo", "dmo"]
+    },
     "audio": {
       "description": "Decode voice when the ETSI codec is installed. Off: signalling only, the codec is not started.",
       "type": "boolean"
