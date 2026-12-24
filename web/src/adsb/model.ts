@@ -333,15 +333,25 @@ export const EMERGENCY_SQUAWKS: Readonly<Record<string, string>> = {
   "7700": "General emergency",
 };
 
-/** The ADS-B emergency states of readsb and what they mean (DO-260B). */
+/**
+ * The ADS-B emergency / priority states of readsb (DO-260B) in words. Not all of them are
+ * emergencies: lifeguard is a medical priority and minimum fuel an advisory.
+ */
 export const EMERGENCY_STATES: Readonly<Record<string, string>> = {
   general: "General emergency",
-  lifeguard: "Lifeguard or medical emergency",
+  lifeguard: "Lifeguard",
   minfuel: "Minimum fuel",
-  nordo: "No communications",
+  nordo: "No radio",
   unlawful: "Unlawful interference",
   downed: "Downed aircraft",
-  reserved: "Reserved emergency state",
+  reserved: "Reserved state",
+};
+
+/** The state that says the same as an emergency squawk. */
+const SQUAWK_STATE: Readonly<Record<string, string>> = {
+  "7500": "unlawful",
+  "7600": "nordo",
+  "7700": "general",
 };
 
 type Signals = Pick<Aircraft, "squawk"> & Partial<Pick<Aircraft, "emergency">>;
@@ -354,10 +364,34 @@ export function emergencyOf(a: Signals): string | null {
   return state === null ? null : (EMERGENCY_STATES[state] ?? state);
 }
 
-/** The short form for badges: the emergency squawk, else the state's name. */
+/** The raw mark: the emergency squawk, else the state's key (for `data-` attributes). */
 export function emergencyCode(a: Signals): string | null {
   if (a.squawk !== null && a.squawk in EMERGENCY_SQUAWKS) return a.squawk;
   return a.emergency ?? null;
+}
+
+/** The short form for badges and lists: the emergency squawk, else the state in words. */
+export function emergencyBadge(a: Signals): string | null {
+  if (a.squawk !== null && a.squawk in EMERGENCY_SQUAWKS) return a.squawk;
+  const state = a.emergency ?? null;
+  return state === null ? null : (EMERGENCY_STATES[state] ?? state);
+}
+
+/**
+ * The one line that explains an alert: the emergency squawk, plus the reported state only where it
+ * says something else; without such a squawk, the state.
+ */
+export function emergencyText(a: Signals): string | null {
+  const state = a.emergency ?? null;
+  const words = state === null ? null : (EMERGENCY_STATES[state] ?? state);
+  const meaning = a.squawk === null ? undefined : EMERGENCY_SQUAWKS[a.squawk];
+  if (a.squawk === null || meaning === undefined) {
+    return words === null ? null : `Reported state: ${words}`;
+  }
+  const bySquawk = `Squawk ${a.squawk}: ${meaning}`;
+  return words === null || SQUAWK_STATE[a.squawk] === state
+    ? bySquawk
+    : `${bySquawk}. Reported state: ${words}`;
 }
 
 /** Name of a message source; null for plain ADS-B (or unknown to us). */

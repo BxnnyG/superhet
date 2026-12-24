@@ -254,6 +254,30 @@ impl Aircraft {
             })
     }
 
+    /// What the summary says about an emergency squawk or emergency / priority state.
+    fn alert_words(&self) -> Option<String> {
+        let state = self.details.get("emergency").and_then(Value::as_str);
+        // The emergency squawk, if that is all or part of what is signalled.
+        let squawk = self
+            .squawk
+            .as_deref()
+            .filter(|s| matches!(*s, "7500" | "7600" | "7700"));
+        let words = state.filter(|s| *s != "general").map(|s| match s {
+            "lifeguard" => "LIFEGUARD".to_owned(),
+            "minfuel" => "MINIMUM FUEL".to_owned(),
+            "nordo" => "NO RADIO".to_owned(),
+            "unlawful" => "UNLAWFUL INTERFERENCE".to_owned(),
+            "downed" => "DOWNED AIRCRAFT".to_owned(),
+            other => format!("STATE {other}"),
+        });
+        match (squawk, words) {
+            (Some(code), Some(words)) => Some(format!("EMERGENCY {code} {words}")),
+            (Some(code), None) => Some(format!("EMERGENCY {code}")),
+            (None, Some(words)) => Some(words),
+            (None, None) => state.map(|_| "EMERGENCY".to_owned()),
+        }
+    }
+
     /// The fields shared by events and the status document (absent means unknown).
     #[must_use]
     pub fn fields(&self) -> Map<String, Value> {
@@ -302,9 +326,7 @@ impl Aircraft {
         if let Some(track) = self.track_deg {
             parts.push(format!("{track:.0}\u{b0}"));
         }
-        if let Some(emergency) = self.emergency() {
-            parts.push(format!("EMERGENCY {emergency}"));
-        }
+        parts.extend(self.alert_words());
         parts.join(" ")
     }
 }
@@ -381,7 +403,7 @@ mod tests {
             "alert": true, "spi": true,
         });
         assert_eq!(Value::Object(f), expected);
-        assert_eq!(snap.aircraft[0].summary(), "abcdef EMERGENCY lifeguard");
+        assert_eq!(snap.aircraft[0].summary(), "abcdef LIFEGUARD");
     }
 
     #[test]
@@ -394,6 +416,7 @@ mod tests {
         assert_eq!(snap.aircraft[0].fields().len(), 1);
         assert_eq!(snap.aircraft[0].emergency(), None);
         assert_eq!(snap.aircraft[1].emergency(), Some("7600"));
+        assert_eq!(snap.aircraft[1].summary(), "abcde0 EMERGENCY 7600");
     }
 
     #[test]

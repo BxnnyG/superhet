@@ -254,8 +254,8 @@ describe("local parts", () => {
     await settle();
     const details = screen.getByTestId("adsb-details");
     expect(details).toHaveAttribute("data-emergency", "7700");
-    expect(screen.getByTestId("adsb-squawk")).toHaveTextContent("Squawk 7700: General emergency");
-    expect(screen.getByTestId("adsb-squawk").className).toContain("text-danger");
+    expect(screen.getByTestId("adsb-alert")).toHaveTextContent("Squawk 7700: General emergency");
+    expect(screen.getByTestId("adsb-alert").className).toContain("text-danger");
   });
 
   it("explains an ordinary squawk quietly and stays silent about unknown ones", async () => {
@@ -349,7 +349,7 @@ describe("further aircraft data", () => {
     setup({
       a: aircraft({ emergency: "minfuel", nav_altitude_mcp_ft: 36000, source: "tisb_icao" }),
     });
-    expect(screen.getByTestId("adsb-emergency-state").textContent).toContain("Minimum fuel");
+    expect(screen.getByTestId("adsb-alert").textContent).toBe("Reported state: Minimum fuel");
     expect(screen.getByTestId("adsb-details").dataset.emergency).toBe("minfuel");
     expect(screen.getByRole("region", { name: "Autopilot and altimeter" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Source and quality" }).textContent).toContain(

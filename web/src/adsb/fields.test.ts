@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { describeEvent } from "../decoders/render";
 import { extraGroups, headingFields } from "./fields";
-import { emergencyCode, emergencyOf, parseStatus, sourceName, type Aircraft } from "./model";
+import {
+  emergencyBadge,
+  emergencyCode,
+  emergencyOf,
+  emergencyText,
+  parseStatus,
+  sourceName,
+  type Aircraft,
+} from "./model";
 import { adsbStatusRaw, aircraftRaw } from "./testing";
 
 function aircraft(over: Record<string, unknown>): Aircraft {
@@ -91,11 +100,45 @@ describe("the further readsb fields", () => {
 
   it("treats an emergency state like an emergency squawk", () => {
     const lifeguard = aircraft({ emergency: "lifeguard" });
-    expect(emergencyOf(lifeguard)).toBe("Lifeguard or medical emergency");
+    expect(emergencyOf(lifeguard)).toBe("Lifeguard");
     expect(emergencyCode(lifeguard)).toBe("lifeguard");
     const both = aircraft({ emergency: "general", squawk: "7700" });
     expect(emergencyCode(both)).toBe("7700");
     expect(emergencyOf(aircraft({ emergency: "none" }))).toBeNull();
+  });
+
+  it("words states for badges and names both sources only when they differ", () => {
+    const fuel = { squawk: "1000", emergency: "minfuel" };
+    expect(emergencyBadge(fuel)).toBe("Minimum fuel");
+    expect(emergencyText(fuel)).toBe("Reported state: Minimum fuel");
+    expect(emergencyText({ squawk: "7700", emergency: "general" })).toBe(
+      "Squawk 7700: General emergency",
+    );
+    expect(emergencyText({ squawk: "7600", emergency: "nordo" })).toBe(
+      "Squawk 7600: Radio failure",
+    );
+    expect(emergencyText({ squawk: "7700", emergency: "lifeguard" })).toBe(
+      "Squawk 7700: General emergency. Reported state: Lifeguard",
+    );
+    expect(emergencyText({ squawk: "1000", emergency: null })).toBeNull();
+  });
+
+  it("keeps showing the heading of a stored event of an earlier version", () => {
+    const view = describeEvent({
+      id: 1,
+      tsMs: 0,
+      device: "dev0",
+      vfo: null,
+      freqHz: null,
+      mode: null,
+      kind: "adsb.aircraft",
+      source: "org.superhet.decoder.adsb",
+      value: "DLH123",
+      meta: { data: { icao: "3c6444", heading_deg: 124.8 } },
+    });
+    expect(view.fields).toContainEqual(
+      expect.objectContaining({ label: "heading_deg", value: "124.8" }),
+    );
   });
 
   it("names the message sources", () => {

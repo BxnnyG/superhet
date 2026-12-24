@@ -60,7 +60,7 @@ export function summaryText({ a, units, known, operator, online }: SummaryInput)
     lines.push(`Squawk ${a.squawk}${meaning === null ? "" : ` (${meaning.text})`}`);
   }
   if (a.emergency !== null) {
-    lines.push(`Emergency state: ${EMERGENCY_STATES[a.emergency] ?? a.emergency}`);
+    lines.push(`Reported state: ${EMERGENCY_STATES[a.emergency] ?? a.emergency}`);
   }
   if (a.lat !== null && a.lon !== null) {
     lines.push(`Position: ${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`);

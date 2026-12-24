@@ -33,6 +33,7 @@ import { symbolKind, SYMBOL_LABEL } from "./symbols";
 import { loadUnits, saveUnits, unitNames, type UnitSystem } from "./units";
 import {
   altitudeLegend,
+  emergencyBadge,
   emergencyCode,
   emergencyOf,
   sourceName,
@@ -279,7 +280,7 @@ export function AdsbView({ r }: { r: Receiver }) {
                 className="shrink-0 rounded-full"
               >
                 <Badge tone="danger" dot pulse>
-                  {emergencyCode(a)} {label(a)}
+                  {emergencyBadge(a)} {label(a)}
                 </Badge>
               </PlainButton>
             ))}
@@ -584,7 +585,8 @@ function Row({
         )}
         {emergency !== null && (
           <div className="text-[11px] font-semibold text-danger" title={emergency}>
-            {emergencyCode(a)} emergency
+            {emergencyBadge(a)}
+            {a.squawk !== null && emergencyBadge(a) === a.squawk && " emergency"}
           </div>
         )}
         <div

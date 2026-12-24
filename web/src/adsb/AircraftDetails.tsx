@@ -16,9 +16,10 @@ import type { InfoCache } from "./info";
 import { MiniChart } from "./MiniChart";
 import {
   EMERGENCY_SQUAWKS,
+  emergencyBadge,
   emergencyCode,
+  emergencyText,
   emergencyOf,
-  EMERGENCY_STATES,
   formatAlt,
   formatDistance,
   formatGeomAlt,
@@ -363,44 +364,48 @@ export function AircraftDetails({
         emergency !== null && "border-l-4 border-l-danger bg-danger-soft/40",
       )}
     >
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold">{label(a)}</h3>
-        {known?.military === true && <Badge tone="warn">military</Badge>}
-        {emergency !== null && (
-          <Badge tone="danger" dot pulse title={emergency}>
-            Emergency {emergencyCode(a)}
-          </Badge>
-        )}
-        <span className="flex-1" />
-        <IconButton label="Copy details" size="sm" onClick={() => void copy()}>
-          <CopyIcon />
-        </IconButton>
-        {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
-          <IconButton label="Share details" size="sm" onClick={() => void share()}>
-            <LinkIcon />
+      {/* The actions keep their place; badges wrap under the name on narrow screens. */}
+      <div className="mb-2 flex items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 self-center">
+          <h3 className="text-sm font-semibold">{label(a)}</h3>
+          {known?.military === true && <Badge tone="warn">military</Badge>}
+          {emergency !== null && (
+            <Badge tone="danger" dot pulse title={emergency}>
+              {emergencyBadge(a) === a.squawk ? `Emergency ${a.squawk}` : emergencyBadge(a)}
+            </Badge>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 max-phone:gap-1">
+          <IconButton label="Copy details" size="sm" onClick={() => void copy()}>
+            <CopyIcon />
           </IconButton>
-        )}
-        <Button
-          size="sm"
-          variant={follow ? "primary" : "secondary"}
-          aria-pressed={follow}
-          disabled={a.lat === null}
-          onClick={() => onFollow(!follow)}
-        >
-          Follow
-        </Button>
-        <IconButton label="Clear selection" size="sm" onClick={onClose}>
-          <CloseIcon />
-        </IconButton>
+          {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
+            <IconButton label="Share details" size="sm" onClick={() => void share()}>
+              <LinkIcon />
+            </IconButton>
+          )}
+          <Button
+            size="sm"
+            variant={follow ? "primary" : "secondary"}
+            aria-pressed={follow}
+            disabled={a.lat === null}
+            onClick={() => onFollow(!follow)}
+          >
+            Follow
+          </Button>
+          <IconButton label="Clear selection" size="sm" onClick={onClose}>
+            <CloseIcon />
+          </IconButton>
+        </div>
       </div>
 
       <div className="flex flex-col gap-3">
-        {a.emergency !== null && (
+        {emergency !== null && (
           <p
-            data-testid="adsb-emergency-state"
+            data-testid="adsb-alert"
             className="rounded-md bg-danger-soft px-3 py-2 text-xs font-semibold text-danger"
           >
-            Emergency state: {EMERGENCY_STATES[a.emergency] ?? a.emergency}
+            {emergencyText(a)}
           </p>
         )}
 
@@ -452,15 +457,10 @@ export function AircraftDetails({
 
         {online?.route != null && <RouteCard route={online.route} a={a} units={units} />}
 
-        {squawk !== null && a.squawk !== null && (
+        {squawk !== null && !squawk.emergency && (
           <p
             data-testid="adsb-squawk"
-            className={cn(
-              "rounded-md px-3 py-2 text-xs",
-              squawk.emergency
-                ? "bg-danger-soft font-semibold text-danger"
-                : "bg-surface-2/40 text-fg-muted",
-            )}
+            className="rounded-md bg-surface-2/40 px-3 py-2 text-xs text-fg-muted"
           >
             Squawk {a.squawk}: {squawk.text}
           </p>

@@ -81,8 +81,9 @@ to start):
   military only, airborne / on ground. The badge counts active filters, the header says how many
   aircraft are hidden; table and map follow the filter.
 - **Emergencies:** squawk 7500 (hijack), 7600 (radio failure) or 7700 (general emergency), or an
-  ADS-B emergency state (general, lifeguard, minimum fuel, no communications, unlawful
-  interference, downed), gets a red badge in the header (click selects the aircraft), a red row, a
+  ADS-B emergency / priority state (general emergency, lifeguard, minimum fuel, no radio, unlawful
+  interference, downed; lifeguard and minimum fuel are priority states, not emergencies, and are
+  named as such), gets a red badge in the header (click selects the aircraft), a red row, a
   pulsing red ring on the map and a highlighted squawk or state banner in the details. Sources other
   than ADS-B (MLAT, TIS-B, Mode S only) are named next to the callsign in the table.
 - **Table:** callsign, ICAO, type, altitude, speed, track, distance from the receiver, signal
