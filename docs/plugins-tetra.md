@@ -1,9 +1,10 @@
-# TETRA receive plugin (TMO metadata and voice with your own ETSI codec)
+# TETRA receive plugin (TMO and DMO, voice with your own ETSI codec)
 
-`org.superhet.decoder.tetra` (`plugins/tetra`), decision record ADR-0021 (and ADR-0004, ADR-0018). A
-non-exclusive, framed-transport decoder for **TETRA trunked radio, TMO downlink**: the cell, its
-neighbours, calls with subscriber and group numbers, short data and status messages, the encryption
-flags, and the voice of clear-mode calls. It is built for **your own TETRA equipment** (a cell you
+`org.superhet.decoder.tetra` (`plugins/tetra`), decision records ADR-0021 and ADR-0041 (and ADR-0004,
+ADR-0018). A non-exclusive, framed-transport decoder for **TETRA**: the trunked mode (TMO) downlink
+and **direct mode (DMO)**. TMO gives the cell, its neighbours, calls with subscriber and group numbers, short data and status messages, the encryption
+flags, and the voice of clear-mode calls; DMO the calls, messages and voice between radios, also
+through a repeater or gateway (below). It is built for **your own TETRA equipment** (a cell you
 run, a test network); public-safety and other organisations' networks are not what it is for (see the
 legal notes).
 
@@ -57,6 +58,37 @@ decodes everything else and the panel says "voice needs the ETSI codec".
   `missing`, `failed`), `codec` (`ready`, `missing` with the places searched, `failed`, `disabled`),
   `signal` (`sync`, the measured `offset_hz`), `cell`, `neighbours`, `now` (calls on the air), `last`,
   `calls`, `messages`. The UI polls it once a second.
+
+## Direct mode (DMO)
+
+`tetra-rx` has no direct mode, so the adapter receives it itself (`tetra/dmo/`, constants and layouts
+in `docs/tetra-dmo-notes.md`). Tune a receiver to the DMO frequency and start the plugin as for TMO.
+
+- **Operation:** radio to radio, through a repeater (type 1A on one frequency; of a two-frequency
+  repeater or gateway you hear the frequency you tuned), and through a gateway.
+- **Calls:** `tetra.call.start` / `tetra.call.end` with `mode: "dmo"`, `via` (`direct`, `repeater`,
+  `gateway`), `repeater_address` / `gateway_address`, `src`, `dst`, `talker`, `call_type` (`group`,
+  `individual`), `mcc`, `mnc`, `encrypted`, `end_to_end`; `cid` and `usage` do not exist in DMO. A call
+  lasts over the changeovers of a conversation and ends on release, end of the reservation, or
+  `lost` after 4 s of silence. A call joined in the middle starts at the next occupation message
+  (every sixth frame, about a third of a second).
+- **Short data:** `tetra.sds` (text messages in Latin-1 or UCS-2, other data as hex) and
+  `tetra.status`, also when fragmented over several slots.
+- **Voice:** clear speech calls go to the same codec pipe in the same block format as TMO. A slot of
+  which signalling stole one half is not played (60 ms gap). Frame 18 carries no speech. Without the
+  DSB of a transmission nothing can be descrambled.
+- **Encryption:** air interface encryption (any class) and end-to-end encryption are flagged, the
+  audio withheld (`mute_encrypted`), nothing decrypted or interpreted. With class DM-2-C only the
+  fact of an encrypted transmission is known.
+- **Status document:** `signal.mode = "dmo"` while synchronisation bursts arrive; `presence` (`via`,
+  address, `state`) while a repeater or gateway sends its presence signal; `tool.state = "unused"` in
+  `dmo` mode.
+- **Sensitivity (synthetic, additive white noise only):** 99 of 100 synchronisation bursts decoded at
+  Es/N0 8 dB, 55 at 6 dB, 6 at 4 dB; offsets up to plus/minus 1.5 kHz and any timing; raw speech bit
+  error rate (before the codec's correction) 3.5 % at 8 dB, 1.1 % at 10 dB, 0.15 % at 12 dB. No false
+  decode in 60 s of pure noise. Fading, phase noise and real transmitters were **not** tested.
+- **Not reported:** circuit mode data calls' content, packet data, SDS-TL delivery reports, gateway
+  registration.
 
 ## Installing the ETSI codec (you do this, for voice)
 
@@ -113,6 +145,7 @@ change settings with `.../reconfigure`:
 
 | Config key | Default | Effect |
 |---|---|---|
+| `mode` | `auto` | `auto` receives TMO and DMO; `tmo` or `dmo` only one (`dmo` does not start `tetra-rx`) |
 | `audio` | `true` | `false` does not start the codec: signalling only |
 | `mute_encrypted` | `true` | do not play the audio of calls flagged as encrypted |
 | `invert` | `false` | conjugate the input, for a receiver chain that mirrors the spectrum (if nothing syncs on a signal you know is there, try it) |
@@ -139,10 +172,10 @@ change settings with `.../reconfigure`:
 
 ## Limits you will notice
 
-- **TMO downlink only.** Direct mode (DMO: the MTM as gateway, repeater or hotspot) is **not
-  decoded**: osmo-tetra has no DMO support and no maintained open-source DMO decoder is known
-  (ADR-0004). On a DMO channel the plugin simply never finds a cell. Uplink is not received either, so
-  you see the base station's side of calls.
+- **TMO downlink only.** The uplink of a cell is not received, so in TMO you see the base station's
+  side of calls. In `auto` mode `tetra-rx`'s reports are ignored for 10 s after a direct mode
+  synchronisation burst, because it takes such a burst for a cell's; the very first one may still
+  show up as a cell before it is dropped.
 - **Tune accurately and give it a signal.** The demodulator corrects about plus/minus 2.25 kHz, which an
   RTL-SDR with an uncorrected clock at 400 MHz can exceed (1 ppm is 400 Hz). Use the device's ppm
   setting. Weak signals fail without warning: there is no soft decision, the decisions are hard, and
@@ -167,7 +200,10 @@ change settings with `.../reconfigure`:
 
 `superhet-plugin-adapter tetra` (`crates/superhet-plugin-adapters/src/tetra/`):
 
-- `phy.rs`: the demodulator (`Demod`) and, for tests, a transmitter (`modulate`).
+- `phy.rs`: the TMO demodulator (`Demod`) and, for tests, a transmitter (`modulate`).
+- `dmo/`: direct mode: `burst.rs` (detection and demodulation), `coding.rs` (CRC, RCPC, interleaver,
+  scrambler, speech block), `pdu.rs`, `sds.rs`, `call.rs` (calls, slot timing, colour code),
+  `mod.rs` (wires them; no I/O).
 - `tetmon.rs`: parser of the `tetra-rx` datagrams (`TETMON_begin FUNC:... TETMON_end`, the `TRA:` voice
   datagram) and of the system information console line.
 - `call.rs`: the pure state machine (cell, neighbours, calls by call identifier and traffic channel,
@@ -203,6 +239,11 @@ directory of the fork is not used and not copied (`docs/third-party.md`).
   "missing"`); `audio: false`; a broken codec; an encrypted call withheld (and played with
   `mute_encrypted: false`); neighbours, status and SDS once each; the decoder named by
   `SUPERHET_TETRA_RX_PATH` only; a dying decoder; the **missing-decoder state**; the manifest.
+- `tests/tetra_dmo.rs`: direct mode against `tests/dmo_air`, a transmitter written from the standard
+  and separate from the decoder; the coding of both is also checked against osmo-tetra's TMO burst.
+  Calls, late entry, changeover, repeater, gateway, encryption, stolen slots, fragmented short data,
+  noise, offsets, sensitivity (`--release -- --nocapture` prints it). `tests/tetra_plugin.rs` also
+  runs a direct mode call through the plugin, from IQ to events and codec input.
 - `plugins/tetra` schemas: `crates/superhet-plugin-protocol/tests/shipped_plugin_configs.rs`.
 - Web (vitest): model, event rendering, "now" with sync/calls/encryption, the missing-codec and
   missing-decoder notices, the dock, the picker mode.
@@ -229,7 +270,10 @@ and was not checked:
 - **Encryption detection is best effort:** a clear call on a cell that encrypts others, a missed
   encrypted header, or encrypted voice before its first flagged PDU play as noise.
 - The ROADMAP P3 criterion 3 (PDUs match osmo-tetra/tetra-kit on reference recordings; DMO) is therefore
-  **not** met; this plugin is the TMO part, without recordings.
+  **not** met: no recordings.
+- **Direct mode was never received on air.** It is tested only against our own transmitter, written
+  from the same standard.
 
 Open: a recording of the user's own cell (SigMF) to turn into a golden test of the whole chain, a first
-run with the real codec, DMO (the native stack of ADR-0004), and a stable event for registrations.
+run with the real codec, a first run with a real direct mode radio, repeater and gateway, and a
+stable event for registrations.
