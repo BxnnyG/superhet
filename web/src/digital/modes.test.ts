@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FT8_PLUGIN_ID as FT8_ID } from "../ft8/model";
-import { instance } from "../plugins/testing";
+import { startable } from "../plugins/DecoderPicker";
+import { instance, tetra } from "../plugins/testing";
 import {
   DIGITAL_MODES,
   digitalModeOfInstance,
@@ -10,7 +11,41 @@ import {
   suggestDigital,
 } from "./modes";
 
+const MANIFESTS = import.meta.glob<string>("../../../plugins/*/plugin.toml", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+/** What `startable` looks at, from a manifest as it is shipped. */
+function shipped(toml: string) {
+  const value = (key: string) => new RegExp(`^${key} = "([^"]*)"`, "m").exec(toml)?.[1] ?? "";
+  const section = (name: string) => toml.split(`[${name}]`)[1] ?? "";
+  return {
+    ...tetra,
+    id: value("id"),
+    type: value("type"),
+    runtimeKind: /^\s*kind = "([^"]*)"/m.exec(section("runtime"))?.[1] ?? "",
+    transport: value("transport"),
+    device: { ...tetra.device, exclusive: /^exclusive = true/m.test(toml) },
+  };
+}
+
 describe("digital modes", () => {
+  it("can all be started with the plugins as they are shipped", () => {
+    const manifests = Object.values(MANIFESTS).map(shipped);
+    expect(manifests.length).toBeGreaterThan(10);
+    for (const mode of DIGITAL_MODES) {
+      const manifest = manifests.find((m) => m.id === mode.pluginId);
+      expect(manifest, mode.label).toBeDefined();
+      expect(manifest !== undefined && startable(manifest), mode.label).toBe(true);
+    }
+    // These have their own tabs.
+    for (const id of ["org.superhet.decoder.adsb", "org.superhet.decoder.dab"]) {
+      expect(manifests.filter((m) => m.id === id).map(startable)).toEqual([false]);
+    }
+  });
+
   it("maps the bundled plugins to modes with a decoder-friendly VFO preset", () => {
     expect(DIGITAL_MODES.map((m) => m.id)).toEqual([
       "pocsag",
