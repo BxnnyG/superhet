@@ -37,7 +37,7 @@ const MAX_LIMIT: i64 = 1000;
 const EXPORT_PAGE: i64 = 1000;
 const MAX_TEXT_CHARS: usize = 128;
 /// UTF-8 byte order mark, for spreadsheets that otherwise read CSV as a legacy code page.
-const BOM: &[u8] = b"\xEF\xBB\xBF";
+pub(super) const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Query string of every endpoint here (each ignores what it does not use).
 #[derive(Debug, Default, Deserialize)]
@@ -374,18 +374,26 @@ struct Export {
     _guard: FinishGuard,
 }
 
-/// Writes the closing audit row when the stream ends or the client goes away.
-struct FinishGuard {
-    state: AdminState,
-    who: Who,
-    format: Format,
-    rows: Arc<AtomicU64>,
-    complete: Arc<AtomicBool>,
+/// Writes the closing audit row when an export stream ends or the client goes away (shared with
+/// the band survey export).
+pub(super) struct FinishGuard {
+    pub(super) state: AdminState,
+    pub(super) who: Who,
+    /// Audit action of the closing row, e.g. `decoder_history.export.finished`.
+    pub(super) action: &'static str,
+    pub(super) format: &'static str,
+    pub(super) rows: Arc<AtomicU64>,
+    pub(super) complete: Arc<AtomicBool>,
 }
 
 impl Drop for FinishGuard {
     fn drop(&mut self) {
-        let (state, who, format) = (self.state.clone(), self.who.clone(), self.format);
+        let (state, who, action, format) = (
+            self.state.clone(),
+            self.who.clone(),
+            self.action,
+            self.format,
+        );
         let rows = self.rows.load(Ordering::Relaxed);
         let complete = self.complete.load(Ordering::Relaxed);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -397,14 +405,14 @@ impl Drop for FinishGuard {
                 .audit()
                 .log(
                     &who,
-                    "decoder_history.export.finished",
-                    Some(format.name()),
+                    action,
+                    Some(format),
                     if complete {
                         Outcome::Ok
                     } else {
                         Outcome::Error
                     },
-                    json!({"format": format.name(), "rows": rows, "complete": complete}),
+                    json!({"format": format, "rows": rows, "complete": complete}),
                 )
                 .await;
         });
@@ -522,7 +530,8 @@ async fn export(state: AdminState, me: &Principal, params: &Params, format: Form
         _guard: FinishGuard {
             state,
             who,
-            format,
+            action: "decoder_history.export.finished",
+            format: format.name(),
             rows,
             complete,
         },

@@ -16,4 +16,4 @@ pub use config::{Config, Mode, Range, Settings};
 pub use detect::{Accumulator, Detection, HopResult};
 pub use plan::{Hop, HopState, plan_hops};
 pub use report::{Phase, Report};
-pub use schedule::Schedule;
+pub use schedule::{Schedule, Window};

@@ -17,7 +17,8 @@
 //! the thread sees the closed channel, kills the decoder and exits. A yield never waits for it.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use superhet_bus::tap::{TapFormat, TapKind, TapOpen};
 use superhet_device::{Complex32, IqBlock};
 use superhet_dsp::{Channel, ChannelConfig, Mode, OUTPUT_RATE};
@@ -46,6 +49,12 @@ const GRACE_AFTER_SYNC: Duration = Duration::from_secs(4);
 const ENOUGH_FRAMES: u32 = 6;
 /// Decoders run with this `nice` value so a probe never competes with the DSP threads.
 const NICE: &str = "15";
+/// Chunks waiting for one decoder's writer thread. A decoder that stops reading its input gets
+/// chunks dropped instead of stalling the probe, whose time box must hold regardless.
+const WRITER_QUEUE: usize = 64;
+/// Longest output line that is looked at; the rest of a longer line is skipped unread, so a
+/// decoder printing without line breaks cannot grow the probe's memory.
+const MAX_LINE: u64 = 4096;
 
 /// A probe the feed serves.
 struct Job {
@@ -345,11 +354,66 @@ struct Plan {
     program: PathBuf,
 }
 
-/// A decoder process with the threads that read it.
+/// A decoder process with the threads that feed and read it. Dropping it (also when the probe
+/// thread panics) kills the process and reaps everything, so no decoder outlives its probe.
 struct Decoder {
     child: Child,
-    stdin: Option<ChildStdin>,
+    input: Option<SyncSender<Arc<Vec<u8>>>>,
+    writer: Option<JoinHandle<()>>,
     readers: Vec<JoinHandle<()>>,
+}
+
+impl Decoder {
+    /// Hand a chunk to the decoder's writer without blocking. `false` once the decoder no longer
+    /// takes input (its writer ended: the process exited or closed stdin).
+    fn feed(&self, chunk: &Arc<Vec<u8>>) -> bool {
+        match &self.input {
+            Some(tx) => !matches!(
+                tx.try_send(Arc::clone(chunk)),
+                Err(TrySendError::Disconnected(_))
+            ),
+            None => false,
+        }
+    }
+
+    /// Kill the process and join the threads (idempotent).
+    fn finish(&mut self) {
+        // Kill first: a writer blocked on a full pipe is released when the process is gone. The
+        // whole group, so that a wrapper's child cannot keep the pipes (and the readers) open.
+        // Only while the child is not reaped is its id certainly still ours.
+        if self.writer.is_some()
+            && let Ok(pid) = i32::try_from(self.child.id())
+        {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+        let _ = self.child.kill();
+        self.input = None;
+        let _ = self.child.wait();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// Writes the chunks to the decoder's stdin. Blocking here is harmless: the probe thread kills the
+/// process at the deadline, which ends the write.
+fn write_input(mut stdin: ChildStdin, rx: Receiver<Arc<Vec<u8>>>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        while let Ok(chunk) = rx.recv() {
+            if stdin.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    })
 }
 
 fn spawn_decoder(
@@ -376,9 +440,15 @@ fn spawn_decoder(
     command
         .args(&words[1..])
         .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .process_group(0)
+        .stdin(Stdio::piped());
+    if plan.spec.tool == Tool::TetraRx {
+        // tetra-rx reports through UDP; its console output is not read, so it must not fill a
+        // pipe and block the decoder.
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    } else {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
     for (key, value) in env {
         command.env(key, value);
     }
@@ -389,7 +459,13 @@ fn spawn_decoder(
             return None;
         }
     };
-    let stdin = child.stdin.take();
+    let (input, writer) = match child.stdin.take() {
+        Some(stdin) => {
+            let (tx, rx) = mpsc::sync_channel(WRITER_QUEUE);
+            (Some(tx), Some(write_input(stdin, rx)))
+        }
+        None => (None, None),
+    };
     let mut readers = Vec::new();
     let tool = plan.spec.tool;
     if tool != Tool::TetraRx {
@@ -403,7 +479,8 @@ fn spawn_decoder(
     }
     Some(Decoder {
         child,
-        stdin,
+        input,
+        writer,
         readers,
     })
 }
@@ -419,9 +496,13 @@ fn read_lines(
         let mut raw = Vec::new();
         loop {
             raw.clear();
-            match reader.read_until(b'\n', &mut raw) {
+            match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut raw) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
+            }
+            // Only the start of a line is ever looked at; skip the rest of an overlong one.
+            if raw.last() != Some(&b'\n') && reader.skip_until(b'\n').is_err() {
+                break;
             }
             let line = String::from_utf8_lossy(&raw);
             if let Some(sighting) = parse_line(tool, &line)
@@ -462,12 +543,51 @@ fn listen_tetra(
     })
 }
 
+/// Prefix of the probes' scratch directories in the temp directory, followed by `<pid>-<n>`.
+const SCRATCH_PREFIX: &str = "superhet-probe-";
+
+/// Remove scratch directories a daemon left behind (killed mid-probe): those older than
+/// `min_age`; a probe lives for seconds.
+pub(super) fn remove_stale_scratch(root: &Path, min_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(SCRATCH_PREFIX))
+            .is_some_and(|rest| {
+                rest.split('-')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            });
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= min_age);
+        if ours && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn scratch_dir() -> Option<PathBuf> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
-    let dir = std::env::temp_dir().join(format!("superhet-probe-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = std::env::temp_dir().join(format!("{SCRATCH_PREFIX}{}-{nanos}", std::process::id()));
+    // Private to this process; `create` (not `create_all`) refuses a directory that already
+    // exists, so nobody can have prepared it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir).ok()?;
     Some(dir)
 }
 
@@ -537,27 +657,18 @@ fn probe_in(
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             data_since.get_or_insert_with(Instant::now);
-            let payload: &[u8] = match demod.as_mut() {
+            let payload = match demod.as_mut() {
                 Some(demod) => {
                     iq.clear();
                     bits.clear();
                     parse_cf32(&mut carry, &chunk, &mut iq);
                     demod.process(&iq, &mut bits);
-                    &bits
+                    Arc::new(bits.clone())
                 }
-                None => &chunk,
+                None => Arc::new(chunk),
             };
-            let mut alive = 0;
-            for decoder in &mut decoders {
-                if let Some(stdin) = decoder.stdin.as_mut()
-                    && stdin.write_all(payload).is_ok()
-                {
-                    alive += 1;
-                } else {
-                    decoder.stdin = None;
-                }
-            }
-            if alive == 0 {
+            // A decoder whose input is gone is out; when none is left the probe ends.
+            if decoders.iter().filter(|d| d.feed(&payload)).count() == 0 {
                 break;
             }
             let frames = tally.lock().map_or(0, |t| t.frames());
@@ -571,15 +682,9 @@ fn probe_in(
     }
     done.store(true, Ordering::Release);
     for decoder in &mut decoders {
-        decoder.stdin = None;
-        let _ = decoder.child.kill();
-        let _ = decoder.child.wait();
+        decoder.finish();
     }
-    for decoder in decoders {
-        for reader in decoder.readers {
-            let _ = reader.join();
-        }
-    }
+    drop(decoders);
     if let Some(listener) = listener {
         let _ = listener.join();
     }

@@ -1,17 +1,20 @@
 import { useCallback, useMemo, useState } from "react";
 import { Card, LoadState, SectionHeader } from "../admin/common";
 import { useLoad } from "../admin/useLoad";
+import { createBookmarkApi, type BookmarkApi } from "../bookmarks/api";
 import { createDeviceListApi, type DeviceListApi } from "../devices/api";
 import { describeHttpError } from "../http";
 import { createPluginApi, type PluginApi } from "../plugins/api";
 import { navigate } from "../router";
 import { Alert, Button, ConfirmDialog, Select, toasts } from "../ui";
 import { createVfoApi, type VfoApi } from "../vfo/api";
+import { ChangesCard } from "./ChangesCard";
 import { ChannelsCard, type ChannelActions } from "./ChannelsCard";
 import { HeatmapCard } from "./HeatmapCard";
 import { SettingsCard } from "./SettingsCard";
 import { StatusCard } from "./StatusCard";
 import { createSurveyApi, type SurveyApi, type SurveyChannel } from "./api";
+import { addChannel, createScannerList } from "./bookmarks";
 import { vfoModeOf } from "./model";
 
 interface Props {
@@ -19,14 +22,16 @@ interface Props {
   deviceApi?: DeviceListApi;
   vfoApi?: VfoApi;
   pluginApi?: PluginApi;
+  bookmarkApi?: BookmarkApi;
 }
 
 /** Admin section "Band survey" (docs/band-survey.md): sweep status, settings, heat map, channels. */
-export function SurveySection({ api: injected, deviceApi, vfoApi, pluginApi }: Props) {
+export function SurveySection({ api: injected, deviceApi, vfoApi, pluginApi, bookmarkApi }: Props) {
   const api = useMemo(() => injected ?? createSurveyApi(), [injected]);
   const devices = useMemo(() => deviceApi ?? createDeviceListApi(), [deviceApi]);
   const vfos = useMemo(() => vfoApi ?? createVfoApi(), [vfoApi]);
   const plugins = useMemo(() => pluginApi ?? createPluginApi(), [pluginApi]);
+  const bookmarks = useMemo(() => bookmarkApi ?? createBookmarkApi(), [bookmarkApi]);
 
   const list = useLoad(useCallback((signal: AbortSignal) => devices.list(signal), [devices]));
   const [chosen, setChosen] = useState<string | null>(null);
@@ -53,7 +58,14 @@ export function SurveySection({ api: injected, deviceApi, vfoApi, pluginApi }: P
         <Alert tone="info">No device is known yet. Start a device daemon first.</Alert>
       )}
       {device !== null && (
-        <DeviceSurvey key={device} api={api} device={device} vfos={vfos} plugins={plugins} />
+        <DeviceSurvey
+          key={device}
+          api={api}
+          device={device}
+          vfos={vfos}
+          plugins={plugins}
+          bookmarks={bookmarks}
+        />
       )}
     </div>
   );
@@ -64,11 +76,13 @@ function DeviceSurvey({
   device,
   vfos,
   plugins,
+  bookmarks,
 }: {
   api: SurveyApi;
   device: string;
   vfos: VfoApi;
   plugins: PluginApi;
+  bookmarks: BookmarkApi;
 }) {
   const load = useCallback((signal: AbortSignal) => api.overview(device, signal), [api, device]);
   const overview = useLoad(load, 5_000);
@@ -116,8 +130,10 @@ function DeviceSurvey({
         }
         navigate(`/?dev=${encodeURIComponent(device)}`);
       },
+      bookmark: (c, scan) => addChannel(bookmarks, c, scan),
+      scannerList: (query, name) => createScannerList(api, bookmarks, device, query, name),
     };
-  }, [device, vfos, plugins]);
+  }, [api, device, vfos, plugins, bookmarks]);
 
   if (!data)
     return (
@@ -136,6 +152,7 @@ function DeviceSurvey({
         onStop={() => void run("Stopping the survey failed", () => api.stop(device))}
       />
       <HeatmapCard api={api} device={device} />
+      <ChangesCard api={api} device={device} status={data.status} />
       <ChannelsCard api={api} device={device} actions={actions} refreshKey={refreshKey} />
       <SettingsCard
         key={JSON.stringify(data.settings)}

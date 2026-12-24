@@ -144,6 +144,58 @@ pub fn cycle_estimate_s(hops: &[Hop]) -> f64 {
         .sum()
 }
 
+/// How far the current pass is.
+///
+/// A **pass** is one visit of every hop: the discovery sweep, and after it each watch round
+/// (every hop long-dwelled once; hops with activity come round more often *within* a round
+/// without making it longer than the sum of its dwells).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PassProgress {
+    /// Hops already done in this pass.
+    pub done: usize,
+    /// Hops in the pass.
+    pub total: usize,
+    /// Seconds still needed for the hops not done (a hop in progress counts in full).
+    pub remaining_s: f64,
+}
+
+/// Progress of the discovery sweep: hops `0..disc_next` are done.
+#[must_use]
+pub fn discovery_progress(hops: &[Hop], cfg: &Config, disc_next: usize) -> PassProgress {
+    let done = disc_next.min(hops.len());
+    let per_hop = f64::from(cfg.discovery_dwell_ms) / 1000.0 + SETTLE_S;
+    PassProgress {
+        done,
+        total: hops.len(),
+        remaining_s: (hops.len() - done) as f64 * per_hop,
+    }
+}
+
+/// Progress of the watch round that began at `pass_started_ms`: a hop is done once it was
+/// watched at or after that time.
+#[must_use]
+pub fn watch_progress(
+    hops: &[Hop],
+    states: &[HopState],
+    pass_started_ms: u64,
+    current: Option<usize>,
+) -> PassProgress {
+    let mut done = 0;
+    let mut remaining_s = 0.0;
+    for (i, (hop, state)) in hops.iter().zip(states).enumerate() {
+        if current != Some(i) && state.last_watched_ms.is_some_and(|t| t >= pass_started_ms) {
+            done += 1;
+        } else {
+            remaining_s += f64::from(hop.watch_dwell_s) + SETTLE_S;
+        }
+    }
+    PassProgress {
+        done,
+        total: hops.len(),
+        remaining_s,
+    }
+}
+
 /// The next hop to watch, or `None` for an empty plan. Never-watched hops come first (in
 /// frequency order); after that the highest `age x (1 + boost x activity)` wins.
 #[must_use]
@@ -182,6 +234,36 @@ mod tests {
             label: None,
             watch_dwell_s: dwell,
         }
+    }
+
+    #[test]
+    fn pass_progress_counts_hops_and_remaining_time() {
+        let c = Config::default();
+        let hops = plan_hops(&c);
+        let total = hops.len();
+        assert!(total > 3);
+        let p = discovery_progress(&hops, &c, 0);
+        assert_eq!((p.done, p.total), (0, total));
+        assert!((p.remaining_s - discovery_estimate_s(&hops, &c)).abs() < 1e-6);
+        let p = discovery_progress(&hops, &c, total + 5);
+        assert_eq!(p.done, total);
+        assert!(p.remaining_s.abs() < 1e-9);
+
+        let mut states = vec![HopState::default(); total];
+        states[0].last_watched_ms = Some(500); // before the pass
+        states[1].last_watched_ms = Some(1_500);
+        states[2].last_watched_ms = Some(1_000); // exactly at the start counts
+        let p = watch_progress(&hops, &states, 1_000, Some(1));
+        assert_eq!(p.done, 1, "the hop in progress is not done");
+        let p = watch_progress(&hops, &states, 1_000, None);
+        assert_eq!(p.done, 2);
+        let rest: f64 = hops
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 1 && *i != 2)
+            .map(|(_, h)| f64::from(h.watch_dwell_s) + SETTLE_S)
+            .sum();
+        assert!((p.remaining_s - rest).abs() < 1e-6);
     }
 
     #[test]

@@ -19,9 +19,11 @@ Two phases:
    often as quiet ones; a quiet hop is never starved. Transmitters that send a few times an hour
    are found by this phase, not by discovery.
 
-The console shows the progress of the current sweep, per hop how long it was observed in total and
-when it was last watched, and an estimate of one full round (it also tells how many hops were never
-watched with the long dwell).
+The console shows the progress of the current **pass** (the discovery sweep, or one watch round: every
+hop long-dwelled once) with the hops done, the time left and the expected finish, per hop how long it
+was observed in total and when it was last watched, and an estimate of one full round (it also tells
+how many hops were never watched with the long dwell). The finish time is not given while the survey
+waits for the device. The start of the previous round is kept for the "what changed" view.
 
 ## Sharing the device
 
@@ -38,9 +40,18 @@ once and restore the old tuning (unless the user retuned). It resumes after the 
 So with `idle`, leaving the web UI open on a device keeps its survey paused. Use a second stick
 as a dedicated device for round-the-clock surveys (`docs/multi-device.md`).
 
-Schedule (worker, evaluated every 30 s): continuous, nightly window (local hours, the offset comes
-from the browser), or manual. **Start** in the console enables a scheduled survey and starts it at
-once, **Stop** disables it again; with the manual schedule they only start and stop.
+Schedule (worker, evaluated every 30 s): continuous, nightly window (local hours), **weekly time
+windows**, or manual. A window set has up to 14 windows, each with its weekdays and start/end time
+(an end before the start runs past midnight, e.g. Fri 22:00 to 06:00 covers Friday night; 00:00 to
+00:00 is the whole day); the survey runs while any window is open. Times are local to the IANA time
+zone saved with the schedule (the browser's), and the worker resolves its offset each round, so
+windows follow daylight saving time. A schedule saved before this keeps its fixed offset until it
+is saved again. Combined with the `idle` mode this is "only at these times and only when nobody is
+listening". **Start** in the console enables a scheduled survey and starts it at once, **Stop**
+disables it again; with the manual schedule they only start and stop. A Start outside the windows is
+an override: the survey runs for one hour (shown in the settings) and then stops; saving the
+settings or Stop ends it. Otherwise a nightly or weekly schedule stops any survey outside its
+windows within 30 s, also one the worker did not start.
 
 ## Configuration
 
@@ -107,6 +118,12 @@ seconds, to turn "probably POCSAG" into "POCSAG, 1200 baud" (`crates/superhet-sd
   the line is dropped. TETRA datagrams are reduced to the cell identity. Nothing else is stored,
   logged or published, and a probe result never contains an address, text, callsign, position or
   subscriber number. See the legal note.
+- Safety of the runner (`crates/superhet-sdrd/src/survey/probe.rs`): one probe at a time, hard time
+  box of 20 s (never more than 30) that holds even when a decoder stops reading its input (each decoder
+  has a writer thread; the probe kills the decoder's process group at the deadline, so a wrapper script's children go too; scratch directories left by a killed daemon are removed at start), the decoder dies with its probe even
+  if the probe thread panics, console output of a decoder is read line by line with a 4 KiB cap per line
+  (the rest of a longer line is skipped unread) and tetra-rx's console is not read at all, the scratch
+  directory is private (0700), and a yield or retune ends the probe at once.
 - A failed probe (nothing synced in the time box) dents the confidence of that class a little until
   the next observation and never undoes an earlier confirmation: silence in 20 s is no proof.
 - Switch it off with `probes: false` (console: "Confirm protocols with short decoder probes").
@@ -116,6 +133,53 @@ seconds, to turn "probably POCSAG" into "POCSAG, 1200 baud" (`crates/superhet-sd
   tetra-rx, AIS-catcher; dsd-fme is yours). `SUPERHET_TETRA_RX_PATH` is honoured.
 
 Unknown signals are labelled `unknown` / `unknown_wideband` with 10 % confidence.
+
+## Using the results
+
+Open a channel in **Active channels**:
+
+- **Tune here** and **Start decoder here** create a VFO with the detected mode and bandwidth (and
+  start the first-party plugin of that service; wideband services take the device themselves).
+- **Add to bookmarks** saves it as a bookmark (name from the service and frequency, tags `survey` and
+  the class, the digital mode where the class is one: POCSAG, APRS, TETRA, DMR, ...). An existing
+  bookmark of the same channel is reused, never duplicated: same mode and digital mode (or a bookmark
+  the survey made) within half the channel bandwidth, because the survey refines frequencies.
+- **Add to scanner list** does the same with "include in scan" set (an existing bookmark just gets
+  the flag); the Scanner tab scans bookmarks marked for scanning.
+- **Scanner list from results** (card header) turns every channel the current filters match into
+  bookmarks flagged for scanning; new ones go into the group `Survey: POCSAG (date)` (reused on a rerun, not created when there is nothing new) that the Scanner tab can
+  pick, e.g. filter "Confirmed by a decoder probe" plus service id `pocsag`. Up to 2000 channels;
+  services without a listening mode (TETRA, ADS-B, ...) are skipped and counted.
+
+## What changed
+
+Card **What changed**: channels first seen since a point in time (the start of the previous round,
+1 hour, 24 hours, 7 days), and channels that **went silent**: last seen before that point, but recently (within three times the asked period, at
+least a day), although a hop covering it had a complete long dwell since then. A dwell that was
+interrupted, or a hop not visited at all, does not make a channel "silent".
+
+## Export
+
+`GET .../export?format=csv|json|jsonl` takes the filters of the channel list, `delimiter=semicolon`
+(CSV for German spreadsheets) and `bom=1`. It is streamed page by page like the decoder history export
+(ADR-0035), at most 100 000 rows, two exports at once (HTTP 409 `busy` otherwise); every export writes an
+audit row (`survey.export`) and one when the stream ends (`survey.export.finished`, with the row count and
+whether it completed). Columns: id, frequency, bandwidth, class, label, confidence, confirmed, occupancy,
+first and last seen, peak and median level, observations. CSV cells that a spreadsheet would run as
+a formula are neutralised.
+
+## Notifications
+
+A channel that appears for the first time **during the long watch** is announced as a decoder event
+(`source` `survey`, `kind` `survey.new-channel`; `value` "New transmitter 466.075 MHz: POCSAG paging
+(85 %)"; `data` has `class`, `label`, `band`, `confidence`, `bandwidth_hz`, `peak_dbfs`, `channel_id`).
+The discovery sweep and the first complete long dwell of each hop are the baseline and are not
+announced (a first survey, or one after "clear data", would announce everything in range). A signal
+that overlaps a known channel (measured a little off or wider) is not announced either. Make a rule on it: Admin > Notifications > New rule > "New transmitter
+in a band", then set the frequency range (`freq_hz` at least / at most), optionally `data.class`
+equals `pocsag` or `data.confidence` at least 0.8. The event carries the classification only, nothing
+from inside a transmission, and appears in the decoder history like scanner hits. Clipped signals
+never create a channel, so they never announce one.
 
 ## Storage
 
@@ -127,11 +191,11 @@ phase; a 25 kHz x hour heat map (pruned). No IQ, no audio, no message content.
 ## API (admin)
 
 `GET /api/v1/admin/survey/{device}` overview (settings, daemon status, channel count) ·
-`PUT .../settings` · `POST .../start`, `POST .../stop` · `GET .../channels?min_hz&max_hz&class&min_confidence&min_occupancy&seen_within_s&q&sort&order&limit&offset` ·
+`PUT .../settings` · `POST .../start`, `POST .../stop` · `GET .../channels?min_hz&max_hz&class&min_confidence&min_occupancy&seen_within_s&confirmed&q&sort&order&limit&offset` ·
 `GET|DELETE .../channels/{id}` · `GET .../hops` · `GET .../heatmap?from_hz&to_hz&hours` ·
-`GET .../export?format=csv|json` (same filters; CSV is formula-safe; streamed page by page, at most 100 000
-rows) · `DELETE .../data`. Bus: `sh.v1.dev.<dev>.ctl.survey.{start,stop,status,presence}`,
-reports on `sh.v1.dev.<dev>.survey.report`.
+`GET .../changes?since_ms|since_s&limit` (see "What changed") · `GET .../export` (see "Export") ·
+`DELETE .../data`. A channel row carries `confirmed` (a decoder probe synced). Bus:
+`sh.v1.dev.<dev>.ctl.survey.{start,stop,status,presence}`, reports on `sh.v1.dev.<dev>.survey.report`.
 
 ## Limits
 

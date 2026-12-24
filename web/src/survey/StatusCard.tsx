@@ -5,6 +5,8 @@ import { Badge, Button, PauseIcon, PlayIcon } from "../ui";
 import type { SurveyApi, SurveyHop, SurveyStatus } from "./api";
 import {
   discoveryProgress,
+  passProgress,
+  passText,
   formatAgo,
   formatMhz,
   formatSpan,
@@ -144,8 +146,20 @@ export function StatusCard({
         </div>
         {status !== null && status.state !== "off" && (
           <>
-            {status.phase === "discovery" && (
-              <Progress value={discoveryProgress(status)} label="Discovery sweep progress" />
+            {status.pass ? (
+              <>
+                <p className="text-sm">{passText(status.pass)}</p>
+                <Progress
+                  value={passProgress(status.pass)}
+                  label={
+                    status.pass.kind === "discovery" ? "Discovery sweep progress" : "Round progress"
+                  }
+                />
+              </>
+            ) : (
+              status.phase === "discovery" && (
+                <Progress value={discoveryProgress(status)} label="Discovery sweep progress" />
+              )
             )}
             {status.probe && (
               <p className="text-sm">
