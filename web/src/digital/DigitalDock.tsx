@@ -534,9 +534,9 @@ function Output({
           {mode.id === "ais" ? (
             // The vessel panel needs room: it opens full screen like the ADS-B view; closing it
             // leaves the small map in the dock.
-            <AisMapView events={mapEvents} startExpanded />
+            <AisMapView events={mapEvents} startExpanded adsb={adsb} />
           ) : (
-            <AprsMapView events={mapEvents} />
+            <AprsMapView events={mapEvents} adsb={adsb} />
           )}
         </Suspense>
       ) : rows.length === 0 ? (

@@ -7,10 +7,12 @@
 // (docs/plugins-ais.md says why there are no online photos).
 
 import type { ReactNode } from "react";
-import { compassName } from "../adsb/geo";
+import { compassName, type Point } from "../adsb/geo";
+import { fromReceiver } from "../map/receiver";
 import { formatCoords, mapLink } from "../decoders/render";
 import { Badge, CloseIcon, IconButton, SegmentedControl } from "../ui";
 import { HullOutline } from "./HullOutline";
+import { inlandRows, metRows } from "./messageText";
 import { useVesselHistory, type AisApi, type SeenHistory } from "./history";
 import {
   SPEED_BANDS,
@@ -28,6 +30,7 @@ import {
   formatSize,
   groupOf,
   heardAgo,
+  inDistress,
   type Vessel,
 } from "./model";
 import { SPEED_UNITS, SPEED_UNIT_LABEL, speedLegend, speedText, type SpeedUnit } from "./units";
@@ -115,9 +118,11 @@ interface Props {
   onClose: () => void;
   /** Where "seen before" is asked (tests pass their own). */
   api?: AisApi;
+  /** Where the receiver stands, for distance and bearing. */
+  receiver?: Point | null;
 }
 
-export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
+export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api, receiver = null }: Props) {
   const group = groupOf(v);
   const color = GROUP_COLOR[group];
   const flag = flagOfMmsi(v.mmsi);
@@ -131,6 +136,9 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
   const km = trackKm(v.track);
   const cargo = cargoClassText(v.shipType);
   const size = formatSize(v);
+  const yesNo = (b: boolean | null, yes: string, no: string) => (b === null ? null : b ? yes : no);
+  const weather = metRows(v.met);
+  const inland = inlandRows(v.inland);
 
   return (
     <div
@@ -166,6 +174,9 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
 
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge tone="accent">{CLASS_TEXT[v.cls]}</Badge>
+        {inDistress(v) && <Badge tone="danger">Distress</Badge>}
+        {v.virtualAton === true && <Badge tone="warn">Virtual aid (not physically there)</Badge>}
+        {v.offPosition === true && <Badge tone="danger">Off position</Badge>}
         {v.statusText !== null && <Badge title="Navigational status">{v.statusText}</Badge>}
         {v.destination !== null && <Badge title="Destination">to {v.destination}</Badge>}
       </div>
@@ -180,6 +191,46 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
               ` · antenna ${Math.round(v.dims.bow)} m from the bow, ${Math.round(v.dims.stern)} m from the stern`}
           </p>
         </div>
+      )}
+
+      {v.safety.length > 0 && (
+        <Section title="Safety messages">
+          <ul className="flex flex-col gap-1 text-xs">
+            {v.safety.map((t) => (
+              <li
+                key={`${t.from}-${t.tsMs}-${t.text}`}
+                className="rounded-md bg-warn/15 px-2 py-1 break-words text-fg"
+              >
+                <span className="text-fg-muted">
+                  {t.from === v.mmsi
+                    ? t.dest === null
+                      ? "Broadcast"
+                      : `To ${t.dest}`
+                    : `From ${t.from}`}
+                  , {ago(t.tsMs, nowMs)}:
+                </span>{" "}
+                {t.text}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      {weather.length > 0 && (
+        <Section title="Weather and water">
+          <Rows rows={weather.map(([name, value]) => row(name, value))} />
+        </Section>
+      )}
+
+      {(inland.length > 0 || v.persons !== null) && (
+        <Section title="Binary messages">
+          <Rows
+            rows={[
+              ...inland.map(([name, value]) => row(name, value)),
+              row("Persons on board", v.persons === null ? null : String(v.persons)),
+            ]}
+          />
+        </Section>
       )}
 
       <Section title="Identity">
@@ -232,6 +283,7 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
               ),
               row("Rate of turn", rot),
               row("Altitude", v.altitudeM === null ? null : `${v.altitudeM} m`),
+              row("Special manoeuvre", yesNo(v.maneuver, "Engaged", "Not engaged")),
             ]}
           />
         </Section>
@@ -241,6 +293,15 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
         <Rows
           rows={[
             row("Position", coords),
+            row(
+              "From receiver",
+              v.lat === null || v.lon === null
+                ? null
+                : fromReceiver(receiver, { lat: v.lat, lon: v.lon }),
+            ),
+            row("Accuracy", yesNo(v.accuracyHigh, "Better than 10 m", "Worse than 10 m")),
+            row("Integrity check (RAIM)", yesNo(v.raim, "In use", "Not in use")),
+            row("Position device", v.epfd),
             row(
               "Position age",
               v.lastPositionMs === null ? null : ago(v.lastPositionMs, nowMs),
@@ -264,6 +325,13 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api }: Props) {
       <Section title="Reception">
         <Rows
           rows={[
+            row("Station time (UTC)", v.utc),
+            row(
+              "Signal level",
+              v.signalDb === null ? null : `${v.signalDb} dB`,
+              "Relative to the receiver's full scale, not calibrated",
+            ),
+            row("AIS version", v.aisVersion === null ? null : String(v.aisVersion)),
             row("Last heard", ago(v.lastHeardMs, nowMs), new Date(v.lastHeardMs).toLocaleString()),
             row(
               "First heard here",

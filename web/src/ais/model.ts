@@ -1,16 +1,21 @@
 // AIS ships (org.superhet.decoder.ais, docs/plugins-ais.md): the vessels for the map and the list,
 // built from the plugin's `ais.vessel` events (history from the database plus the live feed). One
 // event carries everything the decoder knew about a vessel when it was written, so the newest
-// event per MMSI is the picture and the older ones give the track. Pure; the map draws what comes out.
+// event per MMSI is the picture and the older ones give the track. `ais.message` events add the
+// weather, inland data and safety texts. Pure; the map draws what comes out.
 
 import type { DecoderEvent } from "../decoders/events";
 import { eventData } from "../decoders/render";
-import { AIS_PLUGIN_ID, AIS_VESSEL, KMH_PER_KN, formatSpeed } from "./format";
+import { rec } from "../digital/aprsText";
+import { AIS_MESSAGE, AIS_PLUGIN_ID, AIS_VESSEL, KMH_PER_KN, formatSpeed } from "./format";
+import { mmsiKind } from "./mid";
 
 export { AIS_PLUGIN_ID, AIS_VESSEL, KMH_PER_KN, formatSpeed };
 
 /** Positions kept per vessel for its track. */
 export const MAX_TRACK = 60;
+/** Safety texts kept per vessel. */
+export const MAX_SAFETY = 5;
 /** A vessel not heard for this long is drawn faded. */
 export const STALE_AFTER_MS = 10 * 60_000;
 /** A vessel not heard for this long is left off the map and the list. */
@@ -88,6 +93,15 @@ export interface HullDims {
   exact: boolean;
 }
 
+/** A safety related text (AIS types 12 and 14). */
+export interface SafetyText {
+  from: number;
+  /** Null for a broadcast. */
+  dest: number | null;
+  text: string;
+  tsMs: number;
+}
+
 export interface Vessel {
   mmsi: number;
   cls: VesselClass;
@@ -129,10 +143,29 @@ export interface Vessel {
   reports: number;
   /** Oldest first, one point per distinct position. */
   track: TrackPoint[];
+  accuracyHigh: boolean | null;
+  raim: boolean | null;
+  epfd: string | null;
+  aisVersion: number | null;
+  /** Special manoeuvre indicator engaged. */
+  maneuver: boolean | null;
+  /** UTC a base station reported. */
+  utc: string | null;
+  virtualAton: boolean | null;
+  offPosition: boolean | null;
+  /** Level of the last message, dB relative to the receiver's full scale. */
+  signalDb: number | null;
+  /** Latest weather and water data this station sent. */
+  met: Record<string, unknown> | null;
+  inland: Record<string, unknown> | null;
+  persons: number | null;
+  /** Sent or addressed to it, newest first. */
+  safety: SafetyText[];
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
 const CLASSES: readonly VesselClass[] = ["A", "B", "base", "aton", "sar"];
 
 /**
@@ -155,38 +188,7 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
     const cls = CLASSES.find((c) => c === d.class) ?? "A";
     let v = byMmsi.get(mmsi);
     if (v === undefined) {
-      v = {
-        mmsi,
-        cls,
-        name: null,
-        callsign: null,
-        imo: null,
-        shipType: null,
-        typeText: null,
-        status: null,
-        statusText: null,
-        lat: null,
-        lon: null,
-        sogKn: null,
-        cogDeg: null,
-        headingDeg: null,
-        altitudeM: null,
-        destination: null,
-        eta: null,
-        draughtM: null,
-        lengthM: null,
-        beamM: null,
-        dims: null,
-        rotDegMin: null,
-        mothershipMmsi: null,
-        msgTypes: [],
-        messages: null,
-        firstHeardMs: e.tsMs,
-        lastPositionMs: null,
-        lastHeardMs: e.tsMs,
-        reports: 0,
-        track: [],
-      };
+      v = emptyVessel(mmsi, cls, e.tsMs);
       byMmsi.set(mmsi, v);
     }
     v.reports += 1;
@@ -211,6 +213,15 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
     // An exact reference point is not replaced by a guess.
     if (hull !== null && (hull.exact || v.dims === null || !v.dims.exact)) v.dims = hull;
     v.messages = num(d.messages) ?? v.messages;
+    v.accuracyHigh = bool(d.accuracy_high) ?? v.accuracyHigh;
+    v.raim = bool(d.raim) ?? v.raim;
+    v.epfd = str(d.epfd) ?? v.epfd;
+    v.aisVersion = num(d.ais_version) ?? v.aisVersion;
+    v.maneuver = bool(d.maneuver) ?? v.maneuver;
+    v.utc = str(d.utc) ?? v.utc;
+    v.virtualAton = bool(d.virtual_aton) ?? v.virtualAton;
+    v.offPosition = bool(d.off_position) ?? v.offPosition;
+    v.signalDb = num(d.signal_db) ?? v.signalDb;
     v.mothershipMmsi = num(d.mothership_mmsi) ?? v.mothershipMmsi;
     if (Array.isArray(d.msg_types)) {
       for (const t of d.msg_types) {
@@ -235,9 +246,124 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
       }
     }
   }
+  addMessages(events, byMmsi);
   return [...byMmsi.values()]
     .filter((v) => nowMs - v.lastHeardMs <= DROP_AFTER_MS)
     .sort((a, b) => b.lastHeardMs - a.lastHeardMs);
+}
+
+function emptyVessel(mmsi: number, cls: VesselClass, tsMs: number): Vessel {
+  return {
+    mmsi,
+    cls,
+    name: null,
+    callsign: null,
+    imo: null,
+    shipType: null,
+    typeText: null,
+    status: null,
+    statusText: null,
+    lat: null,
+    lon: null,
+    sogKn: null,
+    cogDeg: null,
+    headingDeg: null,
+    altitudeM: null,
+    destination: null,
+    eta: null,
+    draughtM: null,
+    lengthM: null,
+    beamM: null,
+    dims: null,
+    rotDegMin: null,
+    mothershipMmsi: null,
+    msgTypes: [],
+    messages: null,
+    firstHeardMs: tsMs,
+    lastPositionMs: null,
+    lastHeardMs: tsMs,
+    reports: 0,
+    track: [],
+    accuracyHigh: null,
+    raim: null,
+    epfd: null,
+    aisVersion: null,
+    maneuver: null,
+    utc: null,
+    virtualAton: null,
+    offPosition: null,
+    signalDb: null,
+    met: null,
+    inland: null,
+    persons: null,
+    safety: [],
+  };
+}
+
+/** Safety texts seen, newest first (a text is listed once per sender and recipient). */
+export function safetyTexts(events: readonly DecoderEvent[]): SafetyText[] {
+  const out = new Map<string, SafetyText>();
+  for (const e of events) {
+    if (e.kind !== AIS_MESSAGE) continue;
+    const d = eventData(e);
+    const from = num(d.mmsi);
+    const text = str(d.text);
+    if (d.safety !== true || from === null || text === null) continue;
+    const dest = num(d.dest_mmsi);
+    const key = `${from}|${dest}|${text}`;
+    const known = out.get(key);
+    if (known === undefined || known.tsMs < e.tsMs)
+      out.set(key, { from, dest, text, tsMs: e.tsMs });
+  }
+  return [...out.values()].sort((a, b) => b.tsMs - a.tsMs);
+}
+
+/** What the binary and safety messages add to the vessels of `byMmsi`. */
+function addMessages(events: readonly DecoderEvent[], byMmsi: Map<number, Vessel>): void {
+  const sorted = events
+    .filter((e) => e.kind === AIS_MESSAGE)
+    .sort((a, b) => a.tsMs - b.tsMs || a.id - b.id);
+  for (const e of sorted) {
+    const d = eventData(e);
+    const mmsi = num(d.mmsi);
+    if (mmsi === null) continue;
+    let v = byMmsi.get(mmsi);
+    const met = rec(d.met);
+    const lat = num(met?.lat);
+    const lon = num(met?.lon);
+    // A weather station that sends nothing else is placed by its own report.
+    if (v === undefined && lat !== null && lon !== null) {
+      const kind = mmsiKind(mmsi).text;
+      v = emptyVessel(mmsi, kind === "Aid to navigation" ? "aton" : "base", e.tsMs);
+      v.name = str(d.name);
+      byMmsi.set(mmsi, v);
+    }
+    if (v === undefined) continue;
+    v.lastHeardMs = Math.max(v.lastHeardMs, e.tsMs);
+    if (met !== null) {
+      // A station known only by its weather reports counts those.
+      if (v.msgTypes.length === 0) v.reports += 1;
+      v.met = met;
+      if (v.lat === null && lat !== null && lon !== null) {
+        v.lat = lat;
+        v.lon = lon;
+        v.lastPositionMs = e.tsMs;
+      }
+    }
+    v.inland = rec(d.inland) ?? v.inland;
+    v.persons = num(d.persons) ?? v.persons;
+  }
+  for (const text of safetyTexts(events)) {
+    for (const mmsi of new Set([text.from, text.dest])) {
+      const v = mmsi === null ? undefined : byMmsi.get(mmsi);
+      if (v !== undefined && v.safety.length < MAX_SAFETY) v.safety.push(text);
+    }
+  }
+}
+
+/** A vessel or beacon in distress: navigational status 14 or the MMSI of a SART, MOB or EPIRB. */
+export function inDistress(v: Pick<Vessel, "status" | "mmsi">): boolean {
+  return v.status === 14 || /^97[024]/.test(String(v.mmsi).padStart(9, "0"));
 }
 
 /** The hull's reference point from an event: the four distances, else length and beam amidships. */

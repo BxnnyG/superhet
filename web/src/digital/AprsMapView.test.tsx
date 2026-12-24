@@ -53,7 +53,7 @@ it("lists the stations that sent a position, newest first, and draws them on the
     />,
   );
   await flush();
-  const list = within(screen.getByRole("region", { name: "APRS stations" }));
+  const list = within(screen.getByRole("list"));
   expect(list.getAllByRole("button").map((b) => b.textContent)).toEqual([
     "NEW-2just now",
     "OLD-12 min ago",

@@ -3,6 +3,8 @@
 
 export const AIS_PLUGIN_ID = "org.superhet.decoder.ais";
 export const AIS_VESSEL = "ais.vessel";
+/** Binary and safety related messages (AIS types 6, 8, 12, 14). */
+export const AIS_MESSAGE = "ais.message";
 
 export const KMH_PER_KN = 1.852;
 
