@@ -8,6 +8,9 @@ import { overloadNotice } from "./overload";
 import { SourceSettings } from "./SourceSettings";
 import type { Receiver } from "./useReceiver";
 
+/** What the label slot of the pill can say; "Centre" unless the device has a problem. */
+const LABELS = ["Centre", "Overload", "Dropping"] as const;
+
 /**
  * Compact secondary readout of the device centre ("Centre 145.000 · lock"). It opens a popover
  * with the source settings; the VFO frequency is the only big number on screen. It is also a
@@ -98,6 +101,8 @@ export function CentrePill({ r }: { r: Receiver }) {
   const overload = overloadNotice(r.tuningSnap.state);
   const dropped = droppedNotice(r.tuningSnap.state);
   const recentDrops = useRecentDrops(r.tuningSnap.state?.droppedBlocks);
+  const notice = overload ? "Overload" : dropped && recentDrops ? "Dropping" : null;
+  const shown = notice ?? "Centre";
   return (
     <Popover
       label="Source settings"
@@ -128,44 +133,39 @@ export function CentrePill({ r }: { r: Receiver }) {
           }
           aria-label={`Centre ${centerHz === null ? "unknown" : formatFrequency(centerHz).slice(0, -4)}${locked ? ", locked" : ""}${overload ? ", ADC overload, reduce gain" : ""}${dropped && recentDrops ? ", dropping samples" : ""}, source settings`}
           className={cn(
-            "relative inline-flex h-8 items-center gap-2 rounded-full border border-border-strong",
-            "bg-surface-1 px-3 text-xs text-fg-muted transition-colors duration-150",
-            "hover:bg-surface-2 hover:text-fg",
+            "inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs",
+            "transition-colors duration-150",
+            notice === null
+              ? "border-border-strong bg-surface-1 text-fg-muted hover:bg-surface-2 hover:text-fg"
+              : "border-warn/40 bg-warn-soft font-medium text-warn",
           )}
         >
-          <SettingsIcon size={14} className="shrink-0" />
-          <span>Centre</span>
+          {notice === null ? (
+            <SettingsIcon size={14} className="shrink-0" />
+          ) : (
+            <AlertIcon size={14} className="shrink-0" />
+          )}
+          {/*
+            A notice takes the place of the label. The slot is always as wide as the longest text:
+            if the pill grew, the tuning strip would wrap it onto a second line and the whole view
+            would jump each time the notice comes and goes with the ADC level.
+          */}
+          <span className="grid text-left">
+            {LABELS.map((label) => (
+              <span
+                key={label}
+                className={cn("col-start-1 row-start-1", label !== shown && "invisible")}
+                aria-hidden={label !== shown}
+                data-testid={label === shown ? "centre-label" : undefined}
+              >
+                {label}
+              </span>
+            ))}
+          </span>
           <span className="font-mono text-sm text-fg num">
             {centerHz === null ? "–" : formatFrequency(centerHz).slice(0, -4)}
           </span>
           {locked && <LockIcon size={12} className="shrink-0 text-warn" />}
-          {/*
-            The notices sit on the pill's top edge instead of in its row: a chip in the row widens
-            the pill, the tuning strip wraps it onto a second line and the whole view jumps down
-            for as long as the notice is shown (it comes and goes with the ADC level).
-          */}
-          {(overload || (dropped && recentDrops)) && (
-            <span className="pointer-events-none absolute -top-2 right-3 flex gap-1">
-              {overload && (
-                <span
-                  data-testid="overload-chip"
-                  className="inline-flex h-5 items-center gap-1 rounded-full bg-warn-soft px-1.5 text-[11px] font-medium text-warn ring-1 ring-warn/20 ring-inset"
-                >
-                  <AlertIcon size={11} className="shrink-0" />
-                  Overload
-                </span>
-              )}
-              {dropped && recentDrops && (
-                <span
-                  data-testid="dropped-chip"
-                  className="inline-flex h-5 items-center gap-1 rounded-full bg-warn-soft px-1.5 text-[11px] font-medium text-warn ring-1 ring-warn/20 ring-inset"
-                >
-                  <AlertIcon size={11} className="shrink-0" />
-                  Dropping
-                </span>
-              )}
-            </span>
-          )}
         </PlainButton>
       )}
     >

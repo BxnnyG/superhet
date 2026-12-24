@@ -82,6 +82,18 @@ export interface DigitalMode {
    * tells the instances of the modes apart.
    */
   config?: Rec;
+  /**
+   * A setting of the plugin worth having next to the mode select; the first option is the
+   * plugin's default. Changing it applies to the running decoder.
+   */
+  variant?: {
+    /** Key in the instance configuration. */
+    key: string;
+    /** Accessible name of the select. */
+    label: string;
+    title: string;
+    options: readonly { value: string; label: string }[];
+  };
   /** Dial frequencies of the bands the mode lives on (a band picker next to the mode select). */
   presets?: readonly DialPreset[];
 }
@@ -212,6 +224,17 @@ export const DIGITAL_MODES: readonly DigitalMode[] = [
     // One 25 kHz carrier. The plugin takes the VFO's complex baseband; the receiver's own NFM audio
     // is noise and is muted while the decoder runs.
     vfo: { mode: "nfm", bandwidthHz: 25_000, squelchDbfs: null },
+    variant: {
+      key: "mode",
+      label: "TETRA air interface",
+      title:
+        "Auto receives both. TMO: trunked mode, the downlink of a cell. DMO: direct mode, radio to radio or through a hotspot or repeater.",
+      options: [
+        { value: "auto", label: "Auto" },
+        { value: "tmo", label: "TMO" },
+        { value: "dmo", label: "DMO" },
+      ],
+    },
     // TETRA sits where the network operator put it; nothing to suggest.
     hints: [],
     noun: "calls and messages",

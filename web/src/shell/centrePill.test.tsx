@@ -73,3 +73,23 @@ it("says why instead of moving when the tuning is locked or claimed", () => {
   expect(fns.refuseCentreChange).toHaveBeenCalled();
   expect(fns.requestCentre).not.toHaveBeenCalled();
 });
+
+it("a notice replaces the label and leaves the frequency readable", () => {
+  const view = fake([vfo(1)], 1);
+  const state = view.r.tuningSnap.state;
+  if (state === null) throw new Error("the fixture has a device state");
+  const { rerender } = render(<CentrePill r={view.r} />);
+  expect(screen.getByTestId("centre-label")).toHaveTextContent("Centre");
+  const tuningSnap = {
+    ...view.r.tuningSnap,
+    state: { ...state, overload: { active: true, clippedPercent: 7 } },
+  };
+  rerender(<CentrePill r={{ ...view.r, tuningSnap }} />);
+  expect(screen.getByTestId("centre-label")).toHaveTextContent("Overload");
+  // Every text the slot can show is laid out all the time, so the pill never changes its width.
+  const pill = screen.getByRole("button", { name: /Centre 100\.000, ADC overload/ });
+  for (const label of ["Centre", "Overload", "Dropping"]) {
+    expect(pill).toHaveTextContent(label);
+  }
+  expect(pill).toHaveTextContent("100.000");
+});

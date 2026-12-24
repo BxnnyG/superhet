@@ -147,7 +147,8 @@ points below). The output dock shows:
   Decoders tab).
 
 API: start with `POST /api/v1/plugin-instances` (`plugin_id`, `device`, `vfo`, `freq_hz`, `config`);
-change settings with `.../reconfigure`:
+change settings with `.../reconfigure`. In the web UI, the select next to the Digital mode switches a
+running decoder between Auto, TMO and DMO:
 
 | Config key | Default | Effect |
 |---|---|---|

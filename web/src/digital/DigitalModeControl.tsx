@@ -4,6 +4,7 @@ import { presetAt } from "../ft8/model";
 import { describeHttpError } from "../http";
 import type { PluginManifest } from "../plugins/api";
 import { startable } from "../plugins/DecoderPicker";
+import { isRec } from "../spectrum/api";
 import type { PluginStore } from "../plugins/store";
 import { Alert, Button, Chip, Dialog, Select, Toggle, toasts } from "../ui";
 import type { Vfo, VfoPatch } from "../vfo/api";
@@ -33,7 +34,7 @@ const ANALOG = "";
  * Picking one sets the VFO up (NFM or USB, the bandwidth the decoder wants, squelch off), starts
  * the plugin on it and the output panel below the spectrum shows what it decodes. "Analog" stops
  * it again. A small chip offers the mode that usually lives on the VFO's frequency; the weak-signal
- * modes get a band picker with their dial frequencies.
+ * modes get a band picker with their dial frequencies, TETRA the choice of TMO and DMO.
  */
 export function DigitalModeControl({ vfo, device, plugins, onUpdate, fill = false }: Props) {
   const perms = usePermissions();
@@ -47,7 +48,8 @@ export function DigitalModeControl({ vfo, device, plugins, onUpdate, fill = fals
   const available = DIGITAL_MODES.filter((m) => installed(m) !== undefined);
   if (available.length === 0) return null;
 
-  const active = digitalOnVfo(snap.instances, device, vfo.id)[0]?.mode ?? null;
+  const running = digitalOnVfo(snap.instances, device, vfo.id)[0] ?? null;
+  const active = running?.mode ?? null;
   const ctx: EnterContext = { store: plugins, device, vfo, updateVfo: onUpdate };
 
   const run = async (mode: DigitalMode, acknowledged = false) => {
@@ -105,6 +107,24 @@ export function DigitalModeControl({ vfo, device, plugins, onUpdate, fill = fals
       .finally(() => setBusy(false));
   };
 
+  const variant = active?.variant ?? null;
+  const config = isRec(running?.instance.config) ? running.instance.config : {};
+  const chooseVariant = (value: string) => {
+    if (active === null || running === null || variant === null) return;
+    setBusy(true);
+    void plugins
+      .reconfigureInstance(running.instance.id, { ...config, [variant.key]: value })
+      .catch((e: unknown) =>
+        toasts.push({
+          tone: "warn",
+          title: `Could not change the ${variant.label}`,
+          body: describeHttpError(e),
+          key: "digital-variant",
+        }),
+      )
+      .finally(() => setBusy(false));
+  };
+
   const hint = active === null ? suggestDigital(vfo.freqHz) : null;
   const hinted = hint !== null && installed(hint.mode) !== undefined ? hint : null;
 
@@ -118,7 +138,7 @@ export function DigitalModeControl({ vfo, device, plugins, onUpdate, fill = fals
         title={
           active
             ? `${active.title}. Pick Analog to stop the decoder.`
-            : "Decode pagers, APRS or ISM sensors on this receiver"
+            : "Decode pagers, APRS, sensors, TETRA, digital voice, ships, aircraft and more on this receiver"
         }
         value={active?.id ?? ANALOG}
         onChange={choose}
@@ -127,6 +147,18 @@ export function DigitalModeControl({ vfo, device, plugins, onUpdate, fill = fals
           ...available.map((m) => ({ value: m.id, label: m.label })),
         ]}
       />
+      {variant !== null && (
+        <Select
+          aria-label={variant.label}
+          size="sm"
+          className={fill ? "w-full" : "w-20 shrink-0"}
+          disabled={busy}
+          title={variant.title}
+          value={String(config[variant.key] ?? variant.options[0]?.value)}
+          onChange={chooseVariant}
+          options={variant.options.map((o) => ({ value: o.value, label: o.label }))}
+        />
+      )}
       {active !== null && bands !== null && (
         <Select
           aria-label={`${active.label} band`}
