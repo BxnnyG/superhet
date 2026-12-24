@@ -23,7 +23,7 @@
         "mnc": { "description": "Mobile network code of the direct mode call.", "type": "integer", "minimum": 0, "maximum": 16383 },
         "call_type": { "description": "Direct mode only.", "enum": ["group", "individual"] },
         "end_to_end": { "description": "Direct mode: the set-up announces end-to-end encryption.", "type": "boolean" },
-        "talker": { "description": "Party that last got the right to transmit.", "$ref": "#/$defs/ssi" },
+        "talker": { "description": "Party that last got the right to transmit; absent in direct mode while it is known only by a pseudo SSI.", "$ref": "#/$defs/ssi" },
         "encrypted": { "description": "Air interface (or, in direct mode, end-to-end) encryption was announced for the call. Nothing is decrypted.", "type": "boolean" }
       },
       "required": ["call", "encrypted"]

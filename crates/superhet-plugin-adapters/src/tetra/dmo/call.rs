@@ -23,7 +23,7 @@ const REPEAT_WINDOW_MS: u64 = 5_000;
 /// A repeater's downlink not heard for this long lets the uplink set the timing again.
 const SLAVE_LOST_MS: u64 = 2_000;
 /// How far a burst may be from its expected position, samples.
-const TIMING_TOLERANCE: i64 = 32;
+pub const TIMING_TOLERANCE: i64 = 32;
 /// A traffic burst this much weaker than the call's synchronisation bursts is noise.
 const MIN_LEVEL: f32 = 0.25;
 /// A presence signal is shown for this long.
@@ -74,9 +74,15 @@ struct Call {
     comm: Comm,
     via_address: Option<u16>,
     mni: Option<u32>,
-    /// Layer 2 addresses of the first set-up.
-    source: Address,
+    /// Called party of the first set-up.
     destination: Address,
+    /// Layer 2 addresses known for the two ends: the one that set the call up and the called
+    /// one. An individual call may use a pseudo SSI for either (clause 8.5.2.1.1).
+    callers: Vec<Address>,
+    called: Vec<Address>,
+    /// Layer 2 source of the latest set-up or occupation message: the master, whose talker is
+    /// shown.
+    master: Address,
     /// Layer 2 source of the current transmission.
     transmitter: Address,
     src: Option<u32>,
@@ -137,16 +143,52 @@ impl Call {
 
     /// Whether a message with these parties belongs to this call.
     fn same_parties(&self, signalling: &Signalling) -> bool {
-        let (Some(to), Some(mine)) = (signalling.destination.value(), self.destination.value())
-        else {
+        let (to, from) = (signalling.destination, signalling.source);
+        let (Some(value), Some(mine)) = (to.value(), self.destination.value()) else {
             return true;
         };
-        // A group call keeps its destination; in an individual call the parties swap.
-        to == mine
-            || (self.group != Some(true)
-                && Some(to) == self.source.value()
-                && signalling.source.value() == Some(mine))
+        // A group call keeps its destination. In an individual call the parties swap, and
+        // whoever answers a known end may hide behind a new pseudo SSI.
+        let answers = |to_end: &[Address], from_end: &[Address]| {
+            to_end.contains(&to)
+                && (from_end.is_empty()
+                    || from_end.contains(&from)
+                    || !matches!(from, Address::Ssi(_)))
+        };
+        let individual =
+            || answers(&self.called, &self.callers) || answers(&self.callers, &self.called);
+        match self.group {
+            Some(true) => value == mine,
+            Some(false) => individual(),
+            None => value == mine || individual(),
+        }
     }
+
+    /// Remember the address the other end sent this message with.
+    fn learn(&mut self, signalling: &Signalling) {
+        let (to, from) = (signalling.destination, signalling.source);
+        if from.value().is_none() {
+            return;
+        }
+        let end = if self.called.contains(&to) {
+            &mut self.callers
+        } else if self.callers.contains(&to) {
+            &mut self.called
+        } else {
+            return;
+        };
+        remember(end, from);
+    }
+}
+
+fn remember(end: &mut Vec<Address>, address: Address) {
+    if !end.contains(&address) && end.len() < 8 {
+        end.push(address);
+    }
+}
+
+fn known(address: Address) -> Vec<Address> {
+    address.value().map(|_| address).into_iter().collect()
 }
 
 fn put_via(data: &mut Map<String, Value>, comm: Comm, address: Option<u16>) {
@@ -257,9 +299,13 @@ impl Tracker {
                     .flatten();
                 at.map_or_else(Vec::new, |i| self.end_at(i, "release", detail, now))
             }
-            message::DISCONNECT => at.map_or_else(Vec::new, |i| {
-                self.end_at(i, "release", Some("called party rejected"), now)
-            }),
+            message::DISCONNECT => {
+                let detail = (!encrypted)
+                    .then(|| pdu::disconnect_cause(&signalling.body))
+                    .flatten()
+                    .unwrap_or("called party rejected");
+                at.map_or_else(Vec::new, |i| self.end_at(i, "release", Some(detail), now))
+            }
             message::TX_CEASED => {
                 if let Some(i) = at {
                     self.active[i].transmitting = false;
@@ -286,6 +332,12 @@ impl Tracker {
                 {
                     let call = &mut self.active[i];
                     call.talker = Some(ssi);
+                    let master = call.master;
+                    if call.callers.contains(&master) {
+                        remember(&mut call.callers, Address::Ssi(ssi));
+                    } else if call.called.contains(&master) {
+                        remember(&mut call.called, Address::Ssi(ssi));
+                    }
                     call.src = call.src.or(Some(ssi));
                     call.last_activity = now;
                     self.dirty = true;
@@ -305,6 +357,9 @@ impl Tracker {
                 // Random access, timing and response messages: the channel is alive.
                 if let Some(i) = at {
                     self.active[i].last_activity = now;
+                    if kind == message::CONNECT {
+                        self.active[i].learn(signalling);
+                    }
                 }
                 Vec::new()
             }
@@ -340,11 +395,13 @@ impl Tracker {
                 comm: context.comm,
                 via_address: signalling.via_address,
                 mni: signalling.mni,
-                source: signalling.source,
                 destination: signalling.destination,
+                callers: known(signalling.source),
+                called: known(signalling.destination),
+                master: signalling.source,
                 transmitter: signalling.source,
                 src: signalling.source.ssi(),
-                talker: None,
+                talker: signalling.source.ssi(),
                 group: None,
                 encryption: signalling.encryption,
                 end_to_end: false,
@@ -379,9 +436,15 @@ impl Tracker {
             call.end_to_end = info.end_to_end.unwrap_or(call.end_to_end);
             call.group = info.group.or(call.group);
         }
-        call.src = call.src.or(signalling.source.ssi());
-        if let Some(talker) = signalling.source.ssi() {
-            call.talker = Some(talker);
+        call.learn(signalling);
+        // An answer from the called party does not make it the caller.
+        if signalling.source.ssi() != call.destination.ssi() {
+            call.src = call.src.or(signalling.source.ssi());
+        }
+        // A new master behind a pseudo SSI is unknown until DM-INFO names it.
+        if signalling.source.value().is_some() && signalling.source != call.master {
+            call.master = signalling.source;
+            call.talker = signalling.source.ssi();
         }
         // Through a repeater both links may be audible: keep to its downlink.
         let preferred = match context.master_link {
@@ -654,5 +717,123 @@ impl Tracker {
             kind: "tetra.call.end",
             data,
         }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Address = Address::Ssi(100);
+    const B: Address = Address::Ssi(200);
+
+    fn say(kind: u8, group: bool, source: Address, destination: Address) -> Signalling {
+        // Timing to priority, then end-to-end flag and call type (tables 31 and 35).
+        let mut body = vec![0; 26];
+        body[22] = u8::from(group);
+        Signalling {
+            encryption: Encryption::Clear,
+            via_address: None,
+            destination,
+            source,
+            mni: Some(1),
+            message: Some(kind),
+            body,
+            slots: 0,
+            countdown: 0,
+        }
+    }
+
+    fn feed(tracker: &mut Tracker, signalling: &Signalling, now: u64) -> Vec<&'static str> {
+        let context = Context {
+            channel_b: false,
+            comm: Comm::Direct,
+            master_link: None,
+            timing: Some(Timing { slot1: 0, fnr: 1 }),
+            level: 1.0,
+        };
+        let emits = tracker.signalling(signalling, context, now, now);
+        emits.iter().map(|e| e.kind).collect()
+    }
+
+    fn now_call(tracker: &Tracker) -> Value {
+        Value::Object(tracker.active[0].describe())
+    }
+
+    #[test]
+    fn a_new_master_behind_a_pseudo_ssi_is_unknown_until_dm_info_names_it() {
+        let mut tracker = Tracker::new(true);
+        let group = Address::Ssi(9001);
+        feed(&mut tracker, &say(message::SETUP, true, A, group), 0);
+        assert_eq!(now_call(&tracker)["talker"], 100);
+        let pseudo = Address::Pseudo(0xabcd);
+        assert!(feed(&mut tracker, &say(message::SETUP, true, pseudo, group), 1).is_empty());
+        assert!(now_call(&tracker).get("talker").is_none());
+        assert_eq!(now_call(&tracker)["src"], 100);
+        let mut info = say(message::INFO, true, pseudo, group);
+        // Information type 000, then the talking party's TSI (table 44).
+        info.body = vec![0; 51];
+        for i in 0..24 {
+            info.body[27 + i] = u8::from(300u32 >> (23 - i) & 1 == 1);
+        }
+        feed(&mut tracker, &info, 2);
+        assert_eq!(now_call(&tracker)["talker"], 300);
+        // Its next occupation message does not forget the name again.
+        feed(
+            &mut tracker,
+            &say(message::OCCUPIED, true, pseudo, group),
+            3,
+        );
+        assert_eq!(now_call(&tracker)["talker"], 300);
+    }
+
+    #[test]
+    fn an_individual_call_stays_one_call_when_an_end_uses_a_pseudo_ssi() {
+        let p = Address::Pseudo(0x1111);
+        let q = Address::Pseudo(0x2222);
+        // The caller by its own address or a pseudo one, the called party answering with a
+        // pseudo one, also learnt from DM-CONNECT.
+        for (caller, connect) in [(A, false), (p, false), (p, true)] {
+            let mut tracker = Tracker::new(true);
+            let start = feed(&mut tracker, &say(message::SETUP, false, caller, B), 0);
+            assert_eq!(start, ["tetra.call.start"]);
+            if connect {
+                assert!(feed(&mut tracker, &say(message::CONNECT, false, q, caller), 1).is_empty());
+            } else {
+                assert!(feed(&mut tracker, &say(message::SETUP, false, q, caller), 1).is_empty());
+            }
+            // The caller takes over again, addressing the pseudo SSI.
+            assert!(feed(&mut tracker, &say(message::SETUP, false, caller, q), 2).is_empty());
+            assert_eq!(tracker.calls, 1);
+            assert_eq!(now_call(&tracker)["dst"], 200);
+        }
+        // Somebody else calling the same party is a new call.
+        let mut tracker = Tracker::new(true);
+        feed(&mut tracker, &say(message::SETUP, false, A, B), 0);
+        let other = say(message::SETUP, false, Address::Ssi(300), B);
+        assert_eq!(
+            feed(&mut tracker, &other, 1),
+            ["tetra.call.end", "tetra.call.start"]
+        );
+    }
+
+    #[test]
+    fn a_refused_call_says_why() {
+        let mut tracker = Tracker::new(true);
+        feed(&mut tracker, &say(message::SETUP_PRES, false, A, B), 0);
+        let mut refuse = say(message::DISCONNECT, false, B, A);
+        refuse.body = vec![0, 0, 1, 0];
+        let context = Context {
+            channel_b: false,
+            comm: Comm::Direct,
+            master_link: None,
+            timing: None,
+            level: 1.0,
+        };
+        let emits = tracker.signalling(&refuse, context, 1, 1);
+        assert_eq!(
+            emits[0].data["detail"],
+            "called party does not support the service"
+        );
     }
 }

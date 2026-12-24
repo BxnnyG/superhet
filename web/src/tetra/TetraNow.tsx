@@ -186,7 +186,11 @@ function Talking({ call }: { call: TetraCall }) {
         On air
       </Badge>
       <span className="font-mono text-base font-semibold text-fg" data-testid="tetra-now-src">
-        {call.talker !== null ? String(call.talker) : sourceLabel(call)}
+        {call.talker !== null
+          ? String(call.talker)
+          : call.dmo !== null
+            ? "talker unknown"
+            : sourceLabel(call)}
       </span>
       <span className="text-fg-muted">→</span>
       <span className="font-mono text-fg">{targetLabel(call)}</span>

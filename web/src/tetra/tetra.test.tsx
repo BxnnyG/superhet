@@ -533,4 +533,14 @@ describe("TETRA direct mode", () => {
     expect(within(call).getByText("DMO via repeater 613")).toBeTruthy();
     expect(screen.queryByTestId("tetra-needs-tool")).toBeNull();
   });
+
+  it("does not put the caller's number on an unnamed talker", () => {
+    const status = doc({
+      signal: { sync: true, mode: "dmo" },
+      now: [{ ...DMO_CALL, talker: undefined }],
+    });
+    render(<TetraNow status={status} stale={false} running />);
+    const call = screen.getByTestId("tetra-now-call");
+    expect(within(call).getByText("talker unknown")).toBeTruthy();
+  });
 });

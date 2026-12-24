@@ -647,6 +647,17 @@ fn spawn_decoder(program: &Path, port: u16) -> Result<Child, String> {
     attempt(command).map_err(|err| format!("cannot start {TOOL}: {err}"))
 }
 
+/// Samples that are not finite or absurdly large are a fault of the source; they would poison
+/// the demodulators' running estimates for good, so they are read as zero.
+fn drop_unsound(iq: &mut [num_complex::Complex32]) {
+    for x in iq {
+        // Also false for NaN.
+        if !(x.re.abs() <= 1e6 && x.im.abs() <= 1e6) {
+            *x = num_complex::Complex32::new(0.0, 0.0);
+        }
+    }
+}
+
 /// IQ from the host to the direct mode receiver and, as bits, to the decoder.
 fn demodulate(
     input: &mpsc::Receiver<Vec<u8>>,
@@ -656,6 +667,7 @@ fn demodulate(
 ) {
     let mut demod = phy::Demod::new(invert);
     let (mut carry, mut iq, mut bits) = (Vec::new(), Vec::new(), Vec::new());
+    let mut filtered = Vec::new();
     let mut scanner = shared
         .dmo
         .is_some()
@@ -664,20 +676,31 @@ fn demodulate(
     for chunk in input {
         iq.clear();
         bits.clear();
+        filtered.clear();
+        bursts.clear();
         phy::parse_cf32(&mut carry, &chunk, &mut iq);
+        drop_unsound(&mut iq);
+        let pipe = stdin.as_mut();
+        // With both modes on, the direct mode search reads the demodulator's filter output.
+        match (pipe.is_some(), scanner.as_mut()) {
+            (true, Some(scanner)) => {
+                demod.process_tapped(&iq, &mut bits, &mut filtered);
+                scanner.process_filtered(&filtered, &mut bursts);
+            }
+            (true, None) => demod.process(&iq, &mut bits),
+            (false, Some(scanner)) => scanner.process(&iq, &mut bursts),
+            (false, None) => {}
+        }
         // Direct mode first: a burst it recognises is then already marked when the decoder's
         // report about the same samples arrives.
-        if let Some(scanner) = scanner.as_mut() {
-            bursts.clear();
-            scanner.process(&iq, &mut bursts);
-            if !bursts.is_empty() {
-                direct_mode(&bursts, scanner.position(), shared);
-            }
+        if !bursts.is_empty()
+            && let Some(scanner) = scanner.as_ref()
+        {
+            direct_mode(&bursts, scanner.position(), shared);
         }
-        let Some(pipe) = stdin.as_mut() else {
+        let Some(pipe) = pipe else {
             continue;
         };
-        demod.process(&iq, &mut bits);
         shared
             .offset_hz
             .store(demod.offset_hz().round() as i32, Ordering::Relaxed);

@@ -139,8 +139,21 @@ fn decode_text(scheme: u8, bits: &[u8]) -> Option<String> {
     };
     Some(
         text.chars()
-            .filter(|c| !c.is_control() || *c == '\n')
+            .filter(|c| *c == '\n' || !(c.is_control() || is_bidi_or_break(*c)))
             .collect(),
+    )
+}
+
+/// Direction marks, embeddings, overrides and isolates, and the Unicode line breaks: none of
+/// them may reorder or split what is shown around a received text.
+fn is_bidi_or_break(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
     )
 }
 
@@ -152,4 +165,19 @@ fn hex(bits: &[u8]) -> String {
         })
         .take(MAX_INFO / 2)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_and_direction_characters_are_taken_out_of_text() {
+        let text = "a\u{202e}b\u{2066}c\u{200f}d\u{7}e\u{2028}f\ng";
+        let bits: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|u| (0..16).rev().map(move |i| (u >> i) as u8 & 1))
+            .collect();
+        assert_eq!(decode_text(26, &bits).as_deref(), Some("abcdef\ng"));
+    }
 }

@@ -5,8 +5,11 @@
 mod dmo_air;
 
 use dmo_air::{Addresses, Air, Channel, Noise, Sync};
+use num_complex::Complex32;
 use serde_json::{Value, json};
-use superhet_plugin_adapters::tetra::dmo::{Receiver, burst::Scanner, coding, pdu};
+use superhet_plugin_adapters::tetra::dmo::burst::{Burst, Kind, Scanner};
+use superhet_plugin_adapters::tetra::dmo::{Receiver, coding, pdu};
+use superhet_plugin_adapters::tetra::phy::Demod;
 
 const SETUP: u32 = 8;
 const OCCUPIED: u32 = 13;
@@ -689,6 +692,104 @@ fn a_status_and_a_text_message_fragmented_over_full_slots() {
     assert_eq!(sds["protocol"], "0x82");
 }
 
+/// A short data message over a DSB in frame `start` (and one more if `countdown`) and SCH/F;
+/// `lose` leaves one fragment out, `garble` sends it unreadable.
+fn fragmented(start: usize, countdown: u32, lose: Option<usize>, garble: Option<usize>) -> Heard {
+    let sync = Sync::default();
+    let a = Addresses {
+        destination: (0, 2_620_002),
+        ..Addresses::group(2_620_001, 0)
+    };
+    let colour = a.colour(0);
+    let body = dmo_air::sds_data4(&dmo_air::sds_text(&"fragment ".repeat(10)));
+    let first = 124
+        - dmo_air::sch_h(&sync, &a, 0, 1, SDS_UDATA, &[])
+            .iter()
+            .rposition(|&b| b == 1)
+            .expect("fill");
+    let parts: Vec<&[u8]> = body[first..].chunks(264).collect();
+    assert!(parts.len() >= 3, "{}", parts.len());
+    let mut air = Air::default();
+    let mut frame = start;
+    for left in (0..=countdown).rev() {
+        let count = parts.len() as u32;
+        let block = dmo_air::sch_h(&sync, &a, left, count, SDS_UDATA, &body[..first]);
+        air.sync_pdu(frame * 4, &sync, &block);
+        frame += 1;
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if frame % 18 == 17 {
+            frame += 1;
+        }
+        let pdu = dmo_air::mac_fragment(i + 1 == parts.len(), part);
+        let code = if garble == Some(i) {
+            Addresses::group(1, 2).colour(0)
+        } else {
+            colour.clone()
+        };
+        if lose != Some(i) {
+            air.full(frame * 4, &pdu, &code);
+        }
+        frame += 1;
+    }
+    hear(&air.signal(&Channel::default()))
+}
+
+#[test]
+fn a_fragmented_message_is_delivered_only_when_complete() {
+    assert_eq!(fragmented(10, 0, None, None).kinds(), ["tetra.sds"]);
+    // Countdown before the first fragment, and frame 18 between them.
+    assert_eq!(fragmented(10, 2, None, None).kinds(), ["tetra.sds"]);
+    assert_eq!(fragmented(15, 0, None, None).kinds(), ["tetra.sds"]);
+    for i in 0..2 {
+        assert!(
+            fragmented(10, 0, Some(i), None).events.is_empty(),
+            "lost {i}"
+        );
+        assert!(
+            fragmented(10, 0, None, Some(i)).events.is_empty(),
+            "bad {i}"
+        );
+    }
+}
+
+#[test]
+fn samples_that_are_no_numbers_do_no_harm() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e38, -f32::MAX] {
+        let mut air = Air::default();
+        let (_, _) = Call::group(2_620_001, 9001).transmit(&mut air, &mut Noise(77));
+        let mut iq = air.signal(&Channel::default());
+        // Inside a burst, around it, and a long run.
+        for i in (0..iq.len()).step_by(997) {
+            iq[i] = Complex32::new(bad, 0.0);
+        }
+        iq.extend(std::iter::repeat_n(Complex32::new(bad, bad), 20_000));
+        let _ = hear(&iq);
+        hear(&vec![Complex32::new(bad, bad); 30_000]);
+    }
+}
+
+#[test]
+fn the_demodulators_filter_output_gives_the_same_bursts() {
+    let mut air = Air::default();
+    let (_, _) = Call::group(2_620_001, 9001).transmit(&mut air, &mut Noise(77));
+    let iq = air.signal(&Channel::default());
+    let (mut own, mut tapped) = (Scanner::new(false), Scanner::new(false));
+    let mut demod = Demod::new(false);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let (mut bits, mut filtered) = (Vec::new(), Vec::new());
+    for chunk in iq.chunks(1440) {
+        own.process(chunk, &mut a);
+        filtered.clear();
+        demod.process_tapped(chunk, &mut bits, &mut filtered);
+        tapped.process_filtered(&filtered, &mut b);
+    }
+    let summary =
+        |bursts: &[Burst]| -> Vec<(Kind, i64)> { bursts.iter().map(|b| (b.kind, b.t0)).collect() };
+    assert!(a.len() > 10);
+    assert_eq!(summary(&a), summary(&b));
+}
+
 // ------------------------------------------------------------------ noise
 
 #[test]
@@ -714,4 +815,42 @@ fn a_minute_of_pure_noise_gives_nothing() {
     }
     println!("noise, 60 s: {candidates} bursts passed the training check, {syncs} the CRC");
     assert_eq!(syncs, 0);
+}
+
+/// Not a check: prints what the adapter spends on the same samples in `tmo` mode (the TMO
+/// demodulator) and in `auto` mode (that and the direct mode receiver).
+/// `cargo test --release --test tetra_dmo cpu -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn cpu_of_auto_against_tmo() {
+    let mut noise = Noise(5);
+    let second: Vec<Complex32> = (0..144_000)
+        .map(|_| {
+            let (re, im) = noise.gauss();
+            Complex32::new(re as f32, im as f32) * 0.1
+        })
+        .collect();
+    let seconds = 60;
+    let run = |auto: bool| {
+        let mut demod = Demod::new(false);
+        let mut scanner = Scanner::new(false);
+        let (mut bits, mut bursts, mut filtered) = (Vec::new(), Vec::new(), Vec::new());
+        let start = std::time::Instant::now();
+        for _ in 0..seconds {
+            for chunk in second.chunks(1440) {
+                if auto {
+                    demod.process_tapped(chunk, &mut bits, &mut filtered);
+                    scanner.process_filtered(&filtered, &mut bursts);
+                } else {
+                    demod.process(chunk, &mut bits);
+                }
+                filtered.clear();
+                bits.clear();
+                bursts.clear();
+            }
+        }
+        start.elapsed().as_secs_f64() / f64::from(seconds) * 100.0
+    };
+    let (tmo, auto) = (run(false), run(true));
+    println!("tmo {tmo:.2} % of a core, auto {auto:.2} % of a core");
 }

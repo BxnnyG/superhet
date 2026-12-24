@@ -123,13 +123,21 @@ nothing after the frame countdown), DM-2-A the DM-SDU, DM-2-B also the destinati
 
 Fill bits: a one and then zeros to the end of the block (-3 8.5.5). Fragmentation: DMAC-SYNC in the
 DSB, then FRAG... END in slot 1 of following frames, or DMAC-DATA + DMAC-END in the two halves of a
-stolen slot (-3 8.5.4).
+stolen slot (-3 8.5.4). The fragments follow in slot 1 of consecutive frames 1 to 17, after the
+frame countdown; one that is missed or does not decode discards the message (-3 8.5.4.2; the
+standard would have the message type of acknowledged short data reported without its content,
+which we do not do).
+
+In a message that starts a transmission a source of type 01 is a pseudo SSI (-3 8.5.2.1.1): the
+talker is then unknown until DM-INFO, and an individual call keeps its identity across the
+addresses the two ends use.
 
 ### DPRES-SYNC (presence signal; -4 10.1.2, -5 14.1.2)
 
 SCH/S: system code, PDU type 01, communication type, then 15 bits of repeater or gateway
 description up to channel usage, channel state (2: 00 free, 01 occupied, 10 reserved, 11
 registration). SCH/H: repeater or gateway address (10), MNI (24). The rest is not read.
+Communication type 00 is managed direct mode with another layout (-4 table 2): ignored.
 
 ### Message types (-3 9.3.19) and what the decoder does
 
@@ -139,7 +147,7 @@ registration). SCH/H: repeater or gateway address (10), MNI (24). The rest is no
 | 1, 2, 3, 16-20, 24 | SDS OCCUPIED, timing, TX REQUEST/ACCEPT, PREEMPT, PRE ACCEPT, REJECT, SDS ACK | keep the call alive |
 | 8, 9, 12, 13 | DM-SETUP, SETUP PRES, CONNECT ACK, OCCUPIED | start or continue a call, set timing and colour code |
 | 10 | DM-CONNECT | keep alive |
-| 11 | DM-DISCONNECT | ends the call (rejected) |
+| 11 | DM-DISCONNECT | ends the call, with the disconnect cause (-3 9.7.7) |
 | 14 | DM-RELEASE | ends the call |
 | 15 | DM-TX CEASED | the transmission is over, the call stays |
 | 21 | DM-INFO | talking party (information type 000, or 010: -5 table 7) |
@@ -153,7 +161,8 @@ registration). SCH/H: repeater or gateway address (10), MNI (24). The rest is no
 | SETUP, CONNECT ACK, OCCUPIED | timing 1, LCH 1, pre-emption 1, power class 3, power control 1, reserved 2, dual watch 1, two-frequency 1, circuit mode type 4 (0000 speech), reserved 4, priority 2 (21 bits); SDU: end-to-end encryption 1, call type 1 (1 = group), external source 1, reserved 2 | -3 31, 35, 36 |
 | SETUP PRES | reserved 3, power class 3, ... same length and positions from the power class on | -3 32 |
 | RESERVED | reservation type 1, reservation time remaining 6, ... | -3 27 |
-| RELEASE | release cause 4 | -3 37, 9.7.15 |
+| RELEASE | release cause 4, extension 5 if 1111 (values also -4 table 4, -5 tables 29, 30) | -3 37, 9.7.15, 9.7.15A |
+| DISCONNECT | disconnect cause 4 | -3 34, 9.7.7 |
 | INFO | information type 3, calling party TSI 48 (MNI 24, SSI 24) | -3 44 |
 | SDS UDATA / DATA | time remaining 4, transaction type 1, priority 2, FCS flag 1; SDU: additional addressing flag 1, [type 4; 0001: calling party TSI 48], SDTI 4, data, [FCS 32] | -3 45, 46 |
 
@@ -184,12 +193,9 @@ messages come every 6 frames, -3 8.4.5).
 - **Layouts from `pdftotext`.** Tables 15-22 and 31-47 were read from the text conversion; lost
   columns could not be checked against the printed page. Conditional columns are followed as the
   remarks say.
-- **DPRES-SYNC** positions between communication type and channel state were added up from two
-  tables with many conditional rows (-4 table 2, -5 table 5).
 - **Additional address types** other than 0001 in short data (gateway) are not decoded: their
   values are only given by reference.
 - **FCS** of short data is removed, not verified (-3 annex B).
 - **Text schemes** other than Latin-1 and UCS-2 (including the 7-bit alphabet) are not decoded.
-- **Colour code bit order** ("6th last bit of the MNI" first) and the scrambler initialisation are
-  only self-consistent in our tests for colour codes other than zero: the one external reference,
-  osmo-tetra's TMO burst, uses code zero. A real direct mode recording has to confirm them.
+- **Nothing was received on air.** The decoder is tested only against our own transmitter, written
+  from the same standard, and the shared coding against osmo-tetra's TMO burst.

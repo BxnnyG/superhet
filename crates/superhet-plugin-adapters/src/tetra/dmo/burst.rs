@@ -13,6 +13,7 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 
 use num_complex::Complex32;
 
+use super::{SYNC_BLOCK_1, coding, pdu};
 use crate::tetra::phy::{SPS, bits_step, rrc_taps};
 
 /// Samples of a timeslot (255 symbols, clause 9.3.2).
@@ -46,6 +47,15 @@ const NORMAL_THRESHOLD: f32 = 0.6;
 /// Preamble and training bits that may be wrong (of 50 and of 34).
 const SYNC_ERRORS: usize = 7;
 const NORMAL_ERRORS: usize = 5;
+/// Input components beyond this (or not finite) are a fault of the source and read as zero.
+const MAX_INPUT: f32 = 1e6;
+/// Normal bursts are searched for this long after a direct mode synchronisation burst. Without
+/// one nothing in them can be read, and searching only for synchronisation bursts is what keeps
+/// the idle receiver cheap next to the trunked mode demodulator.
+const NORMAL_SEARCH: i64 = 5 * 144_000;
+/// Input is processed in pieces short enough that the search for normal bursts has started
+/// before the slot after the synchronisation burst is correlated.
+const PIECE: usize = 1024;
 /// A correlation peak must be the largest within this many samples on each side.
 const PEAK: usize = SPS;
 
@@ -115,19 +125,51 @@ impl Pattern {
     }
 }
 
+/// Does SCH/S of this synchronisation burst decode as direct mode? A trunked mode cell's
+/// synchronisation burst has the same training sequence but not the system code.
+fn is_direct_mode(burst: &Burst) -> bool {
+    let block = burst.bits(SYNC_BLOCK_1.0, SYNC_BLOCK_1.1);
+    coding::decode(coding::SCH_S, block, 0)
+        .and_then(|bits| pdu::parse_sch_s(&bits))
+        .is_some()
+}
+
+/// Dot product in eight lanes (a plain float sum is not vectorised).
+fn dot(samples: &[f32], taps: &[f32]) -> f32 {
+    let (blocks, rest) = samples.as_chunks::<8>();
+    let (tap_blocks, tap_rest) = taps.as_chunks::<8>();
+    let mut lanes = [0.0f32; 8];
+    for (block, tap) in blocks.iter().zip(tap_blocks) {
+        for ((lane, x), t) in lanes.iter_mut().zip(block).zip(tap) {
+            *lane += x * t;
+        }
+    }
+    let tail: f32 = rest.iter().zip(tap_rest).map(|(x, t)| x * t).sum();
+    lanes.iter().sum::<f32>() + tail
+}
+
 pub struct Scanner {
     taps: Vec<f32>,
     invert: bool,
-    pending: Vec<Complex32>,
+    /// Input not yet filtered, real and imaginary parts apart so the filter vectorises.
+    pending_re: Vec<f32>,
+    pending_im: Vec<f32>,
     /// Filtered samples from `base` on, and their phase steps over one symbol.
     y: Vec<Complex32>,
-    d: Vec<Complex32>,
+    d_re: Vec<f32>,
+    d_im: Vec<f32>,
+    /// Magnitude of each phase step.
+    m: Vec<f32>,
+    /// Scratch of the correlation.
+    sum: [Vec<f32>; 3],
     base: i64,
     /// Correlation quality of the three patterns, from `base` on.
     q: [Vec<f32>; 3],
     patterns: [Pattern; 3],
     /// Next training sequence end to judge.
     next: i64,
+    /// Position up to which normal bursts are searched for.
+    normal_until: i64,
 }
 
 impl Scanner {
@@ -136,9 +178,13 @@ impl Scanner {
         Self {
             taps: rrc_taps(),
             invert,
-            pending: Vec::new(),
+            pending_re: Vec::new(),
+            pending_im: Vec::new(),
             y: Vec::new(),
-            d: Vec::new(),
+            d_re: Vec::new(),
+            d_im: Vec::new(),
+            sum: [Vec::new(), Vec::new(), Vec::new()],
+            m: Vec::new(),
             base: 0,
             q: [Vec::new(), Vec::new(), Vec::new()],
             patterns: [
@@ -147,6 +193,7 @@ impl Scanner {
                 Pattern::new(Kind::Stolen, &NORMAL_PREAMBLE_2, &NORMAL_TRAINING_2),
             ],
             next: 0,
+            normal_until: 0,
         }
     }
 
@@ -158,68 +205,130 @@ impl Scanner {
 
     /// Feed baseband samples; appends the bursts that are now complete.
     pub fn process(&mut self, iq: &[Complex32], out: &mut Vec<Burst>) {
-        if self.invert {
-            self.pending.extend(iq.iter().map(Complex32::conj));
-        } else {
-            self.pending.extend_from_slice(iq);
+        for piece in iq.chunks(PIECE) {
+            self.take(piece);
+            self.filter(out);
         }
-        self.filter();
+    }
+
+    /// The same for samples that already went through the matched filter (and the inversion),
+    /// as the trunked mode demodulator's do: in `auto` mode the filter runs only once.
+    pub fn process_filtered(&mut self, filtered: &[Complex32], out: &mut Vec<Burst>) {
+        for piece in filtered.chunks(PIECE) {
+            for &value in piece {
+                self.push(value);
+            }
+            self.search(out);
+        }
+    }
+
+    fn search(&mut self, out: &mut Vec<Burst>) {
         self.correlate();
         self.detect(out);
         self.discard();
     }
 
-    fn filter(&mut self) {
+    fn push(&mut self, value: Complex32) {
+        // Also false for NaN.
+        let sound = value.re.abs() <= MAX_INPUT && value.im.abs() <= MAX_INPUT;
+        let value = if sound {
+            value
+        } else {
+            Complex32::new(0.0, 0.0)
+        };
+        let i = self.y.len();
+        self.y.push(value);
+        let step = if i >= SPS {
+            value * self.y[i - SPS].conj()
+        } else {
+            Complex32::new(0.0, 0.0)
+        };
+        self.d_re.push(step.re);
+        self.d_im.push(step.im);
+        self.m.push(step.norm_sqr().sqrt());
+    }
+
+    fn take(&mut self, iq: &[Complex32]) {
+        for &x in iq {
+            // Also false for NaN.
+            let sound = x.re.abs() <= MAX_INPUT && x.im.abs() <= MAX_INPUT;
+            let (re, im) = if sound { (x.re, x.im) } else { (0.0, 0.0) };
+            self.pending_re.push(re);
+            self.pending_im.push(if self.invert { -im } else { im });
+        }
+    }
+
+    fn filter(&mut self, out: &mut Vec<Burst>) {
         let n = self.taps.len();
-        if self.pending.len() < n {
+        if self.pending_re.len() < n {
             return;
         }
-        let outputs = self.pending.len() - n + 1;
+        let outputs = self.pending_re.len() - n + 1;
         for start in 0..outputs {
-            let mut value = Complex32::new(0.0, 0.0);
-            for (tap, sample) in self.taps.iter().zip(&self.pending[start..start + n]) {
-                value += *sample * *tap;
-            }
-            let i = self.y.len();
-            self.y.push(value);
-            self.d.push(if i >= SPS {
-                value * self.y[i - SPS].conj()
-            } else {
-                Complex32::new(0.0, 0.0)
-            });
+            let value = Complex32::new(
+                dot(&self.pending_re[start..start + n], &self.taps),
+                dot(&self.pending_im[start..start + n], &self.taps),
+            );
+            self.push(value);
         }
-        self.pending.drain(..outputs);
+        self.pending_re.drain(..outputs);
+        self.pending_im.drain(..outputs);
+        self.search(out);
     }
 
-    /// Correlation at training sequence end `i` (index into `d`).
-    fn correlation(&self, pattern: &Pattern, i: usize) -> (Complex32, f32) {
+    /// Correlation at training sequence end `i` (index into the phase steps).
+    fn correlation(&self, pattern: &Pattern, i: usize) -> Complex32 {
         let start = i - TRAINING_END * SPS;
         let mut sum = Complex32::new(0.0, 0.0);
-        let mut magnitude = 0.0f32;
         for (symbol, reference) in &pattern.reference {
-            let step = self.d[start + symbol * SPS];
-            sum += step * reference;
-            magnitude += step.norm();
+            let at = start + symbol * SPS;
+            sum += Complex32::new(self.d_re[at], self.d_im[at]) * reference;
         }
-        (sum, magnitude)
+        sum
     }
 
+    /// Extend the correlation quality over the new samples: for all of them at once, known
+    /// symbol by known symbol, which the compiler turns into vector code.
     fn correlate(&mut self) {
-        for which in 0..3 {
-            for i in self.q[which].len()..self.y.len() {
-                let span = TRAINING_END * SPS + SPS;
-                let value = if i < span {
-                    0.0
-                } else {
-                    let (sum, magnitude) = self.correlation(&self.patterns[which], i);
-                    if magnitude > 0.0 {
-                        sum.norm() / magnitude
+        let span = TRAINING_END * SPS + SPS;
+        for (pattern, q) in self.patterns.iter().zip(&mut self.q) {
+            let end = self.y.len();
+            q.resize(q.len().max(span.min(end)), 0.0);
+            let from = q.len();
+            let count = end - from;
+            if pattern.kind != Kind::Sync && self.base + from as i64 >= self.normal_until {
+                q.resize(end, 0.0);
+                continue;
+            }
+            if count == 0 {
+                continue;
+            }
+            for sum in &mut self.sum {
+                sum.clear();
+                sum.resize(count, 0.0);
+            }
+            let [re, im, magnitude] = &mut self.sum;
+            for (symbol, reference) in &pattern.reference {
+                let at = from - TRAINING_END * SPS + symbol * SPS;
+                let d = self.d_re[at..at + count].iter();
+                let d = d.zip(&self.d_im[at..at + count]);
+                for ((re, im), (x, y)) in re.iter_mut().zip(im.iter_mut()).zip(d) {
+                    *re += x * reference.re - y * reference.im;
+                    *im += x * reference.im + y * reference.re;
+                }
+                for (total, m) in magnitude.iter_mut().zip(&self.m[at..at + count]) {
+                    *total += m;
+                }
+            }
+            q.extend(re.iter().zip(im.iter()).zip(magnitude.iter()).map(
+                |((re, im), magnitude)| {
+                    if *magnitude > 0.0 {
+                        (re * re + im * im).sqrt() / magnitude
                     } else {
                         0.0
                     }
-                };
-                self.q[which].push(value);
-            }
+                },
+            ));
         }
     }
 
@@ -249,6 +358,9 @@ impl Scanner {
                     continue;
                 }
                 if let Some(burst) = self.demodulate(pattern, i) {
+                    if burst.kind == Kind::Sync && is_direct_mode(&burst) {
+                        self.normal_until = burst.t0 + NORMAL_SEARCH;
+                    }
                     out.push(burst);
                 }
             }
@@ -262,11 +374,18 @@ impl Scanner {
         // The correlation says where the burst is to within a few samples; the symbol rate
         // line of its envelope (Oerder and Meyr, over all 235 symbols) gives the sampling
         // instant much better.
-        let mut line = Complex32::new(0.0, 0.0);
-        for n in 0..SYMBOLS * SPS {
-            let phase = TAU * (n % SPS) as f32 / SPS as f32;
-            line += Complex32::from_polar(self.y[start + n].norm_sqr(), -phase);
+        // Summed per sample phase first: only eight rotations are needed, not one per sample.
+        let mut envelope = [0.0f32; SPS];
+        for symbol in self.y[start..start + SYMBOLS * SPS].as_chunks::<SPS>().0 {
+            for (sum, sample) in envelope.iter_mut().zip(symbol) {
+                *sum += sample.norm_sqr();
+            }
         }
+        let line: Complex32 = envelope
+            .iter()
+            .enumerate()
+            .map(|(n, &power)| Complex32::from_polar(power, -TAU * n as f32 / SPS as f32))
+            .sum();
         let half = SPS as f32 / 2.0;
         let shift = (-line.arg() / TAU * SPS as f32 + half).rem_euclid(SPS as f32) - half;
         let at = |k: usize| {
@@ -283,7 +402,7 @@ impl Scanner {
                 (now * before.conj(), now.norm())
             })
             .collect();
-        let (sum, _) = self.correlation(pattern, i);
+        let sum = self.correlation(pattern, i);
         let mut offset = sum.arg();
         // One decision-directed pass over the whole burst refines the offset.
         let mut fine = Complex32::new(0.0, 0.0);
@@ -343,7 +462,9 @@ impl Scanner {
             return;
         }
         self.y.drain(..drop);
-        self.d.drain(..drop);
+        self.d_re.drain(..drop);
+        self.d_im.drain(..drop);
+        self.m.drain(..drop);
         for q in &mut self.q {
             q.drain(..drop);
         }

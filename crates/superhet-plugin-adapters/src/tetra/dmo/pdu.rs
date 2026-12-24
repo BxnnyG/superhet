@@ -166,6 +166,10 @@ pub fn parse_sch_s(bits: &[u8]) -> Option<Sch> {
             // link flag and channel usage precede the channel state in both layouts.
             r.skip(15)?;
             let state = r.take(2)? as u8;
+            // Sent by managed direct mode (EN 300 396-10) with another layout.
+            if comm == Comm::Direct {
+                return None;
+            }
             Some(Sch::Presence { comm, state })
         }
         _ => None,
@@ -436,16 +440,51 @@ pub fn reservation_time(body: &[u8]) -> Option<u8> {
     Some(r.take(6)? as u8)
 }
 
-/// DM-RELEASE (table 37): the release cause (clause 9.7.15).
+/// DM-DISCONNECT (table 34): why the called party refuses (clause 9.7.7).
+#[must_use]
+pub fn disconnect_cause(body: &[u8]) -> Option<&'static str> {
+    Some(match Bits::new(body).take(4)? {
+        1 => "called party does not support end-to-end encryption",
+        2 => "called party does not support the service",
+        3 => "called party rejected",
+        4 => "static cipher key failure",
+        5 => "called party rejected, link quality too low",
+        6 => "called party requires end-to-end encryption",
+        7 => "security parameter mismatch",
+        _ => "cause not defined",
+    })
+}
+
+/// DM-RELEASE (table 37): the release cause (clause 9.7.15, with the values of EN 300 396-4
+/// table 4 and EN 300 396-5 table 29) and its extension (9.7.15A, 396-5 table 30).
 #[must_use]
 pub fn release_cause(body: &[u8]) -> Option<&'static str> {
-    Some(match Bits::new(body).take(4)? {
+    let mut r = Bits::new(body);
+    Some(match r.take(4)? {
         1 => "pre-emption",
         2 => "released by user",
         3 => "unacceptable service",
         4 => "called party not reachable",
         5 => "called party rejected",
         6 => "pre-emption by gateway",
+        7 => "link to repeater not established or failed",
+        8 => "link to gateway failed",
+        9 => "rejected by gateway",
+        10 => "rejected by the network",
+        11 => "trunked mode call set-up failed",
+        12 => "trunked mode resource lost or call timer expired",
+        13 => "transmit authorisation lost",
+        14 => "called party is under the same gateway",
+        15 => match r.take(5)? {
+            0 => "channel occupied by other users",
+            1 => "security parameter mismatch",
+            2 => "called party busy",
+            3 => "unknown TETRA identity",
+            4 => "unknown external identity",
+            5 => "called party does not support encryption",
+            6 => "called party requires encryption",
+            _ => "cause not defined",
+        },
         _ => "cause not defined",
     })
 }
@@ -464,4 +503,41 @@ pub fn info_calling_party(body: &[u8]) -> Option<(u32, u32)> {
 #[must_use]
 pub fn gateway_subtype(body: &[u8]) -> Option<u8> {
     Bits::new(body).take(5).map(|v| v as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_causes_of_all_three_parts() {
+        let cause = |bits: &str| {
+            let bits: Vec<u8> = bits.bytes().map(|b| b - b'0').collect();
+            release_cause(&bits)
+        };
+        assert_eq!(cause("0010"), Some("released by user"));
+        assert_eq!(
+            cause("0111"),
+            Some("link to repeater not established or failed")
+        );
+        assert_eq!(cause("1000"), Some("link to gateway failed"));
+        assert_eq!(
+            cause("1110"),
+            Some("called party is under the same gateway")
+        );
+        assert_eq!(cause("111100000"), Some("channel occupied by other users"));
+        assert_eq!(cause("111100010"), Some("called party busy"));
+        assert_eq!(cause("1111"), None);
+    }
+
+    #[test]
+    fn a_presence_signal_of_communication_type_00_is_ignored() {
+        let sch_s = |comm: [u8; 2]| {
+            let mut bits = vec![1, 1, 0, 0, 0, 1, comm[0], comm[1]];
+            bits.resize(60, 0);
+            parse_sch_s(&bits)
+        };
+        assert!(sch_s([0, 0]).is_none());
+        assert!(matches!(sch_s([0, 1]), Some(Sch::Presence { .. })));
+    }
 }

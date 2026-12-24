@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::tetra::call::{Emit, SYNC_LOST_MS, Voice};
 use crate::tetra::phy::SAMPLE_RATE;
 use burst::{Burst, FRAME, Kind};
-use call::{Context, Timing, Tracker};
+use call::{Context, TIMING_TOLERANCE, Timing, Tracker};
 use pdu::{Encryption, Normal, Sch, Signalling};
 
 /// Bit ranges of the burst blocks (tables 15 and 16), zero based.
@@ -41,7 +41,14 @@ struct Fragments {
     colour: u32,
     remaining: u8,
     /// Position of the synchronisation burst or last fragment.
-    at: i64,
+    /// Frames from `timing` to the one whose slot 1 brings the next fragment.
+    frames: u32,
+}
+
+/// The next frame after `frames` from frame `fnr` that may carry a fragment (not frame 18).
+fn next_frame(fnr: u8, frames: u32) -> u32 {
+    let next = frames + 1;
+    next + u32::from((u32::from(fnr) - 1 + next) % 18 == 17)
 }
 
 /// Everything above the bursts. The samples go through a [`Scanner`] first, which the caller
@@ -167,10 +174,11 @@ impl Receiver {
                     (Some(network), Some(source)) => Some(Fragments {
                         colour: coding::colour_code(network, source),
                         remaining: signalling.slots,
+                        // The repetitions of the first part end with countdown zero.
+                        frames: next_frame(timing.fnr, u32::from(signalling.countdown)),
                         header: signalling,
                         context,
                         timing,
-                        at: burst.t0,
                     }),
                     _ => None,
                 };
@@ -213,21 +221,24 @@ impl Receiver {
         let Some(pending) = self.fragments.as_mut() else {
             return false;
         };
-        if burst.t0 - pending.at > 3 * 18 * FRAME {
+        let expected = pending.timing.slot1 + i64::from(pending.frames) * FRAME;
+        if burst.t0 < expected - TIMING_TOLERANCE {
+            return false;
+        }
+        // Every frame's slot 1 but frame 18 must bring the next fragment: one that was missed
+        // or does not decode loses the message (clause 8.5.4.2).
+        let type1 = (burst.t0 <= expected + TIMING_TOLERANCE)
+            .then(|| coding::decode(coding::SCH_F, bits, pending.colour))
+            .flatten();
+        let Some(type1) = type1 else {
             self.fragments = None;
-            return false;
-        }
-        if pending.timing.traffic_frame(burst.t0).is_none() {
-            return false;
-        }
-        let Some(type1) = coding::decode(coding::SCH_F, bits, pending.colour) else {
             return false;
         };
         match pdu::parse_normal(&type1, pending.context.comm) {
             Some(Normal::Fragment { end, data }) => {
                 pending.header.body.extend(data);
                 pending.remaining = pending.remaining.saturating_sub(1);
-                pending.at = burst.t0;
+                pending.frames = next_frame(pending.timing.fnr, pending.frames);
                 if end && let Some(done) = self.fragments.take() {
                     out.emits.extend(self.tracker.signalling(
                         &done.header,

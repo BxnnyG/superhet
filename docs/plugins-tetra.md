@@ -67,7 +67,8 @@ in `docs/tetra-dmo-notes.md`). Tune a receiver to the DMO frequency and start th
 - **Operation:** radio to radio, through a repeater (type 1A on one frequency; of a two-frequency
   repeater or gateway you hear the frequency you tuned), and through a gateway.
 - **Calls:** `tetra.call.start` / `tetra.call.end` with `mode: "dmo"`, `via` (`direct`, `repeater`,
-  `gateway`), `repeater_address` / `gateway_address`, `src`, `dst`, `talker`, `call_type` (`group`,
+  `gateway`), `repeater_address` / `gateway_address`, `src`, `dst`, `talker` (absent while a new
+  master uses a pseudo SSI and DM-INFO has not named it), `call_type` (`group`,
   `individual`), `mcc`, `mnc`, `encrypted`, `end_to_end`; `cid` and `usage` do not exist in DMO. A call
   lasts over the changeovers of a conversation and ends on release, end of the reservation, or
   `lost` after 4 s of silence. A call joined in the middle starts at the next occupation message
@@ -87,6 +88,11 @@ in `docs/tetra-dmo-notes.md`). Tune a receiver to the DMO frequency and start th
   Es/N0 8 dB, 55 at 6 dB, 6 at 4 dB; offsets up to plus/minus 1.5 kHz and any timing; raw speech bit
   error rate (before the codec's correction) 3.5 % at 8 dB, 1.1 % at 10 dB, 0.15 % at 12 dB. No false
   decode in 60 s of pure noise. Fading, phase noise and real transmitters were **not** tested.
+- **CPU:** the adapter's own share, measured on the same IQ (white noise, one core of a desktop x86
+  under load): `tmo` 1.9 %, `auto` 2.5 % while no direct mode signal is there (about a third more;
+  `tetra-rx`, which runs in both, is not in these numbers). While direct mode is received the normal
+  burst search adds to it (about 1 % of a core). `cargo test --release --test tetra_dmo cpu --
+  --ignored --nocapture` prints it.
 - **Not reported:** circuit mode data calls' content, packet data, SDS-TL delivery reports, gateway
   registration.
 
