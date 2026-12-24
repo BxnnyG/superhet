@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use superhet_plugin_adapters::tetra::call::{Emit, Tracker, Voice};
-use superhet_plugin_adapters::tetra::tetmon::{Message, parse_datagram, parse_sysinfo_line};
-use superhet_plugin_protocol::Package;
+use superhet_plugin_adapters::tetra::tetmon::{Console, Message, parse_datagram};
+use superhet_plugin_protocol::{ConfigValidator, Package};
 
 const START_UNIX_MS: u64 = 1_700_000_000_000;
 
@@ -27,8 +27,14 @@ fn dir() -> PathBuf {
 fn replay(name: &str, mute_encrypted: bool) -> Vec<Value> {
     let text = std::fs::read_to_string(dir().join(name)).expect("transcript");
     let mut tracker = Tracker::new(mute_encrypted);
+    let schema = ConfigValidator::new(
+        &serde_json::from_str(include_str!("../../../plugins/tetra/schema/status.json"))
+            .expect("status schema json"),
+    )
+    .expect("status schema");
     let mut events = Vec::new();
     let mut now = 1000u64;
+    let mut console_reader = Console::default();
     let mut push = |emits: Vec<Emit>| {
         for emit in emits {
             events.push(json!({"v": 1, "type": emit.kind, "data": emit.data}));
@@ -45,8 +51,8 @@ fn replay(name: &str, mute_encrypted: bool) -> Vec<Value> {
         }
         now += 100;
         if let Some(console) = line.strip_prefix("console:") {
-            if let Some(info) = parse_sysinfo_line(console.trim()) {
-                push(tracker.sysinfo(info, now));
+            for line in console_reader.line(console.trim()) {
+                push(tracker.console(line, now, START_UNIX_MS + now));
             }
         } else if let Some(usage) = line.strip_prefix("TRA ") {
             let usage: u32 = usage.trim().parse().expect("usage marker");
@@ -60,6 +66,10 @@ fn replay(name: &str, mute_encrypted: bool) -> Vec<Value> {
             push(tracker.message(message, now, START_UNIX_MS + now));
         }
     }
+    let status = tracker.status(&json!({}), &json!({}), Some(100));
+    schema
+        .check(&status)
+        .unwrap_or_else(|issue| panic!("{name}: {issue:?}\n{status}"));
     push(tracker.tick(now + 30_000));
     events
 }
@@ -126,6 +136,11 @@ fn an_encrypted_call_is_flagged_and_its_voice_withheld() {
         .find(|e| e["type"] == "tetra.call.end")
         .expect("call end");
     assert!(end["data"]["audio_ms"].as_u64().is_some_and(|ms| ms > 0));
+}
+
+#[test]
+fn everything_the_console_and_the_datagrams_say_about_a_cell() {
+    check("cell-view");
 }
 
 #[test]

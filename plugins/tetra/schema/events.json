@@ -21,8 +21,18 @@
         "gateway_address": { "$ref": "#/$defs/via_address" },
         "mcc": { "description": "Mobile country code of the direct mode call.", "type": "integer", "minimum": 0, "maximum": 1023 },
         "mnc": { "description": "Mobile network code of the direct mode call.", "type": "integer", "minimum": 0, "maximum": 16383 },
-        "call_type": { "description": "Direct mode only.", "enum": ["group", "individual"] },
-        "end_to_end": { "description": "Direct mode: the set-up announces end-to-end encryption.", "type": "boolean" },
+        "call_type": { "description": "Kind of call the set-up announced. Direct mode knows group and individual only.", "enum": ["group", "individual", "acknowledged-group", "broadcast"] },
+        "end_to_end": { "description": "The set-up announces end-to-end encryption.", "type": "boolean" },
+        "priority": { "description": "Call priority of the set-up (15: emergency); absent when not defined.", "type": "integer", "minimum": 1, "maximum": 15 },
+        "duplex": { "type": "boolean" },
+        "encryption_mode": { "description": "Encryption mode of the MAC header (1..3).", "type": "integer", "minimum": 1, "maximum": 3 },
+        "call_owner": { "description": "D-CONNECT: the addressed party owns the call.", "type": "boolean" },
+        "tx_grant": { "description": "Last transmission grant: 0 granted, 1 not granted, 2 queued, 3 granted to another.", "type": "integer", "minimum": 0, "maximum": 3 },
+        "tx_request_allowed": { "type": "boolean" },
+        "encryption_control": { "description": "Encryption control bit of D-TX GRANTED, as sent.", "type": "integer", "minimum": 0, "maximum": 1 },
+        "notification": { "description": "Notification indicator of the last call PDU that had one.", "type": "integer", "minimum": 1, "maximum": 63 },
+        "carrier_hz": { "description": "Downlink carrier of the channel allocation.", "type": "integer", "minimum": 1 },
+        "slots": { "description": "Timeslots of the channel allocation.", "type": "array", "maxItems": 4, "items": { "type": "integer", "minimum": 1, "maximum": 4 } },
         "talker": { "description": "Party that last got the right to transmit; absent in direct mode while it is known only by a pseudo SSI.", "$ref": "#/$defs/ssi" },
         "encrypted": { "description": "Air interface (or, in direct mode, end-to-end) encryption was announced for the call. Nothing is decrypted.", "type": "boolean" }
       },
@@ -44,7 +54,9 @@
             "ul_hz": { "type": "integer", "minimum": 1 },
             "encryption": { "description": "What the system information announces: no air interface encryption, or it is on (class 2 / 3), or not known yet.", "enum": ["unknown", "none", "air-interface"] },
             "encrypted_traffic_seen": { "description": "A PDU with an encryption mode other than clear was seen on this cell.", "type": "boolean" },
-            "services": { "description": "Service details of the BS, named.", "type": "array", "items": { "type": "string" } }
+            "services": { "description": "Service details of the BS, named.", "type": "array", "items": { "type": "string" } },
+            "encryption_modes": { "description": "MAC encryption modes other than clear seen on this cell.", "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } },
+            "cck_id": { "description": "Common cipher key identifier the system information broadcasts.", "type": "integer", "minimum": 0, "maximum": 65535 }
           },
           "required": ["mcc", "mnc", "cc", "encryption", "encrypted_traffic_seen"]
         }
@@ -61,7 +73,8 @@
             "ul_hz": { "type": "integer", "minimum": 1 },
             "mcc": { "type": "integer", "minimum": 0, "maximum": 1023 },
             "mnc": { "type": "integer", "minimum": 0, "maximum": 16383 },
-            "la": { "type": "integer", "minimum": 0, "maximum": 16383 }
+            "la": { "type": "integer", "minimum": 0, "maximum": 16383 },
+            "cell_id": { "description": "The serving cell's number for this neighbour.", "type": "integer", "minimum": 0, "maximum": 31 }
           },
           "required": ["dl_hz"]
         }
@@ -104,6 +117,9 @@
             "protocol": { "description": "Protocol identifier as the decoder printed it.", "type": "string" },
             "text": { "description": "Text of a text message.", "type": "string" },
             "info": { "description": "One-line description of the message.", "type": "string", "maxLength": 300 },
+            "lat": { "description": "Latitude of a location report.", "type": "number", "minimum": -90, "maximum": 90 },
+            "lon": { "description": "Longitude of a location report.", "type": "number", "minimum": -180, "maximum": 180 },
+            "speed_kmh": { "type": "number", "minimum": 0 },
             "encrypted": { "description": "Direct mode: the content is encrypted and not interpreted.", "type": "boolean" },
             "mode": { "$ref": "#/$defs/mode" },
             "via": { "$ref": "#/$defs/via" },
