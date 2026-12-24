@@ -341,6 +341,15 @@ test("digital voice, TETRA and DRM can be started from the Digital mode", async 
     await expect(notice).toBeHidden();
     await expect.poll(running, { timeout: 20_000 }).toContain(id);
     await expect(dock).toContainText("Running", { timeout: 30_000 });
+    if (label === "TETRA") {
+      const air = page.getByRole("combobox", { name: "TETRA air interface" });
+      for (const mode of ["TMO", "DMO"]) {
+        await air.selectOption({ label: mode });
+        await expect(air).toHaveValue(mode.toLowerCase());
+        await expect(air).toBeEnabled();
+        await expect(dock).toContainText("Running", { timeout: 30_000 });
+      }
+    }
     await select.selectOption({ label: "Analog" });
     await expect.poll(running, { timeout: 20_000 }).not.toContain(id);
   }
