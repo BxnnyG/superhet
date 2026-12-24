@@ -316,3 +316,32 @@ test("the Digital mode starts POCSAG, shows its output, applies settings live an
   await expect(dock).toBeHidden({ timeout: 20_000 });
   await expect.poll(async () => (await pocsagInstances()).length).toBe(0);
 });
+
+// Their tools are not part of the test stack: the plugins stay up and say so. What counts here is
+// that the select offers them and that they start.
+test("digital voice, TETRA and DRM can be started from the Digital mode", async () => {
+  const running = () =>
+    page.evaluate(async () => {
+      const body = (await (await fetch("/api/v1/plugin-instances")).json()) as {
+        instances: { plugin_id: string }[];
+      };
+      return body.instances.map((i) => i.plugin_id);
+    });
+  const select = page.getByRole("combobox", { name: "Digital mode" });
+  const dock = page.getByTestId("digital-dock");
+  for (const [label, id] of [
+    ["DMR", "org.superhet.decoder.dsd"],
+    ["TETRA", "org.superhet.decoder.tetra"],
+    ["DRM", "org.superhet.decoder.drm"],
+  ] as const) {
+    await select.selectOption({ label });
+    const notice = page.getByRole("dialog", { name: `Start ${label}` });
+    await notice.getByRole("switch").click();
+    await notice.getByRole("button", { name: `Start ${label}` }).click();
+    await expect(notice).toBeHidden();
+    await expect.poll(running, { timeout: 20_000 }).toContain(id);
+    await expect(dock).toContainText("Running", { timeout: 30_000 });
+    await select.selectOption({ label: "Analog" });
+    await expect.poll(running, { timeout: 20_000 }).not.toContain(id);
+  }
+});

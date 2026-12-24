@@ -43,9 +43,17 @@ function readOpen(): boolean {
   }
 }
 
-/** Plugins an operator can start from here: decoders run by the host as a plain process. */
+/**
+ * Plugins an operator can start from here: decoders the host runs as a process, whatever their
+ * transport. The framed ones that take over the device (ADS-B, DAB+) are started from their own
+ * tabs, which tune it as well.
+ */
 export function startable(p: PluginManifest): boolean {
-  return p.type === "decoder" && p.runtimeKind === "process" && p.transport === "simple";
+  return (
+    p.type === "decoder" &&
+    p.runtimeKind === "process" &&
+    !(p.transport === "framed" && p.device.exclusive)
+  );
 }
 
 /**

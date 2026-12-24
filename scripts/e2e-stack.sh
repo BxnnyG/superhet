@@ -46,7 +46,7 @@ trap cleanup EXIT INT TERM
 
 # The bundled plugins as the image has them: copies of the first-party plugin directories.
 mkdir -p "$work/bundled" "$work/plugins"
-for name in pocsag aprs rtl433 dab adsb ais; do cp -r "plugins/$name" "$work/bundled/$name"; done
+for name in pocsag aprs rtl433 dab adsb ais dsd tetra drm; do cp -r "plugins/$name" "$work/bundled/$name"; done
 
 # The DAB plugin runs the real adapter against a stand-in welle-cli (python3): blocks 5C and 6A
 # carry the "DR Deutschland" ensemble, a tone plays as audio, the slide is a tiny PNG.
