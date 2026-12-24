@@ -12,6 +12,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use superhet_bus::audit::Outcome;
+use superhet_db::oidc::IdentityInfo;
 use superhet_db::users::{Created, Guarded, InviteInfo, Role, UserInfo};
 
 use super::{AdminState, bad, conflict, not_found};
@@ -33,7 +34,21 @@ fn parse_role(value: &str) -> Result<Role, Response> {
     Role::parse(value).ok_or_else(|| bad("role must be admin, operator or listener"))
 }
 
-fn user_json(user: &UserInfo, sessions: usize) -> Value {
+fn user_json(user: &UserInfo, sessions: usize, identities: &[IdentityInfo]) -> Value {
+    let identities: Vec<Value> = identities
+        .iter()
+        .filter(|i| i.user_id == user.id)
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "issuer": i.issuer,
+                "subject": i.subject,
+                "email": i.email,
+                "linked_at_ms": i.linked_at_ms,
+                "last_login_ms": i.last_login_ms,
+            })
+        })
+        .collect();
     json!({
         "id": user.id,
         "username": user.username,
@@ -44,6 +59,7 @@ fn user_json(user: &UserInfo, sessions: usize) -> Value {
         "last_login_ms": user.last_login_ms,
         "email": user.email,
         "oidc": user.oidc,
+        "identities": identities,
         "sessions": sessions,
     })
 }
@@ -90,9 +106,15 @@ async fn list_inner(state: &AdminState) -> Reply {
     let sessions = superhet_db::users::list_sessions(db, None)
         .await
         .map_err(db_failed)?;
+    let identities = superhet_db::oidc::list_identities(db, None)
+        .await
+        .map_err(db_failed)?;
     let rows: Vec<Value> = users
         .iter()
-        .map(|u| user_json(u, sessions.iter().filter(|s| s.user_id == u.id).count()))
+        .map(|u| {
+            let count = sessions.iter().filter(|s| s.user_id == u.id).count();
+            user_json(u, count, &identities)
+        })
         .collect();
     Ok(json_reply(StatusCode::OK, &json!({"users": rows})))
 }
@@ -111,9 +133,12 @@ async fn get_inner(state: &AdminState, id: &str) -> Reply {
     let sessions = superhet_db::users::list_sessions(db, Some(id))
         .await
         .map_err(db_failed)?;
+    let identities = superhet_db::oidc::list_identities(db, Some(id))
+        .await
+        .map_err(db_failed)?;
     Ok(json_reply(
         StatusCode::OK,
-        &json!({"user": user_json(&user, sessions.len())}),
+        &json!({"user": user_json(&user, sessions.len(), &identities)}),
     ))
 }
 
@@ -187,7 +212,7 @@ async fn create_inner(
         .await
         .map_err(db_failed)?
         .ok_or_else(internal)?;
-    let mut reply = json!({"user": user_json(&user, 0)});
+    let mut reply = json!({"user": user_json(&user, 0, &[])});
     if generated {
         reply["password"] = Value::String(plain);
     }
@@ -369,9 +394,12 @@ async fn update_inner(
     let sessions = superhet_db::users::list_sessions(db, Some(id))
         .await
         .map_err(db_failed)?;
+    let identities = superhet_db::oidc::list_identities(db, Some(id))
+        .await
+        .map_err(db_failed)?;
     Ok(json_reply(
         StatusCode::OK,
-        &json!({"user": user_json(&user, sessions.len())}),
+        &json!({"user": user_json(&user, sessions.len(), &identities)}),
     ))
 }
 
@@ -433,6 +461,9 @@ async fn remove_inner(state: &AdminState, me: &Principal, id: &str, headers: &He
 #[serde(deny_unknown_fields)]
 struct ResetBody {
     password: Option<String>,
+    /// Also remove the account's single sign-on identities.
+    #[serde(default)]
+    disconnect_sso: bool,
 }
 
 pub(super) async fn reset_password(
@@ -456,7 +487,10 @@ async fn reset_inner(
     let db = state.auth.db()?;
     let id = parse_id(id)?;
     let req: ResetBody = if body.is_empty() {
-        ResetBody { password: None }
+        ResetBody {
+            password: None,
+            disconnect_sso: false,
+        }
     } else {
         parse_json(headers, body)?
     };
@@ -474,11 +508,22 @@ async fn reset_inner(
     password::validate_password(&plain).map_err(invalid)?;
     let phc = state.auth.hash_password(plain.clone()).await?;
     kick_user(state, id).await?;
-    if !superhet_db::users::reset_password(db, id, &phc, true)
+    let removed = superhet_db::users::reset_password(db, id, &phc, true, req.disconnect_sso)
         .await
         .map_err(db_failed)?
-    {
-        return Err(not_found());
+        .ok_or_else(not_found)?;
+    for (issuer, subject) in &removed {
+        state
+            .auth
+            .audit()
+            .log(
+                &me.who(),
+                "auth.oidc_unlink",
+                Some(&user.username),
+                Outcome::Ok,
+                json!({"issuer": issuer, "subject": subject, "by": "admin"}),
+            )
+            .await;
     }
     state
         .auth
@@ -488,7 +533,11 @@ async fn reset_inner(
             "user.password_reset",
             Some(&user.username),
             Outcome::Ok,
-            json!({"generated": generated}),
+            json!({
+                "generated": generated,
+                "disconnect_sso": req.disconnect_sso,
+                "disconnected": removed.len(),
+            }),
         )
         .await;
     if generated {

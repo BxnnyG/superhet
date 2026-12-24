@@ -1,3 +1,5 @@
+import { toasts } from "../ui/toast";
+import { takeSsoResult } from "./ssoResult";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useClientReport } from "../clientreport/useClientReport";
 import { setLockIdentity } from "../state/locks";
@@ -15,6 +17,7 @@ import {
   type GuestInfo,
   type GuestLimits,
   type LoginOptions,
+  oidcErrorMessage,
 } from "./api";
 import { AuthContext, type AuthContextValue } from "./context";
 import { ForcedPasswordPage } from "./ForcedPasswordPage";
@@ -204,6 +207,7 @@ export function AuthGate({ children, client = defaultClient }: Props) {
       kind: permissions.kind,
       permissions,
       client,
+      sso: st.oidc !== null,
       signOut,
     };
   }, [state, client, signOut]);
@@ -212,6 +216,22 @@ export function AuthGate({ children, client = defaultClient }: Props) {
     state.kind === "app" ? (state.status.clientReport ?? null) : null,
     state.kind === "app" ? `${state.status.kind}:${state.status.userId ?? ""}` : null,
   );
+  // Back from connecting a single sign-on identity: say how it went.
+  const inApp = state.kind === "app";
+  useEffect(() => {
+    if (!inApp) return;
+    const result = takeSsoResult();
+    if (!result) return;
+    toasts.push(
+      result.error === null
+        ? { tone: "success", title: "Single sign-on connected" }
+        : {
+            tone: "danger",
+            title: "Single sign-on was not connected",
+            body: oidcErrorMessage(result.error),
+          },
+    );
+  }, [inApp]);
   const holder = ctx?.permissions.holderId;
   useEffect(() => {
     setLockIdentity(ctx === null ? undefined : holder);

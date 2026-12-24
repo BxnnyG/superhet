@@ -91,6 +91,20 @@ pub(crate) fn guard_origin(auth: &AuthState, headers: &HeaderMap) -> Result<(), 
     }
 }
 
+/// [`guard_origin`] for routes only a browser has a reason to call: here a missing `Origin` is
+/// refused as well.
+pub(crate) fn require_origin(auth: &AuthState, headers: &HeaderMap) -> Result<(), Response> {
+    if headers.contains_key(header::ORIGIN) {
+        guard_origin(auth, headers)
+    } else {
+        Err(error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            Some("origin not allowed"),
+        ))
+    }
+}
+
 pub(crate) fn parse_json<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &Bytes,
@@ -223,19 +237,21 @@ async fn start_session_with(
             let who = (client.user_agent.as_deref(), ip.as_deref(), peer.as_deref());
             superhet_db::oidc::create_session(db, &id, user_id, who, oidc).await
         }
-        None => {
-            superhet_db::auth::create_session_from(
-                db,
-                &id,
-                user_id,
-                client.user_agent.as_deref(),
-                ip.as_deref(),
-                peer.as_deref(),
-            )
-            .await
-        }
+        None => superhet_db::auth::create_session_from(
+            db,
+            &id,
+            user_id,
+            client.user_agent.as_deref(),
+            ip.as_deref(),
+            peer.as_deref(),
+        )
+        .await
+        .map(|()| true),
     };
-    stored.map_err(db_failed)?;
+    if !stored.map_err(db_failed)? {
+        // The identity was unlinked while the login was on its way.
+        return Err(error(StatusCode::CONFLICT, "unavailable", None));
+    }
     Ok(token::session_cookie(&raw, client.secure))
 }
 

@@ -23,7 +23,7 @@ async fn view(state: &AdminState) -> Result<Value, Response> {
     let (settings, source) = auth.oidc_settings().await;
     let env = &auth.oidc().env;
     let oidc_admin = match auth.db() {
-        Ok(db) => superhet_db::oidc::has_active_oidc_admin(db)
+        Ok(db) => superhet_db::oidc::has_active_oidc_admin(db, &settings.issuer)
             .await
             .map_err(db_failed)?,
         Err(_) => false,
@@ -143,7 +143,7 @@ async fn put_inner(
     // Password logins may only go away while somebody can still sign in as admin through OIDC.
     let switching_off = new.enabled && !new.local_login;
     if switching_off
-        && !superhet_db::oidc::has_active_oidc_admin(db)
+        && !superhet_db::oidc::has_active_oidc_admin(db, &new.issuer)
             .await
             .map_err(db_failed)?
     {

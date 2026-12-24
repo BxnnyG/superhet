@@ -54,6 +54,7 @@ describe("users and invites", () => {
         sessions: 2,
         email: null,
         oidc: false,
+        identities: [],
       },
     ]);
   });

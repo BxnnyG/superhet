@@ -348,9 +348,10 @@ async fn password_reset_revokes_sessions_and_change_clears_the_flag() {
         .await
         .expect("s");
     assert!(
-        users::reset_password(&db.pool, admin, "new", true)
+        users::reset_password(&db.pool, admin, "new", true, false)
             .await
             .expect("reset")
+            .is_some()
     );
     assert!(
         users::list_sessions(&db.pool, None)
@@ -372,9 +373,10 @@ async fn password_reset_revokes_sessions_and_change_clears_the_flag() {
         .expect("u");
     assert!(!user.must_change_password);
     assert!(
-        !users::reset_password(&db.pool, 4242, "x", false)
+        users::reset_password(&db.pool, 4242, "x", false, false)
             .await
             .expect("reset")
+            .is_none()
     );
     db.drop().await;
 }

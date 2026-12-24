@@ -117,14 +117,16 @@ test("pause, resume, skip and lock out from the tab, stop from the keyboard", as
 
   // Locking out the held channel lets the scan go on; the neighbouring channel of the same carrier
   // may take over, so lock out until nothing is held.
+  const lock = page.getByRole("button", { name: /^Lock out/ });
+  // Disabled while the resume request is under way.
+  await expect(lock).toBeEnabled({ timeout: 15_000 });
   for (let i = 0; i < 3; i++) {
-    const lock = page.getByRole("button", { name: /^Lock out/ });
     if (!(await lock.isEnabled())) break;
     await lock.click();
     await expect.poll(async () => (await scannerState()).state).not.toBe("none");
     await page.waitForTimeout(700);
   }
-  await page.getByRole("button", { name: /Locked out \(\d+\)/ }).click();
+  await page.getByRole("button", { name: /Locked out \([1-9]\d*\)/ }).click();
   await expect(page.getByRole("button", { name: /×$/ }).first()).toBeVisible();
   await page.getByRole("button", { name: "Clear all" }).click();
 

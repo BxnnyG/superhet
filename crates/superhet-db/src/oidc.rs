@@ -130,6 +130,62 @@ pub async fn link(
     }
 }
 
+/// Attach an identity for the session that asked for it. The account and the session stay locked
+/// until the link is stored, so a sign-out, a disable or a password reset either happens first
+/// (`None`: nothing is linked) or waits for the link.
+///
+/// # Errors
+/// Fails if a query fails for any reason other than a uniqueness conflict.
+pub async fn link_from_session(
+    pool: &PgPool,
+    user_id: i64,
+    session: &[u8],
+    issuer: &str,
+    subject: &str,
+    email: Option<&str>,
+) -> Result<Option<Linked>, Error> {
+    let mut tx = pool.begin().await?;
+    // The account first, its session second: the order disabling and resetting lock them in.
+    let account: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM superhet.users WHERE id = $1 AND disabled_at IS NULL \
+         AND NOT must_change_password FOR SHARE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if account.is_none() {
+        return Ok(None);
+    }
+    let alive: Option<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM superhet.sessions WHERE id = $1 AND user_id = $2 FOR SHARE",
+    )
+    .bind(session)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if alive.is_none() {
+        return Ok(None);
+    }
+    let result = sqlx::query(
+        "INSERT INTO superhet.oidc_identities (user_id, issuer, subject, email) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(user_id)
+    .bind(issuer)
+    .bind(subject)
+    .bind(email)
+    .execute(&mut *tx)
+    .await;
+    match result {
+        Ok(_) => {
+            tx.commit().await?;
+            Ok(Some(Linked::Done))
+        }
+        Err(err) if is_unique_violation(&err) => Ok(Some(Linked::Conflict)),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// A freshly provisioned account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provisioned {
@@ -234,17 +290,188 @@ pub async fn touch_login(
     Ok(())
 }
 
-/// Whether an enabled admin account is linked to an OIDC identity (the precondition for
-/// switching local logins off).
+/// One linked identity, as shown to its owner and to admins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityInfo {
+    /// Primary key of the link.
+    pub id: i64,
+    /// Owning account.
+    pub user_id: i64,
+    /// Issuer.
+    pub issuer: String,
+    /// The provider's `sub`.
+    pub subject: String,
+    /// Address the provider sent last, if it was verified.
+    pub email: Option<String>,
+    /// Unix milliseconds.
+    pub linked_at_ms: i64,
+    /// Unix milliseconds of the last sign-in through this identity.
+    pub last_login_ms: Option<i64>,
+}
+
+/// The linked identities of one account, or of all accounts.
 ///
 /// # Errors
 /// Fails if the query fails.
-pub async fn has_active_oidc_admin(pool: &PgPool) -> Result<bool, Error> {
+pub async fn list_identities(
+    pool: &PgPool,
+    user_id: Option<i64>,
+) -> Result<Vec<IdentityInfo>, Error> {
+    let rows = sqlx::query(
+        "SELECT id, user_id, issuer, subject, email, \
+         (extract(epoch FROM created_at) * 1000)::bigint AS linked_at_ms, \
+         (extract(epoch FROM last_login_at) * 1000)::bigint AS last_login_ms \
+         FROM superhet.oidc_identities WHERE $1::bigint IS NULL OR user_id = $1 ORDER BY id",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| IdentityInfo {
+            id: r.get("id"),
+            user_id: r.get("user_id"),
+            issuer: r.get("issuer"),
+            subject: r.get("subject"),
+            email: r.get("email"),
+            linked_at_ms: r.get("linked_at_ms"),
+            last_login_ms: r.get("last_login_ms"),
+        })
+        .collect())
+}
+
+/// Result of an admin removing a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unlinked {
+    /// Removed; `ended` are the ids of the SSO sessions that ended with it.
+    Done {
+        /// Issuer of the removed identity.
+        issuer: String,
+        /// Subject of the removed identity.
+        subject: String,
+        /// Session ids.
+        ended: Vec<Vec<u8>>,
+    },
+    /// The account has no such link.
+    NotFound,
+    /// Refused: no enabled admin could sign in afterwards.
+    LastAdmin,
+}
+
+/// Delete the sessions of `user_id` that came from `issuer`.
+async fn end_identity_sessions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    issuer: &str,
+) -> Result<Vec<Vec<u8>>, Error> {
+    Ok(sqlx::query_scalar(
+        "DELETE FROM superhet.sessions WHERE user_id = $1 AND oidc_issuer = $2 RETURNING id",
+    )
+    .bind(user_id)
+    .bind(issuer)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Remove one link of an account and end its SSO sessions, unless that would leave no enabled
+/// admin able to sign in. `sso_issuer` is the issuer people can currently sign in through (`None`
+/// while single sign-on is off). An admin can sign in with an identity at that issuer or with a
+/// password: the password form comes back once no admin has an identity any more.
+///
+/// # Errors
+/// Fails if a query fails.
+pub async fn unlink(
+    pool: &PgPool,
+    user_id: i64,
+    identity_id: i64,
+    sso_issuer: Option<&str>,
+) -> Result<Unlinked, Error> {
+    let mut tx = pool.begin().await?;
+    // The same lock as the last-admin checks in `users`, so concurrent changes are serialised.
+    let admins: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM superhet.users WHERE role = 'admin' AND disabled_at IS NULL \
+         ORDER BY id FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let removed = sqlx::query(
+        "DELETE FROM superhet.oidc_identities WHERE id = $1 AND user_id = $2 \
+         RETURNING issuer, subject",
+    )
+    .bind(identity_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(removed) = removed else {
+        return Ok(Unlinked::NotFound);
+    };
+    if admins.contains(&user_id) {
+        let can_sign_in: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM superhet.users u WHERE u.id = ANY($1) \
+             AND (u.password_hash <> $2 OR EXISTS (SELECT 1 FROM superhet.oidc_identities i \
+                  WHERE i.user_id = u.id AND rtrim(i.issuer, '/') = rtrim($3, '/'))))",
+        )
+        .bind(&admins)
+        .bind(LOCKED_PASSWORD_HASH)
+        .bind(sso_issuer)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !can_sign_in {
+            // Dropping the transaction rolls the delete back.
+            return Ok(Unlinked::LastAdmin);
+        }
+    }
+    let issuer: String = removed.get("issuer");
+    let ended = end_identity_sessions(&mut tx, user_id, &issuer).await?;
+    tx.commit().await?;
+    Ok(Unlinked::Done {
+        subject: removed.get("subject"),
+        issuer,
+        ended,
+    })
+}
+
+/// Remove every link of an account (self-service; the caller has checked that the password
+/// keeps working). All its SSO sessions end, also the one asking if it is one. Returns the
+/// removed `(issuer, subject)` pairs and the ids of the ended sessions.
+///
+/// # Errors
+/// Fails if a query fails.
+pub async fn unlink_own(
+    pool: &PgPool,
+    user_id: i64,
+) -> Result<(Vec<(String, String)>, Vec<Vec<u8>>), Error> {
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query(
+        "DELETE FROM superhet.oidc_identities WHERE user_id = $1 RETURNING issuer, subject",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut removed = Vec::new();
+    let mut ended = Vec::new();
+    for row in rows {
+        let issuer: String = row.get("issuer");
+        ended.extend(end_identity_sessions(&mut tx, user_id, &issuer).await?);
+        removed.push((issuer, row.get("subject")));
+    }
+    tx.commit().await?;
+    Ok((removed, ended))
+}
+
+/// Whether an enabled admin account is linked to an identity at `issuer`, the one people can
+/// sign in through now (the precondition for switching local logins off).
+///
+/// # Errors
+/// Fails if the query fails.
+pub async fn has_active_oidc_admin(pool: &PgPool, issuer: &str) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM superhet.users u WHERE u.role = 'admin' \
          AND u.disabled_at IS NULL \
-         AND EXISTS (SELECT 1 FROM superhet.oidc_identities i WHERE i.user_id = u.id))",
+         AND EXISTS (SELECT 1 FROM superhet.oidc_identities i WHERE i.user_id = u.id \
+                     AND rtrim(i.issuer, '/') = rtrim($1, '/')))",
     )
+    .bind(issuer)
     .fetch_one(pool)
     .await?)
 }
@@ -254,14 +481,19 @@ pub async fn has_active_oidc_admin(pool: &PgPool) -> Result<bool, Error> {
 pub struct SessionOidc<'a> {
     /// Issuer that authenticated the user.
     pub issuer: &'a str,
+    /// The identity that signed in; the session is only stored while it is linked.
+    pub subject: &'a str,
     /// The provider's session id (`sid` claim), if the ID token had one.
     pub sid: Option<&'a str>,
     /// The ID token, kept as `id_token_hint` for the provider logout.
     pub id_token: Option<&'a str>,
 }
 
-/// Store a new session that came from an OIDC login. `client` is user agent, client address and
-/// TCP peer address.
+/// Store a new session that came from an OIDC login, if the identity is still linked to the
+/// account (`false` otherwise). `client` is user agent, client address and TCP peer address.
+///
+/// The link stays locked until the session is stored, so an unlink running at the same time
+/// either prevents the session or ends it.
 ///
 /// # Errors
 /// Fails if the insert fails.
@@ -271,12 +503,19 @@ pub async fn create_session(
     user_id: i64,
     client: (Option<&str>, Option<&str>, Option<&str>),
     oidc: &SessionOidc<'_>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let (user_agent, ip, peer) = client;
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    // The account first, the link second: the order unlinking locks them in.
+    sqlx::query("SELECT 1 FROM superhet.users WHERE id = $1 FOR KEY SHARE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let stored = sqlx::query(
         "INSERT INTO superhet.sessions \
          (id, user_id, user_agent, ip, peer_ip, oidc_issuer, oidc_sid, oidc_id_token) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         SELECT $1, i.user_id, $3, $4, $5, i.issuer, $7, $8 FROM superhet.oidc_identities i \
+         WHERE i.user_id = $2 AND i.issuer = $6 AND i.subject = $9 FOR SHARE",
     )
     .bind(id)
     .bind(user_id)
@@ -286,9 +525,12 @@ pub async fn create_session(
     .bind(oidc.issuer)
     .bind(oidc.sid)
     .bind(oidc.id_token)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .bind(oidc.subject)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(stored > 0)
 }
 
 /// The OIDC part of a session that was just ended.
