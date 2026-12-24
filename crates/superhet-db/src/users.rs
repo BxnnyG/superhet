@@ -273,7 +273,10 @@ pub async fn delete(pool: &PgPool, id: i64) -> Result<Guarded, Error> {
 }
 
 /// Replace a password on behalf of an admin: every session of the user is revoked. With
-/// `must_change` the user has to pick their own password at the next login.
+/// `must_change` the user has to pick their own password at the next login. With
+/// `disconnect_sso` the account's single sign-on identities are removed as well, so that nobody
+/// keeps access through one they connected. Returns the removed `(issuer, subject)` pairs, or
+/// `None` if there is no such user.
 ///
 /// # Errors
 /// Fails if a query fails.
@@ -282,7 +285,8 @@ pub async fn reset_password(
     id: i64,
     password_hash: &str,
     must_change: bool,
-) -> Result<bool, Error> {
+    disconnect_sso: bool,
+) -> Result<Option<Vec<(String, String)>>, Error> {
     let mut tx = pool.begin().await?;
     let changed = sqlx::query(
         "UPDATE superhet.users SET password_hash = $2, must_change_password = $3 WHERE id = $1",
@@ -293,14 +297,30 @@ pub async fn reset_password(
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    if changed > 0 {
-        sqlx::query("DELETE FROM superhet.sessions WHERE user_id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+    if changed == 0 {
+        return Ok(None);
     }
+    // Identities before sessions: a sign-in on its way locks the link until its session is
+    // stored, which the deletion of the sessions then sees.
+    let mut removed = Vec::new();
+    if disconnect_sso {
+        let rows = sqlx::query(
+            "DELETE FROM superhet.oidc_identities WHERE user_id = $1 RETURNING issuer, subject",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        removed = rows
+            .iter()
+            .map(|r| (r.get("issuer"), r.get("subject")))
+            .collect();
+    }
+    sqlx::query("DELETE FROM superhet.sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(changed > 0)
+    Ok(Some(removed))
 }
 
 /// Result of changing an account's email address.

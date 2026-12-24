@@ -66,6 +66,7 @@ struct Inner {
     userinfo: Option<(u16, Value)>,
     /// Number of UserInfo requests received.
     userinfo_requests: u64,
+    userinfo_delay: std::time::Duration,
 }
 
 pub struct MockIdp {
@@ -128,6 +129,7 @@ impl MockIdp {
             last_id_token: None,
             userinfo: None,
             userinfo_requests: 0,
+            userinfo_delay: std::time::Duration::ZERO,
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -146,6 +148,11 @@ impl MockIdp {
     /// set it before the settings are saved).
     pub fn set_userinfo(&self, status: u16, body: Value) {
         self.inner.lock().expect("lock").userinfo = Some((status, body));
+    }
+
+    /// Let UserInfo answers wait, to change things while a login is on its way.
+    pub fn delay_userinfo(&self, delay: std::time::Duration) {
+        self.inner.lock().expect("lock").userinfo_delay = delay;
     }
 
     pub fn userinfo_requests(&self) -> u64 {
@@ -292,8 +299,13 @@ async fn jwks(State(inner): State<Arc<Mutex<Inner>>>) -> Response {
 }
 
 async fn userinfo(State(inner): State<Arc<Mutex<Inner>>>, headers: HeaderMap) -> Response {
-    let mut inner = inner.lock().expect("lock");
-    inner.userinfo_requests += 1;
+    let delay = {
+        let mut inner = inner.lock().expect("lock");
+        inner.userinfo_requests += 1;
+        inner.userinfo_delay
+    };
+    tokio::time::sleep(delay).await;
+    let inner = inner.lock().expect("lock");
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());

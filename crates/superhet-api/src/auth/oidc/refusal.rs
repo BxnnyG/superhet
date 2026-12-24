@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::config::{Identity, OidcSettings};
 use super::link::Denial;
+use crate::auth::token;
 
 /// Longest text kept (parts of it come from the provider).
 const MAX_TEXT: usize = 600;
@@ -54,6 +55,50 @@ pub struct Refusal {
     /// Names (never values) of the claims about the user the provider sent; empty when no token
     /// was accepted.
     pub claims: Vec<String>,
+    /// Random id an admin's request names this refusal by.
+    pub id: String,
+    /// The verified identity that found no account; only for `no_account`.
+    pub identity: Option<RefusedIdentity>,
+}
+
+/// Who was refused, taken from the verified token. An admin may link it to an account.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RefusedIdentity {
+    /// Issuer.
+    pub issuer: String,
+    /// The provider's `sub`.
+    pub subject: String,
+    /// The name the provider sent, for the admin to recognise the person.
+    pub name: Option<String>,
+    /// The address the provider sent.
+    pub email: Option<String>,
+    /// Whether the provider marks the address as verified.
+    pub email_verified: bool,
+}
+
+impl RefusedIdentity {
+    /// From a verified login. `None` if issuer or subject cannot be stored and shown exactly as
+    /// they are (too long, or with control characters).
+    #[must_use]
+    pub fn new(identity: &Identity, token: &Value, userinfo: Option<&Value>) -> Option<Self> {
+        let exact = |raw: &str, max: usize| bounded(raw, max) == raw;
+        if !exact(&identity.issuer, 512) || !exact(&identity.subject, 255) {
+            return None;
+        }
+        let name = ["name", "preferred_username"].iter().find_map(|claim| {
+            [Some(token), userinfo]
+                .into_iter()
+                .flatten()
+                .find_map(|c| c.get(claim)?.as_str().filter(|v| !v.trim().is_empty()))
+        });
+        Some(Self {
+            issuer: identity.issuer.clone(),
+            subject: identity.subject.clone(),
+            name: name.map(|n| bounded(n, 128)),
+            email: identity.email.as_deref().map(|e| bounded(e, 254)),
+            email_verified: identity.email_verified,
+        })
+    }
 }
 
 impl Refusal {
@@ -70,7 +115,17 @@ impl Refusal {
             code,
             message: text(message),
             claims,
+            // Without randomness there is no id to name, so the identity cannot be linked.
+            id: token::generate_token().unwrap_or_default(),
+            identity: None,
         }
+    }
+
+    /// The same refusal, naming who was refused.
+    #[must_use]
+    pub fn about(mut self, identity: Option<RefusedIdentity>) -> Self {
+        self.identity = identity;
+        self
     }
 }
 
@@ -130,6 +185,23 @@ impl LastRefusal {
         }
     }
 
+    /// The identity of the refusal called `id`, if that is still the one shown.
+    #[must_use]
+    pub fn identity_of(&self, id: &str) -> Option<RefusedIdentity> {
+        if id.is_empty() {
+            return None;
+        }
+        self.get().filter(|r| r.id == id)?.identity
+    }
+
+    /// Forget the refusal called `id`, unless another one replaced it meanwhile.
+    pub fn clear_id(&self, id: &str) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|k| k.refusal.id == id) {
+            *slot = None;
+        }
+    }
+
     /// Forget it.
     pub fn clear(&self) {
         self.set(None);
@@ -152,11 +224,18 @@ impl LastRefusal {
 }
 
 /// At most `max` characters of `raw`, without control characters (a NUL cannot be stored in the
-/// audit log) and without the marks that reorder text on screen.
+/// audit log), without the marks that reorder text on screen and without characters that take no
+/// space (two names would look alike).
 fn bounded(raw: &str, max: usize) -> String {
     let mut out: String = raw
         .chars()
         .take(max)
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
+            )
+        })
         .map(|c| match c {
             '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => ' ',
             c if c.is_control() => ' ',
@@ -309,6 +388,14 @@ mod tests {
             groups: groups.iter().map(|g| (*g).to_owned()).collect(),
             username: "anna".into(),
         }
+    }
+
+    #[test]
+    fn characters_without_width_are_removed_and_keep_a_subject_from_being_offered() {
+        assert_eq!(text("An\u{200B}na\u{FEFF} \u{2060}B\u{00AD}."), "Anna B.");
+        let mut id = identity(None, false, &[]);
+        id.subject = "s\u{200D}1".into();
+        assert_eq!(RefusedIdentity::new(&id, &json!({}), None), None);
     }
 
     #[test]

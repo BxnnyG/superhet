@@ -24,8 +24,20 @@ pub struct Pending {
     pub nonce: String,
     /// PKCE code verifier (the challenge went to the provider).
     pub verifier: String,
+    /// Set for an attempt that connects an identity to a signed-in account; `None` for a
+    /// sign-in.
+    pub link: Option<LinkTarget>,
     binding: [u8; 32],
     started: Instant,
+}
+
+/// Who asked for an identity to be connected, and from which session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkTarget {
+    /// The account.
+    pub user_id: i64,
+    /// SHA-256 of the session token the attempt was started with.
+    pub session: [u8; 32],
 }
 
 /// Why an attempt cannot be completed.
@@ -64,6 +76,22 @@ impl PendingStore {
         verifier: String,
         now: Instant,
     ) -> Result<(), FlowError> {
+        self.insert_as(None, state, binding, nonce, verifier, now)
+    }
+
+    /// Like [`PendingStore::insert`] for an attempt that connects an identity to `link`.
+    ///
+    /// # Errors
+    /// [`FlowError::Full`] when [`MAX_PENDING`] live attempts exist.
+    pub fn insert_as(
+        &self,
+        link: Option<LinkTarget>,
+        state: &str,
+        binding: &str,
+        nonce: String,
+        verifier: String,
+        now: Instant,
+    ) -> Result<(), FlowError> {
         let mut map = self.lock();
         if map.len() >= MAX_PENDING {
             map.retain(|_, p| now.saturating_duration_since(p.started) < TTL);
@@ -76,6 +104,7 @@ impl PendingStore {
             Pending {
                 nonce,
                 verifier,
+                link,
                 binding: token::hash_token(binding),
                 started: now,
             },
@@ -110,6 +139,14 @@ impl PendingStore {
             return Err(FlowError::BindingMismatch);
         }
         Ok(pending)
+    }
+
+    /// Whether `state` belongs to a live attempt that connects an identity. Does not use it up.
+    #[must_use]
+    pub fn is_link(&self, state: &str) -> bool {
+        self.lock()
+            .get(&token::hash_token(state))
+            .is_some_and(|p| p.link.is_some())
     }
 
     /// Number of attempts in flight.

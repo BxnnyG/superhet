@@ -22,7 +22,7 @@ use super::client::{OidcError, Provider, Verified};
 use super::config::{self, Identity, OidcSettings, UserInfoNeed};
 use super::flow::{self, FlowError};
 use super::link::{self, Decision, Denial, Facts};
-use super::refusal::{self, Refusal};
+use super::refusal::{self, Refusal, RefusedIdentity};
 use super::userinfo::UserInfoError;
 use crate::auth::routes::{account_who, check_rate, record_failure, start_oidc_session};
 use crate::auth::{AuthState, ClientInfo, token};
@@ -31,11 +31,12 @@ pub fn router() -> Router<AuthState> {
     Router::new()
         .route(config::LOGIN_PATH, get(login))
         .route(config::CALLBACK_PATH, get(callback))
+        .merge(super::account::router())
         .merge(super::routes_logout::router())
 }
 
 /// A redirect with `Cache-Control: no-store` and the given cookies.
-fn redirect(location: &str, cookies: &[String]) -> Response {
+pub(super) fn redirect(location: &str, cookies: &[String]) -> Response {
     let mut response = StatusCode::FOUND.into_response();
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::try_from(location) {
@@ -104,6 +105,8 @@ async fn login(State(auth): State<AuthState>, client: ClientInfo) -> Response {
 
 #[derive(Deserialize)]
 struct CallbackQuery {
+    /// Set on the second pass of a connect attempt (see [`bounce`]).
+    bounced: Option<String>,
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
@@ -122,14 +125,69 @@ async fn callback(
     if check_rate(&auth, &client).is_err() {
         return to_login("rate_limited", &clear);
     }
+    // The session cookie is `SameSite=Strict`, so the browser leaves it out when the provider
+    // sends it back. Connecting an identity needs it: ask the browser to come again from here.
+    if query.bounced.is_none()
+        && token::token_from_headers(&headers).is_none()
+        && let Some(state) = query.state.as_deref()
+        && auth.oidc().pending.is_link(state)
+    {
+        return bounce(state, &query);
+    }
     match finish(&auth, &client, &headers, &query, &settings).await {
-        Ok(session_cookie) => {
+        Ok(Finished::SignedIn(session_cookie)) => {
             let mut cookies = vec![session_cookie];
             cookies.extend(clear);
             redirect("/", &cookies)
         }
+        Ok(Finished::Linked) => redirect("/?oidc_linked=1", &clear),
         Err(code) => to_login(code, &clear),
     }
+}
+
+/// A page of this origin that requests the callback again. The navigation then starts here, so
+/// the browser sends the `SameSite=Strict` session cookie. Nothing is used up by this pass.
+fn bounce(state: &str, query: &CallbackQuery) -> Response {
+    let mut again = openidconnect::url::form_urlencoded::Serializer::new(String::new());
+    again
+        .append_pair("state", state)
+        .append_pair("bounced", "1");
+    if let Some(code) = &query.code {
+        again.append_pair("code", code);
+    }
+    if let Some(error) = &query.error {
+        again.append_pair("error", error);
+    }
+    // Percent-encoded, so `&` is the only character HTML would read differently.
+    let url = format!("{}?{}", config::CALLBACK_PATH, again.finish()).replace('&', "&amp;");
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            // The page only refreshes itself and has one link: it needs to load nothing.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        format!(
+            "<!doctype html><meta charset=\"utf-8\">\
+             <meta http-equiv=\"refresh\" content=\"0;url={url}\"><title>Superhet</title>\
+             <p><a href=\"{url}\">Continue</a></p>"
+        ),
+    )
+        .into_response()
+}
+
+/// What a successful callback did.
+enum Finished {
+    /// Signed somebody in: the `Set-Cookie` value of the new session.
+    SignedIn(String),
+    /// Connected an identity to the signed-in account. No cookie, no session.
+    Linked,
 }
 
 /// Audit a refused or failed login.
@@ -162,7 +220,7 @@ async fn finish(
     headers: &HeaderMap,
     query: &CallbackQuery,
     settings: &OidcSettings,
-) -> Result<String, &'static str> {
+) -> Result<Finished, &'static str> {
     let oidc = auth.oidc();
     let binding = token::cookie_value(headers, flow::BINDING_COOKIE);
     let Some(state) = query.state.as_deref() else {
@@ -210,6 +268,12 @@ async fn finish(
         return Err("invalid_state");
     };
 
+    if let Some(target) = pending.link {
+        super::account::finish_link(auth, client, headers, settings, code, &pending, target)
+            .await?;
+        return Ok(Finished::Linked);
+    }
+
     let (provider, mut verified) = match verify(auth, settings, code, &pending).await {
         Ok(v) => v,
         Err(err) => return Err(provider_failed(auth, client, &err, None).await),
@@ -232,6 +296,29 @@ async fn finish(
             Err(err) => tracing::warn!(%err, "OIDC login goes on without UserInfo"),
         }
     }
+    // UserInfo can take a while; an identity linked or unlinked meanwhile must not be decided on
+    // what was true before.
+    let account = linked.as_ref().map(|u| u.id);
+    let linked = db::find_by_identity(db, &verified.issuer, &verified.subject)
+        .await
+        .map_err(|err| {
+            tracing::warn!(%err, "OIDC account lookup failed");
+            "unavailable"
+        })?;
+    if linked.as_ref().map(|u| u.id) != account {
+        audit_failure(
+            auth,
+            client,
+            "oidc",
+            "link_changed",
+            json!({
+                "issuer": refusal::text(&verified.issuer),
+                "subject": refusal::text(&verified.subject),
+            }),
+        )
+        .await;
+        return Err("unavailable");
+    }
     let identity = Identity::from_claims(
         &verified.issuer,
         &verified.subject,
@@ -248,10 +335,30 @@ async fn finish(
     let outcome = match resolve(auth, client, settings, &identity, role, linked).await {
         Ok(user) => user,
         Err(Resolve::Denied(denial)) => {
+            // An admin can link this identity: ask for a name and an address to recognise the
+            // person by, if UserInfo was not asked yet. Best effort.
+            if denial == Denial::NoAccount && verified.userinfo.is_none() {
+                verified.userinfo = provider
+                    .userinfo(oidc.providers.http(), &verified)
+                    .await
+                    .unwrap_or_default();
+            }
             let claims = refusal::user_claims(&verified.payload, verified.userinfo.as_ref());
             let detail = refusal::explain(denial, settings, &identity, &claims);
+            let refused = (denial == Denial::NoAccount)
+                .then(|| {
+                    let identity = Identity::from_claims(
+                        &verified.issuer,
+                        &verified.subject,
+                        &verified.payload,
+                        verified.userinfo.as_ref(),
+                        settings,
+                    );
+                    RefusedIdentity::new(&identity, &verified.payload, verified.userinfo.as_ref())
+                })
+                .flatten();
             oidc.refusal.note(
-                Refusal::new(denial.code(), &detail, claims),
+                Refusal::new(denial.code(), &detail, claims).about(refused),
                 Some(&identity.subject),
             );
             audit_failure(
@@ -286,6 +393,7 @@ async fn finish(
         client,
         &db::SessionOidc {
             issuer: &identity.issuer,
+            subject: &identity.subject,
             sid,
             id_token,
         },
@@ -314,11 +422,11 @@ async fn finish(
             }),
         )
         .await;
-    Ok(cookie)
+    Ok(Finished::SignedIn(cookie))
 }
 
 /// The login page's code for a failed exchange or an answer that was not accepted.
-fn failure_code(err: &OidcError) -> &'static str {
+pub(super) fn failure_code(err: &OidcError) -> &'static str {
     match err {
         OidcError::Token(_) | OidcError::UserInfo(UserInfoError::OtherSubject) => "token_invalid",
         _ => "unavailable",
@@ -357,7 +465,7 @@ async fn provider_failed(
 }
 
 /// Redeem the code and verify the ID token.
-async fn verify(
+pub(super) async fn verify(
     auth: &AuthState,
     settings: &OidcSettings,
     code: &str,
@@ -578,5 +686,62 @@ async fn sync_role(
             tracing::warn!(%err, "could not sync the role from the OIDC groups");
             user.role
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_bounce_page_cannot_be_broken_out_of_and_loads_nothing() {
+        const EVIL: &str = "a\"'><script>x</script>&quot;=b c#";
+        let response = bounce(
+            EVIL,
+            &CallbackQuery {
+                bounced: None,
+                code: Some(EVIL.to_owned()),
+                state: Some(EVIL.to_owned()),
+                error: Some(EVIL.to_owned()),
+            },
+        );
+        let header = |name| response.headers()[name].to_str().expect("ascii").to_owned();
+        assert_eq!(
+            header(header::CONTENT_SECURITY_POLICY),
+            "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        assert_eq!(header(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+        assert_eq!(header(header::CACHE_CONTROL), "no-store");
+        assert_eq!(header(header::REFERRER_POLICY), "no-referrer");
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let html = String::from_utf8(body.to_vec()).expect("utf-8");
+        assert!(
+            !html.contains("<script") && !html.contains("&quot"),
+            "{html}"
+        );
+
+        // Both places the address appears hold exactly the same, with nothing in it that could
+        // end the attribute, and it decodes to what came in.
+        let url = html
+            .split("href=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("link");
+        assert!(html.contains(&format!("content=\"0;url={url}\"")), "{html}");
+        assert!(!url.contains(['<', '>', '\'', ' ', '#']), "{url}");
+        let query = url.split_once('?').expect("query").1.replace("&amp;", "&");
+        let pairs: Vec<(String, String)> =
+            openidconnect::url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+        let expected = [
+            ("state", EVIL),
+            ("bounced", "1"),
+            ("code", EVIL),
+            ("error", EVIL),
+        ];
+        assert_eq!(pairs, expected.map(|(k, v)| (k.to_owned(), v.to_owned())));
     }
 }

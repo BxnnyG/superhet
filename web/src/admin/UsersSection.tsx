@@ -18,11 +18,12 @@ import {
   PlusIcon,
   Select,
   TextField,
+  Toggle,
   cn,
   toasts,
   type BadgeTone,
 } from "../ui";
-import type { AdminApi, Invite, InviteState, User } from "./api";
+import type { AdminApi, Invite, InviteState, User, UserIdentity } from "./api";
 import { Card, LoadState, RoleBadge, SectionHeader, copyText, useNow } from "./common";
 import { useLoad } from "./useLoad";
 
@@ -57,6 +58,7 @@ export function UsersSection({ api, selfId }: { api: AdminApi; selfId: number | 
     | { kind: "disable"; user: User }
     | { kind: "reset"; user: User }
     | { kind: "email"; user: User }
+    | { kind: "identities"; user: User }
     | { kind: "revoke"; invite: Invite }
     | null
   >(null);
@@ -185,6 +187,14 @@ export function UsersSection({ api, selfId }: { api: AdminApi; selfId: number | 
                         label: "Email address…",
                         onSelect: () => setConfirm({ kind: "email", user: u }),
                       },
+                      ...(u.identities.length > 0
+                        ? [
+                            {
+                              label: "Single sign-on…",
+                              onSelect: () => setConfirm({ kind: "identities", user: u }),
+                            },
+                          ]
+                        : []),
                       {
                         label: "Reset password…",
                         onSelect: () => setConfirm({ kind: "reset", user: u }),
@@ -317,6 +327,19 @@ export function UsersSection({ api, selfId }: { api: AdminApi; selfId: number | 
         >
           The link stops working immediately.
         </ConfirmDialog>
+      )}
+      {confirm?.kind === "identities" && (
+        <IdentitiesDialog
+          user={confirm.user}
+          api={api}
+          onClose={() => setConfirm(null)}
+          onDone={() => {
+            const u = confirm.user;
+            setConfirm(null);
+            users.reload();
+            toasts.push({ tone: "success", title: `Single sign-on of ${u.username} unlinked` });
+          }}
+        />
       )}
       {confirm?.kind === "email" && (
         <EmailDialog
@@ -728,9 +751,11 @@ function ResetPasswordDialog({
   onDone: (generated: string | null) => void;
 }) {
   const [password, setPassword] = useState("");
+  const [disconnectSso, setDisconnectSso] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const invalid = password !== "" && password.length < PASSWORD_MIN;
+  const linked = user.identities.length > 0;
 
   const submit = async (e: SyntheticEvent) => {
     e.preventDefault();
@@ -738,7 +763,7 @@ function ResetPasswordDialog({
     setBusy(true);
     setError(null);
     try {
-      onDone(await api.resetPassword(user.id, password || undefined));
+      onDone(await api.resetPassword(user.id, password || undefined, disconnectSso));
     } catch (err) {
       setError(describeHttpError(err));
       setBusy(false);
@@ -762,6 +787,20 @@ function ResetPasswordDialog({
           hint="Leave empty to generate one."
           onChange={(e) => setPassword(e.target.value)}
         />
+        {linked && (
+          <>
+            <Alert tone="warn">
+              {user.username} is connected to single sign-on and can still sign in that way after
+              the reset. If somebody else may have known the password, disconnect it too: they could
+              have connected their own identity.
+            </Alert>
+            <Toggle
+              label="Also disconnect single sign-on"
+              checked={disconnectSso}
+              onChange={setDisconnectSso}
+            />
+          </>
+        )}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose} disabled={busy}>
             Cancel
@@ -771,6 +810,83 @@ function ResetPasswordDialog({
           </Button>
         </div>
       </form>
+    </Dialog>
+  );
+}
+
+function IdentitiesDialog({
+  user,
+  api,
+  onClose,
+  onDone,
+}: {
+  user: User;
+  api: AdminApi;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [unlinking, setUnlinking] = useState<UserIdentity | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const unlink = async (identity: UserIdentity) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.unlinkIdentity(user.id, identity.id);
+      onDone();
+    } catch (err) {
+      setError(describeHttpError(err));
+      setUnlinking(null);
+      setBusy(false);
+    }
+  };
+
+  if (unlinking) {
+    return (
+      <ConfirmDialog
+        title={`Unlink ${user.username}?`}
+        confirmLabel="Unlink identity"
+        confirmVariant="danger"
+        busy={busy}
+        onCancel={() => setUnlinking(null)}
+        onConfirm={() => void unlink(unlinking)}
+      >
+        Sessions that came from this identity end at once. If linking by email address is on, the
+        next sign-in with the same verified address links it again.
+      </ConfirmDialog>
+    );
+  }
+  return (
+    <Dialog title={`Single sign-on of ${user.username}`} onClose={onClose}>
+      {error && <Alert>{error}</Alert>}
+      <ul
+        className="flex flex-col divide-y divide-border rounded-lg border border-border"
+        aria-label="Linked identities"
+      >
+        {user.identities.map((i) => (
+          <li key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+            <dl className="grid min-w-0 flex-1 basis-56 grid-cols-[auto_1fr] gap-x-3 text-xs">
+              <dt className="text-fg-muted">Issuer</dt>
+              <dd className="break-all">{i.issuer}</dd>
+              <dt className="text-fg-muted">Subject</dt>
+              <dd className="break-all font-mono">{i.subject}</dd>
+              <dt className="text-fg-muted">Email</dt>
+              <dd className="break-all">{i.email ?? "none"}</dd>
+              <dt className="text-fg-muted">Linked</dt>
+              <dd>{formatDateTime(i.linkedAtMs)}</dd>
+              <dt className="text-fg-muted">Last sign-in</dt>
+              <dd>{i.lastLoginMs ? formatDateTime(i.lastLoginMs) : "never"}</dd>
+            </dl>
+            <Button size="sm" variant="danger" onClick={() => setUnlinking(i)}>
+              Unlink
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <div className="flex justify-end">
+        <Button onClick={onClose}>Close</Button>
+      </div>
     </Dialog>
   );
 }

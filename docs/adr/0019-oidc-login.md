@@ -35,3 +35,7 @@ The first login against a real provider (ZITADEL) showed that reading claims fro
 - Unknown is not "none". If a claim that decides the account or the role cannot be read, whatever the reason, the sign-in is refused: going on without groups would let `sync_roles` take an admin's role away (or raise somebody to the default role), and going on without an address would create a second account and bind the identity to it for good. If nothing depends on the missing claims, UserInfo is not asked, so an unreachable endpoint cannot lock out accounts whose roles are kept here. `SUPERHET_OIDC_KEEP_LOCAL_LOGIN` stays the way back in.
 - The groups claim may be an object keyed by name (ZITADEL's `urn:zitadel:iam:org:project:roles`).
 - The admin page names the cause of the last refused login. Until now only the server log had it, and each of the wrong settings above cost a round of guessing.
+
+## Amendment: linking in the app (ADR-0040)
+
+Identities can also be connected and disconnected by their owner and by an admin, without an email address: see ADR-0040.

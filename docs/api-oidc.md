@@ -30,7 +30,9 @@ Callback URL to register at the provider (shown, with a copy button, on the admi
 
 ### When a sign-in is refused
 
-The login page only says that it did not work. Admins see the cause on the same page: the last refused sign-in is kept in memory (`last_refusal` in `GET /api/v1/admin/oidc`: `{"at", "code", "message", "claims"}`) for up to 24 hours, until that person gets in, the settings change or the api restarts. What any visitor can cause without signing in at the provider (a cancelled sign-in, a made-up code) never replaces it. `message` says what was missing (no email address, an unverified one, no account with it, no groups in the configured claim and which claim looks like it, a rejected audience) and `claims` lists the names, never the values, of the claims the provider sent about the user. The audit event `auth.oidc_login_failed` carries the same text as `detail`.
+The login page only says that it did not work. Admins see the cause on the same page: the last refused sign-in is kept in memory (`last_refusal` in `GET /api/v1/admin/oidc`: `{"at", "code", "message", "claims", "id", "identity"}`) for up to 24 hours, until that person gets in, the settings change or the api restarts. What any visitor can cause without signing in at the provider (a cancelled sign-in, a made-up code) never replaces it. `message` says what was missing (no email address, an unverified one, no account with it, no groups in the configured claim and which claim looks like it, a rejected audience) and `claims` lists the names, never the values, of the claims the provider sent about the user. The audit event `auth.oidc_login_failed` carries the same text as `detail`.
+
+For `no_account`, `identity` is who was refused: `{"issuer", "subject", "name", "email", "email_verified"}` from the verified token, completed from UserInfo (asked once more here, best effort). An admin can give it to an account with "Link to account" (`POST /api/v1/admin/oidc/link` with `{"refusal_id": id, "user_id"}`, `docs/api-users.md`); link only if you know that this attempt was that person. `identity` is `null` for every other refusal.
 
 ## Claims
 
@@ -56,11 +58,20 @@ If `SUPERHET_OIDC_ISSUER` is set, the whole configuration comes from these varia
 - `SUPERHET_OIDC_RP_LOGOUT`, `SUPERHET_OIDC_BACKCHANNEL_LOGOUT` (both default on; see "Logout")
 - `SUPERHET_OIDC_KEEP_LOCAL_LOGIN` (recovery: password logins on whatever the settings say), `SUPERHET_OIDC_ALLOW_HTTP` (accept plain-http providers on non-loopback hosts; insecure)
 
+## Connecting and disconnecting your own account
+
+Account menu, "Single sign-on" (`docs/adr/0040-oidc-account-linking.md`). It needs the account's password; accounts without one (created by single sign-on) can do neither.
+
+- `GET /api/v1/auth/oidc/link` (session): `{"enabled", "name", "has_password", "local_login", "identities": [{"issuer", "subject", "email", "linked_at_ms", "last_login_ms"}]}`.
+- `POST /api/v1/auth/oidc/link` with `{"current_password"}` (session, `Origin` required, rate limited like a sign-in): `{"url"}`, to be opened in the same browser; sets the binding cookie. `401 invalid_credentials`, `409 not_enabled` / `no_password` / `already_linked`, `503 unavailable`.
+- The provider sends the browser to the ordinary callback. It connects the identity only if the session is the same one as at the start, then redirects to `/?oidc_linked=1`, or to `/?oidc_error=<code>` (`session_changed`, `identity_in_use`, `account_has_identity`, or one of the sign-in codes). No session is created or changed and no role is touched. Because the session cookie is `SameSite=Strict`, the callback may first answer a small page that requests it again from this origin.
+- `DELETE /api/v1/auth/oidc/link` with `{"current_password"}`: `204`; every session that came from the identity ends, also the one asking if it is one. `409 no_password` / `local_login_disabled`: it would lock you out.
+
 ## Rules
 
 - Role: highest matching group list (admin > operator > listener), else default role, else refused. With `sync_roles` the role follows the provider at every login.
 - Unknown identity: refused, unless `auto_provision` creates a passwordless account, or `link_by_email` finds exactly one local account with that address and the provider says `email_verified: true` with it. Addresses are set per user by an admin (`PATCH /api/v1/admin/users/{id}` with `email`, `""` removes).
-- Password logins can be disabled (`local_login: false`) only while an enabled admin is linked to an OIDC identity and OIDC is usable.
+- Password logins can be disabled (`local_login: false`) only while an enabled admin is linked to an identity at the configured issuer and OIDC is usable.
 
 ## Logout
 
@@ -77,6 +88,6 @@ Design in ADR-0024. Two independent switches, both default on (admin page, "Sign
 - `POST /api/v1/auth/oidc/backchannel-logout` (public, called by the provider, not the browser): see "Logout".
 - `GET /api/v1/auth/status` gains `"oidc": {"enabled": bool, "name": string|null, "login_url": string|null}`; the login page shows "Sign in with <name>".
 - Admin (role admin, CSRF header as for other admin writes): `GET`/`PUT /api/v1/admin/oidc` return `{"oidc": {...settings...}, "source": "env"|"database", "redirect_url", "client_secret_set", "oidc_admin_exists", "local_login_active", "keep_local_login"}` (`PUT` answers 409 `managed_by_env` in env mode); `POST /api/v1/admin/oidc/test` returns `{"ok": bool, "issuer"?, "end_session"?, "error"?, "status"?, "url"?, "hint"?, "suggested_issuer"?}` (`status`/`url`: HTTP status and discovery URL of a failed request; `hint`, `suggested_issuer`: see "When the issuer is wrong"). The view also carries `last_error` (`{at, issuer, url, status, message}` or null). The view also carries `post_logout_url` and `backchannel_url` (null until the public URL is set), the settings carry `rp_logout` and `backchannel_logout`.
-- Users in `docs/api-users.md` responses carry `email` and `oidc` (linked identity).
+- Users in `docs/api-users.md` responses carry `email`, `oidc` and `identities`.
 
-Audit actions: `auth.oidc_backchannel_logout`, `auth.logout` (`provider_logout`), `auth.oidc_login`, `auth.oidc_login_failed`, `auth.oidc_link`, `auth.oidc_provision`, `user.role_change` (`source: oidc`), `settings.change`.
+Audit actions: `auth.oidc_backchannel_logout`, `auth.logout` (`provider_logout`), `auth.oidc_login`, `auth.oidc_login_failed`, `auth.oidc_link`, `auth.oidc_unlink`, `auth.oidc_provision`, `user.role_change` (`source: oidc`), `settings.change`.

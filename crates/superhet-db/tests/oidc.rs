@@ -193,24 +193,27 @@ async fn provisioning_picks_a_free_name_and_creates_a_passwordless_account() {
 async fn an_oidc_admin_counts_only_while_enabled() {
     let db = db!("oidc_admin");
     let admin = local_user(&db.pool, "root", Role::Admin).await;
-    assert!(!oidc::has_active_oidc_admin(&db.pool).await.expect("q"));
+    assert!(!oidc::has_active_oidc_admin(&db.pool, ISS).await.expect("q"));
     oidc::link(&db.pool, admin, ISS, "root-sub", None)
         .await
         .expect("link");
-    assert!(oidc::has_active_oidc_admin(&db.pool).await.expect("q"));
+    assert!(oidc::has_active_oidc_admin(&db.pool, ISS).await.expect("q"));
+    // Only an identity at the issuer in use counts.
+    let elsewhere = oidc::has_active_oidc_admin(&db.pool, "https://old.example").await;
+    assert!(!elsewhere.expect("q"));
     // A second admin keeps the disable allowed; the linked one no longer counts when disabled.
     local_user(&db.pool, "other", Role::Admin).await;
     users::set_disabled(&db.pool, admin, true)
         .await
         .expect("disable");
-    assert!(!oidc::has_active_oidc_admin(&db.pool).await.expect("q"));
+    assert!(!oidc::has_active_oidc_admin(&db.pool, ISS).await.expect("q"));
     users::set_disabled(&db.pool, admin, false)
         .await
         .expect("enable");
     users::set_role(&db.pool, admin, Role::Operator)
         .await
         .expect("demote");
-    assert!(!oidc::has_active_oidc_admin(&db.pool).await.expect("q"));
+    assert!(!oidc::has_active_oidc_admin(&db.pool, ISS).await.expect("q"));
 }
 
 async fn session(pool: &superhet_db::PgPool, tag: &str, user: i64, oidc_sid: Option<(&str, &str)>) {
@@ -222,16 +225,29 @@ async fn session(pool: &superhet_db::PgPool, tag: &str, user: i64, oidc_sid: Opt
             (None, None, None),
             &oidc::SessionOidc {
                 issuer,
+                subject: &subject_of(pool, user, issuer).await,
                 sid: Some(sid),
                 id_token: Some("header.payload.sig"),
             },
         )
         .await
+        .map(|stored| assert!(stored, "linked"))
         .expect("oidc session"),
         None => superhet_db::auth::create_session(pool, &key(tag), user, None, None)
             .await
             .expect("password session"),
     }
+}
+
+/// The subject `user` is linked with at `issuer`.
+async fn subject_of(pool: &superhet_db::PgPool, user: i64, issuer: &str) -> String {
+    oidc::list_identities(pool, Some(user))
+        .await
+        .expect("identities")
+        .into_iter()
+        .find(|i| i.issuer == issuer)
+        .expect("linked at the issuer")
+        .subject
 }
 
 /// Session ids are 32 bytes.
@@ -257,6 +273,9 @@ async fn logout_ends_exactly_the_matching_oidc_sessions() {
     let bob = local_user(p, "bob", Role::Listener).await;
     oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
     oidc::link(p, bob, ISS, "sub-b", None).await.expect("link");
+    oidc::link(p, bob, "https://other.example", "sub-b", None)
+        .await
+        .expect("link");
     session(p, "a-sid1", anna, Some((ISS, "sid-1"))).await;
     session(p, "a-sid2", anna, Some((ISS, "sid-2"))).await;
     session(p, "a-pw", anna, None).await;
@@ -287,6 +306,7 @@ async fn ending_a_session_reports_its_oidc_login() {
     let db = db!("oidc_end");
     let p = &db.pool;
     let anna = local_user(p, "anna", Role::Operator).await;
+    oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
     session(p, "oidc", anna, Some((ISS, "sid-1"))).await;
     session(p, "pw", anna, None).await;
     let ended = oidc::end_session(p, &key("oidc")).await.expect("end");
@@ -306,4 +326,119 @@ async fn ending_a_session_reports_its_oidc_login() {
         })
     );
     assert_eq!(oidc::end_session(p, &key("pw")).await.expect("again"), None);
+}
+
+#[tokio::test]
+async fn no_session_is_stored_for_an_identity_that_is_not_linked() {
+    let db = db!("oidc_unlinked");
+    let p = &db.pool;
+    let anna = local_user(p, "anna", Role::Operator).await;
+    oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
+    let login = |subject| oidc::SessionOidc {
+        issuer: ISS,
+        subject,
+        sid: None,
+        id_token: None,
+    };
+    let client = (None, None, None);
+    let other = oidc::create_session(p, &key("other"), anna, client, &login("sub-b")).await;
+    assert!(!other.expect("q"));
+    oidc::unlink_own(p, anna).await.expect("unlink");
+    let gone = oidc::create_session(p, &key("gone"), anna, client, &login("sub-a")).await;
+    assert!(!gone.expect("q"));
+    assert!(!alive(p, "other").await && !alive(p, "gone").await);
+}
+
+/// A sign-in that is storing its session and an unlink at the same moment: the unlink has to
+/// wait for the link the sign-in locked, and then ends that session. Without the lock the unlink
+/// looks for sessions before this one exists, and it survives.
+#[tokio::test]
+async fn an_unlink_during_a_sign_in_leaves_no_session() {
+    let db = db!("oidc_lock");
+    let p = &db.pool;
+    let anna = local_user(p, "anna", Role::Operator).await;
+    oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
+    // Holds the sign-in between reading the link and committing the session.
+    for statement in [
+        "CREATE FUNCTION public.slow_insert() RETURNS trigger LANGUAGE plpgsql AS \
+         'BEGIN PERFORM pg_sleep(2); RETURN NEW; END'",
+        "CREATE TRIGGER slow_insert BEFORE INSERT ON superhet.sessions \
+         FOR EACH ROW EXECUTE FUNCTION public.slow_insert()",
+    ] {
+        sqlx::query(statement).execute(p).await.expect("trigger");
+    }
+    let pool = p.clone();
+    let login = tokio::spawn(async move {
+        let oidc = oidc::SessionOidc {
+            issuer: ISS,
+            subject: "sub-a",
+            sid: None,
+            id_token: None,
+        };
+        oidc::create_session(&pool, &key("racing"), anna, (None, None, None), &oidc).await
+    });
+    let sleeping = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                    WHERE datname = current_database() AND wait_event = 'PgSleep')";
+    while !sqlx::query_scalar::<_, bool>(sleeping)
+        .fetch_one(p)
+        .await
+        .expect("activity")
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (removed, ended) = oidc::unlink_own(p, anna).await.expect("unlink");
+    assert!(
+        login.await.expect("join").expect("login"),
+        "it got there first"
+    );
+    assert_eq!((removed.len(), ended.len()), (1, 1));
+    assert!(!alive(p, "racing").await);
+}
+
+#[tokio::test]
+async fn a_link_is_only_stored_for_a_live_session_of_an_enabled_account() {
+    let db = db!("oidc_from_session");
+    let p = &db.pool;
+    let anna = local_user(p, "anna", Role::Operator).await;
+    let bob = local_user(p, "bob", Role::Listener).await;
+    session(p, "anna", anna, None).await;
+    let link = async |user, tag| {
+        oidc::link_from_session(p, user, &key(tag), ISS, "sub-a", None)
+            .await
+            .expect("q")
+    };
+    assert_eq!(link(anna, "ended").await, None);
+    assert_eq!(link(bob, "anna").await, None, "somebody else's session");
+    users::set_disabled(p, anna, true).await.expect("disable");
+    session(p, "stale", anna, None).await;
+    assert_eq!(link(anna, "stale").await, None);
+    users::set_disabled(p, anna, false).await.expect("enable");
+    assert_eq!(link(anna, "stale").await, Some(Linked::Done));
+}
+
+#[tokio::test]
+async fn a_password_reset_can_take_the_identities_with_it() {
+    let db = db!("oidc_reset");
+    let p = &db.pool;
+    let anna = local_user(p, "anna", Role::Operator).await;
+    oidc::link(p, anna, ISS, "sub-a", None).await.expect("link");
+    let kept = users::reset_password(p, anna, "new", true, false).await;
+    assert_eq!(kept.expect("q"), Some(Vec::new()));
+    assert_eq!(
+        oidc::list_identities(p, Some(anna)).await.expect("q").len(),
+        1
+    );
+    let removed = users::reset_password(p, anna, "newer", true, true).await;
+    assert_eq!(
+        removed.expect("q"),
+        Some(vec![(ISS.to_owned(), "sub-a".to_owned())])
+    );
+    assert!(
+        oidc::list_identities(p, Some(anna))
+            .await
+            .expect("q")
+            .is_empty()
+    );
+    let nobody = users::reset_password(p, 999_999, "x", true, true).await;
+    assert_eq!(nobody.expect("q"), None);
 }

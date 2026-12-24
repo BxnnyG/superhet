@@ -338,6 +338,12 @@ pub const RULES: &[Rule] = &[
     rule("GET", "/api/v1/admin/oidc", Admin),
     rule("PUT", "/api/v1/admin/oidc", Admin),
     rule("POST", "/api/v1/admin/oidc/test", Admin),
+    rule("POST", "/api/v1/admin/oidc/link", Admin),
+    rule(
+        "DELETE",
+        "/api/v1/admin/users/{id}/identities/{identity}",
+        Admin,
+    ),
     rule("GET", "/api/v1/admin/device-policies", Admin),
     rule("PUT", "/api/v1/admin/device-policies/{device}", Admin),
     rule("DELETE", "/api/v1/admin/device-policies/{device}", Admin),
