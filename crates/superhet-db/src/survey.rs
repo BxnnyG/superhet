@@ -113,11 +113,40 @@ fn mean_step(old: f64, new: f64, n: i64) -> f64 {
     old + (new - old) / w
 }
 
-/// Fold one report of the daemon into the tables.
+/// A channel that a report created (the first time this frequency and bandwidth were seen).
+/// Only the classification, never anything from inside a transmission.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewChannel {
+    /// Row id.
+    pub id: i64,
+    /// Centre frequency, Hz.
+    pub freq_hz: i64,
+    /// Occupied bandwidth, Hz.
+    pub bandwidth_hz: i64,
+    /// Service id (`pocsag`, `tetra`, `unknown`, ...).
+    pub class: String,
+    /// Display name of the service.
+    pub label: String,
+    /// 0..=1.
+    pub confidence: f32,
+    /// Level of the first observation, dBFS.
+    pub peak_db: f32,
+    /// Report time, unix milliseconds.
+    pub ts_ms: i64,
+    /// News worth a notification: found by a long watch of a hop that already had a complete
+    /// one, and not overlapping a channel the map already knew.
+    pub announce: bool,
+}
+
+/// Fold one report of the daemon into the tables. Returns the channels the report created.
 ///
 /// # Errors
 /// Fails if a query fails (the transaction is rolled back).
-pub async fn ingest(pool: &PgPool, device: &str, report: &Report) -> Result<(), Error> {
+pub async fn ingest(
+    pool: &PgPool,
+    device: &str,
+    report: &Report,
+) -> Result<Vec<NewChannel>, Error> {
     let mut tx = pool.begin().await?;
     let ts_ms = i64::try_from(report.ts_ms).unwrap_or(i64::MAX);
     let hour_ms = ts_ms - ts_ms.rem_euclid(3_600_000);
@@ -126,6 +155,17 @@ pub async fn ingest(pool: &PgPool, device: &str, report: &Report) -> Result<(), 
     let lo = i64::try_from(report.hop.lo_hz).unwrap_or(i64::MAX);
     let hi = i64::try_from(report.hop.hi_hz).unwrap_or(i64::MAX);
     let watch = report.phase == Phase::Watch;
+
+    let center = i64::try_from(report.hop.center_hz).unwrap_or(i64::MAX);
+    let baselined: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT last_full_watch IS NOT NULL FROM superhet.survey_hops \
+         WHERE device = $1 AND center_hz = $2",
+    )
+    .bind(device)
+    .bind(center)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(false);
 
     sqlx::query(
         "INSERT INTO superhet.survey_hops (device, center_hz, lo_hz, hi_hz, discovery_s, watched_s, \
@@ -151,6 +191,19 @@ pub async fn ingest(pool: &PgPool, device: &str, report: &Report) -> Result<(), 
     .bind(watch)
     .execute(&mut *tx)
     .await?;
+
+    if watch && report.full {
+        sqlx::query(
+            "UPDATE superhet.survey_hops \
+             SET last_full_watch = to_timestamp($3::double precision / 1000.0) \
+             WHERE device = $1 AND center_hz = $2",
+        )
+        .bind(device)
+        .bind(center)
+        .bind(ts_ms as f64)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     for block in blocks_of(lo, hi) {
         sqlx::query(
@@ -227,14 +280,18 @@ pub async fn ingest(pool: &PgPool, device: &str, report: &Report) -> Result<(), 
         .await?;
     }
 
+    let mut created = Vec::new();
     for d in &report.detections {
-        fold_channel(&mut tx, device, ts_ms, observed, hod, dow, d).await?;
+        if let Some(mut new) = fold_channel(&mut tx, device, ts_ms, observed, hod, dow, d).await? {
+            new.announce &= watch && baselined;
+            created.push(new);
+        }
     }
     for p in &report.probes {
         fold_probe(&mut tx, device, p).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(created)
 }
 
 /// Attach a decoder probe outcome to the channel nearest to its frequency (within one channel
@@ -279,7 +336,7 @@ async fn fold_channel(
     hod: i32,
     dow: i32,
     d: &superhet_survey::Detection,
-) -> Result<(), Error> {
+) -> Result<Option<NewChannel>, Error> {
     let freq = i64::try_from(d.freq_hz).unwrap_or(0);
     let tol = (i64::from(d.bw_hz) / 4).clamp(6_250, 500_000);
     let rows = sqlx::query(
@@ -314,7 +371,7 @@ async fn fold_channel(
     // it only refreshes one that is already known.
     let Some(row) = found else {
         if d.clipped {
-            return Ok(());
+            return Ok(None);
         }
         let features = Features {
             freq_hz: d.freq_hz,
@@ -326,8 +383,31 @@ async fn fold_channel(
             clipped: false,
         };
         let c = classify(&features);
-        insert_channel(tx, device, ts, hit_s, hod, dow, bucket, d, &c).await?;
-        return Ok(());
+        // The same transmitter measured a bit off or wider must not be announced again: it
+        // makes its own row, but overlaps one that is known.
+        let bw = i64::from(d.bw_hz);
+        let overlaps: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM superhet.survey_channels \
+             WHERE device = $1 AND freq_hz BETWEEN $2 - 5000000 AND $2 + 5000000 \
+               AND abs(freq_hz - $2) * 2 < bandwidth_hz + $3)",
+        )
+        .bind(device)
+        .bind(freq)
+        .bind(bw)
+        .fetch_one(&mut **tx)
+        .await?;
+        let id = insert_channel(tx, device, ts, hit_s, hod, dow, bucket, d, &c).await?;
+        return Ok(Some(NewChannel {
+            id,
+            freq_hz: freq,
+            bandwidth_hz: i64::from(d.bw_hz),
+            class: c.class,
+            label: c.label,
+            confidence: c.confidence,
+            peak_db: d.peak_db,
+            ts_ms,
+            announce: !overlaps,
+        }));
     };
 
     let id: i64 = row.try_get("id")?;
@@ -418,7 +498,7 @@ async fn fold_channel(
     .bind(serde_json::to_string(&c.suggest).unwrap_or_else(|_| "{}".into()))
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -432,7 +512,7 @@ async fn insert_channel(
     bucket: i32,
     d: &superhet_survey::Detection,
     c: &Classification,
-) -> Result<(), Error> {
+) -> Result<i64, Error> {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO superhet.survey_channels (device, freq_hz, bandwidth_hz, first_seen, last_seen, \
             obs_count, hit_s, peak_db, flatness_db, peakiness_db, burst_db, class, label, \
@@ -471,7 +551,7 @@ async fn insert_channel(
     .bind(bucket)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(id)
 }
 
 /// Filter and paging of the channel list.
@@ -491,6 +571,8 @@ pub struct ChannelFilter {
     pub seen_within_s: Option<i64>,
     /// Text in the label or class.
     pub query: Option<String>,
+    /// Only channels a decoder probe confirmed (`Some(true)`) or not (`Some(false)`).
+    pub confirmed: Option<bool>,
     /// `freq` (default), `last_seen`, `occupancy`, `level`, `confidence`.
     pub sort: String,
     /// Descending order.
@@ -508,6 +590,7 @@ const CHANNEL_SELECT: &str = "SELECT c.id, c.freq_hz, c.bandwidth_hz, \
     c.flatness_db, c.peakiness_db, c.burst_db, c.class, c.label, c.confidence, \
     c.evidence::text AS evidence, c.alternatives::text AS alternatives, \
     c.suggest::text AS suggest, c.probe::text AS probe, \
+    COALESCE(c.probe->>'synced' = 'true', false) AS confirmed, \
     COALESCE(b.obs_s, 0) AS block_obs_s, b.obs_hod AS block_obs_hod, b.obs_dow AS block_obs_dow, \
     CASE WHEN COALESCE(b.obs_s, 0) > 0 THEN LEAST(1.0, c.hit_s / b.obs_s) ELSE 0 END AS occupancy \
     FROM superhet.survey_channels c \
@@ -564,6 +647,7 @@ fn channel_json(row: &PgRow, detail: bool) -> Result<Value, sqlx::Error> {
         "label": row.try_get::<String, _>("label")?,
         "confidence": row.try_get::<f32, _>("confidence")?,
         "suggest": text("suggest")?,
+        "confirmed": row.try_get::<bool, _>("confirmed")?,
     });
     if detail {
         let hod: Vec<f64> = row.try_get("hod_hit_s")?;
@@ -621,6 +705,10 @@ pub async fn channels(
                 .push_bind(s as f64)
                 .push(")");
         }
+        if let Some(confirmed) = f.confirmed {
+            q.push(" AND COALESCE(c.probe->>'synced' = 'true', false) = ")
+                .push_bind(confirmed);
+        }
         if let Some(text) = f.query.as_ref().filter(|t| !t.is_empty()) {
             let like = format!(
                 "%{}%",
@@ -654,7 +742,7 @@ pub async fn channels(
     };
     q.push(" ORDER BY ").push(column);
     q.push(if filter.desc { " DESC" } else { " ASC" });
-    q.push(", c.freq_hz ASC LIMIT ")
+    q.push(", c.freq_hz ASC, c.id ASC LIMIT ")
         .push_bind(filter.limit.clamp(1, 5000))
         .push(" OFFSET ")
         .push_bind(filter.offset.max(0));
@@ -664,6 +752,67 @@ pub async fn channels(
         .map(|r| channel_json(r, false))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((list, total))
+}
+
+/// Oldest "last seen" that still counts as "went silent".
+fn silent_after(since_ms: i64, now_ms: i64) -> i64 {
+    let period = now_ms.saturating_sub(since_ms).max(0);
+    since_ms.saturating_sub(period.saturating_mul(3).max(86_400_000))
+}
+
+/// Channels that appeared and channels that went quiet since `since_ms`, for the "what changed"
+/// view.
+///
+/// New: first seen at or after `since_ms`. Gone silent: last seen before `since_ms`, but recently
+/// (within three times the asked period, at least a day, so long-dead channels do not pile up),
+/// although a hop covering it had a complete long dwell since then, so the silence was observed
+/// and is not just a gap in the survey. At most `limit` rows each,
+/// newest change first.
+///
+/// # Errors
+/// Fails if a query fails.
+pub async fn changes(
+    pool: &PgPool,
+    device: &str,
+    since_ms: i64,
+    now_ms: i64,
+    limit: i64,
+) -> Result<(Vec<Value>, Vec<Value>), Error> {
+    let limit = limit.clamp(1, 1000);
+    let sql = format!(
+        "{CHANNEL_SELECT} WHERE c.device = $1 \
+           AND c.first_seen >= to_timestamp($2::double precision / 1000.0) \
+         ORDER BY c.first_seen DESC, c.id DESC LIMIT $3"
+    );
+    let new = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(device)
+        .bind(since_ms as f64)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    let sql = format!(
+        "{CHANNEL_SELECT} WHERE c.device = $1 \
+           AND c.first_seen < to_timestamp($2::double precision / 1000.0) \
+           AND c.last_seen < to_timestamp($2::double precision / 1000.0) \
+           AND c.last_seen >= to_timestamp($4::double precision / 1000.0) \
+           AND EXISTS (SELECT 1 FROM superhet.survey_hops h \
+                       WHERE h.device = c.device AND c.freq_hz BETWEEN h.lo_hz AND h.hi_hz \
+                         AND h.last_full_watch >= to_timestamp($2::double precision / 1000.0)) \
+         ORDER BY c.last_seen DESC, c.id DESC LIMIT $3"
+    );
+    let silent = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(device)
+        .bind(since_ms as f64)
+        .bind(limit)
+        .bind(silent_after(since_ms, now_ms) as f64)
+        .fetch_all(pool)
+        .await?;
+    let json = |rows: &[PgRow]| {
+        rows.iter()
+            .map(|r| channel_json(r, false))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok((json(&new)?, json(&silent)?))
 }
 
 /// One channel with its per-hour and per-weekday occupancy and its evidence.

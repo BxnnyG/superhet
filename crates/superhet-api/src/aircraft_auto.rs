@@ -328,12 +328,6 @@ pub async fn run_due(state: &AdsbState, pool: &PgPool, now: i64) -> Option<Resul
     if let Err(err) = save_status(pool, &status).await {
         tracing::warn!(%err, "could not store the aircraft database schedule");
     }
-    match &result {
-        Result_::Updated(message) => state.set_job("done", message, true),
-        Result_::Unchanged => state.set_job("idle", "", false),
-        // The card shows the failure with its next try; the manual job slot stays free.
-        Result_::Failed(_) => state.set_job("idle", "", false),
-    }
     let (outcome, details) = match &result {
         Result_::Updated(message) => (
             Outcome::Ok,
@@ -355,6 +349,13 @@ pub async fn run_due(state: &AdsbState, pool: &PgPool, now: i64) -> Option<Resul
             details,
         )
         .await;
+    // Last, so a client that sees the job finish also finds the schedule state and the audit
+    // row already written.
+    match &result {
+        Result_::Updated(message) => state.set_job("done", message, true),
+        // The card shows the failure with its next try; the manual job slot stays free.
+        Result_::Unchanged | Result_::Failed(_) => state.set_job("idle", "", false),
+    }
     Some(result)
 }
 

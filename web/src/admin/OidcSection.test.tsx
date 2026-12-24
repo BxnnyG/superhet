@@ -16,6 +16,7 @@ const view = (over: Partial<OidcView> = {}): OidcView => ({
   localLoginActive: true,
   keepLocalLogin: false,
   lastError: null,
+  lastRefusal: null,
   discovery: null,
   normalizedFrom: null,
   ...over,
@@ -131,6 +132,26 @@ describe("OidcSection issuer help", () => {
     expect(screen.getByText(/HTTP 404 from https:\/\/auth.example\/authorize\//)).toBeTruthy();
   });
 
+  it("tells the admin why the last sign-in was refused, and nothing when there was none", async () => {
+    const lastRefusal = {
+      at: 1_700_000_000,
+      code: "no_role",
+      message: 'No role: the provider sent no groups in the claim "groups".',
+      claims: ["email", "<b>name</b>"],
+    };
+    const { unmount } = render(
+      <OidcSection api={api({ getOidc: vi.fn().mockResolvedValue(view({ lastRefusal })) })} />,
+    );
+    await screen.findByText(/last sign-in through the provider was refused/);
+    expect(screen.getByText(/sent no groups in the claim "groups"/)).toBeTruthy();
+    // Names come from the provider and are shown as text.
+    expect(screen.getByText(/these claims: email, <b>name<\/b>\./)).toBeTruthy();
+    unmount();
+    render(<OidcSection api={api()} />);
+    await screen.findByLabelText("Issuer URL");
+    expect(screen.queryByText(/was refused/)).toBeNull();
+  });
+
   it("shows the callback URL and warns when the public URL is not this page's address", async () => {
     render(<OidcSection api={api()} />);
     await screen.findByText(/Callback URL \(redirect URI\)/);
@@ -218,6 +239,7 @@ describe("OidcSection issuer help", () => {
           authorization: "https://auth.example/oauth/v2/authorize",
           token: "https://auth.example/oauth/v2/token",
           jwks: "https://auth.example/oauth/v2/keys",
+          userinfo: "https://auth.example/oidc/v1/userinfo",
           endSession: "https://auth.example/oidc/v1/end_session",
         },
       }),
@@ -229,6 +251,7 @@ describe("OidcSection issuer help", () => {
     await screen.findByText(/The provider answered/);
     expect(testOidc.mock.calls[0]?.[0]).toMatchObject({ issuer: "https://auth.example" });
     expect(screen.getByText("https://auth.example/oauth/v2/token")).toBeTruthy();
+    expect(screen.getByText("https://auth.example/oidc/v1/userinfo")).toBeTruthy();
     expect(screen.getByText("https://auth.example/oidc/v1/end_session")).toBeTruthy();
     expect(screen.getByText(/audiences superhet, project-1/)).toBeTruthy();
   });

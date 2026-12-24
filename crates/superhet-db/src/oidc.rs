@@ -212,7 +212,7 @@ fn suffixed(base: &str, n: u32) -> String {
     format!("{head}{suffix}")
 }
 
-/// Record a login through the identity and refresh the stored email.
+/// Record a login through the identity and refresh the stored email (kept if none was sent).
 ///
 /// # Errors
 /// Fails if the query fails.
@@ -223,7 +223,7 @@ pub async fn touch_login(
     email: Option<&str>,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE superhet.oidc_identities SET last_login_at = now(), email = $3 \
+        "UPDATE superhet.oidc_identities SET last_login_at = now(), email = COALESCE($3, email) \
          WHERE issuer = $1 AND subject = $2",
     )
     .bind(issuer)

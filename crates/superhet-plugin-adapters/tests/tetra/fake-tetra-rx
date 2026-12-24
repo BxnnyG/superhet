@@ -11,7 +11,7 @@ Comment lines (#) are skipped. When the transcript is used up the tool stays sil
 
 Environment: FAKE_TETRA_TRANSCRIPT the transcript (required), FAKE_TETRA_DIE=1 to exit with status 3
 after the last step, FAKE_TETRA_RECORD=<file> to record the command line, the TETRA_HACK_* variables
-and the first 4000 bits received.
+and the first 4000 bits received, FAKE_TETRA_DEAF=1 to never read the bits.
 """
 
 import os
@@ -37,6 +37,8 @@ record = os.environ.get("FAKE_TETRA_RECORD")
 
 source = sys.argv[-1]
 fd = os.open(source, os.O_RDONLY)
+if os.environ.get("FAKE_TETRA_DEAF") == "1":
+    time.sleep(3600)
 received = b""
 pending = 0
 done = 0

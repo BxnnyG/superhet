@@ -298,7 +298,7 @@ export function OidcSection({ api }: { api: AdminApi }) {
                 )}
                 <ListField
                   label="Extra trusted audiences"
-                  hint="Only when the provider lists more than the client ID in the token audience. ZITADEL adds the project ID; enter it here."
+                  hint="Only when the provider lists more than the client ID in the token audience and does not name the client in azp."
                   value={s.trustedAudiences}
                   onChange={(trustedAudiences) => update({ trustedAudiences })}
                 />
@@ -308,8 +308,8 @@ export function OidcSection({ api }: { api: AdminApi }) {
                   onChange={(acceptAudiencesWithAzp) => update({ acceptAudiencesWithAzp })}
                 />
                 <p className="-mt-2 text-xs text-fg-subtle">
-                  For ZITADEL: it adds the IDs of every project the user has roles in. Tokens with
-                  extra audiences are then accepted only if their azp claim is this client ID.
+                  For ZITADEL: it lists the project and every application in it as audiences. Tokens
+                  with extra audiences are then accepted only if their azp claim is this client ID.
                 </p>
                 <TextField
                   label="Public URL of this instance"
@@ -341,13 +341,13 @@ export function OidcSection({ api }: { api: AdminApi }) {
 
             <Card
               title="Roles"
-              description="Groups are read from the ID token. A user gets the highest role any of their groups grants."
+              description="Groups are read from the ID token, or from the provider's UserInfo endpoint if they are missing there. A user gets the highest role any of their groups grants."
             >
               <div className="flex flex-col gap-4 p-4">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <TextField
                     label="Groups claim"
-                    hint="Dotted for nested claims, e.g. realm_access.roles."
+                    hint="Dotted for nested claims, e.g. realm_access.roles. ZITADEL project roles: urn:zitadel:iam:org:project:roles."
                     spellCheck={false}
                     value={s.groupsClaim}
                     onChange={(e) => update({ groupsClaim: e.target.value })}
@@ -490,6 +490,24 @@ export function OidcSection({ api }: { api: AdminApi }) {
               </p>
             </Alert>
           )}
+          {view.lastRefusal && (
+            <Alert tone="warn">
+              <p className="font-medium">
+                The last sign-in through the provider was refused (
+                {new Date(view.lastRefusal.at * 1000).toLocaleString()}).
+              </p>
+              <p className="mt-1">{view.lastRefusal.message}</p>
+              {view.lastRefusal.claims.length > 0 && (
+                <p className="mt-1 break-words text-xs">
+                  The provider sent these claims: {view.lastRefusal.claims.join(", ")}.
+                </p>
+              )}
+              <p className="mt-1 text-xs">
+                The login page only shows a general message. This note is kept until the next
+                successful sign-in or a change of these settings.
+              </p>
+            </Alert>
+          )}
           {afterSave && !afterSave.ok && (
             <Alert tone="warn">
               <p className="font-medium">
@@ -542,6 +560,10 @@ export function OidcSection({ api }: { api: AdminApi }) {
                   </dd>
                   <dt>Keys</dt>
                   <dd className="break-all font-mono">{test.endpoints.jwks}</dd>
+                  <dt>UserInfo</dt>
+                  <dd className="break-all font-mono">
+                    {test.endpoints.userinfo ?? "not advertised"}
+                  </dd>
                   <dt>End session</dt>
                   <dd className="break-all font-mono">
                     {test.endpoints.endSession ?? "not advertised"}
@@ -552,7 +574,7 @@ export function OidcSection({ api }: { api: AdminApi }) {
                 <p className="mt-2 text-xs">
                   ID tokens are accepted with the audiences {test.audiences.join(", ")}. A test has
                   no token to check, so a mismatch only shows at sign-in; if it says “not a trusted
-                  audience”, add the extra audience (for ZITADEL the project ID) under trusted
+                  audience”, accept audiences by azp (ZITADEL) or add the extra one under trusted
                   audiences.
                 </p>
               )}

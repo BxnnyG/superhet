@@ -85,6 +85,7 @@ impl Diagnosis {
                 "authorization": e.authorization,
                 "token": e.token,
                 "jwks": e.jwks,
+                "userinfo": e.userinfo,
                 "end_session": e.end_session,
             });
         }

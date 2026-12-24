@@ -10,8 +10,10 @@ pub(crate) mod flow;
 pub(crate) mod hints;
 pub(crate) mod link;
 pub(crate) mod logout;
+pub(crate) mod refusal;
 mod routes;
 mod routes_logout;
+pub(crate) mod userinfo;
 
 use std::time::Duration;
 
@@ -42,6 +44,8 @@ pub struct OidcState {
     pub(crate) providers: client::ProviderCache,
     pub(crate) replay: logout::ReplayStore,
     pub(crate) backchannel_limiter: Limiter,
+    /// Why the last login was refused, for the admin page.
+    pub(crate) refusal: refusal::LastRefusal,
 }
 
 impl Default for OidcState {
@@ -52,6 +56,7 @@ impl Default for OidcState {
             providers: client::ProviderCache::default(),
             replay: logout::ReplayStore::default(),
             backchannel_limiter: Limiter::new(BACKCHANNEL_LIMITS),
+            refusal: refusal::LastRefusal::default(),
         }
     }
 }

@@ -729,6 +729,22 @@ fn a_dying_tool_fails_the_plugin_so_the_host_restarts_it() {
 }
 
 #[test]
+fn a_tool_that_stops_reading_does_not_hang_the_stop() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let mut rig = start(
+        Tool::Fake(&[("FAKE_M17_LSF", LSF_CLEAR), ("FAKE_M17_DEAF", "1")]),
+        // Far more than the pipe to the tool holds.
+        Input::Samples(blank(400), Duration::from_millis(2)),
+        "null",
+    );
+    rig.host.drain(2000);
+    assert!(rig.stop().success());
+}
+
+#[test]
 fn a_missing_tool_is_reported_and_fails_the_plugin() {
     let mut rig = start(Tool::Missing, Input::None, "null");
     let status = rig.wait(10);

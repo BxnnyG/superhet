@@ -181,9 +181,37 @@ pub struct Settings {
     pub schedule: Schedule,
     /// What it does.
     pub config: Config,
+    /// A Start by hand outside the windows of a timed schedule: the survey runs until this time
+    /// (unix seconds). Set by the API, never by the client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub override_until: Option<i64>,
 }
 
+/// How long a Start by hand outside the schedule runs.
+pub const OVERRIDE_S: i64 = 3_600;
+
 impl Settings {
+    /// Whether the survey should run at `unix_s` (`None`: a manual schedule, hands off).
+    /// `zone_offset_min` is the current offset of the schedule's time zone, if resolved.
+    #[must_use]
+    pub fn due(&self, unix_s: i64, zone_offset_min: Option<i32>) -> Option<bool> {
+        if !self.enabled {
+            return Some(false);
+        }
+        if self.schedule.is_timed() && self.override_until.is_some_and(|until| unix_s < until) {
+            return Some(true);
+        }
+        self.schedule.due_at(unix_s, zone_offset_min)
+    }
+
+    /// Note a Start by hand at `unix_s`: outside the windows of a timed schedule it becomes an
+    /// override of [`OVERRIDE_S`], otherwise there is nothing to override.
+    pub fn start_by_hand(&mut self, unix_s: i64, zone_offset_min: Option<i32>) {
+        let outside = self.schedule.is_timed()
+            && self.schedule.due_at(unix_s, zone_offset_min) == Some(false);
+        self.override_until = outside.then_some(unix_s + OVERRIDE_S);
+    }
+
     /// Check the schedule and the configuration.
     ///
     /// # Errors
@@ -220,5 +248,27 @@ mod tests {
         c.ranges.clear();
         assert!(c.validate().is_err());
         assert!(serde_json::from_str::<Config>(r#"{"nope":1}"#).is_err());
+    }
+
+    #[test]
+    fn a_start_outside_the_window_is_a_bounded_override() {
+        let mut s = Settings {
+            enabled: true,
+            schedule: Schedule::Nightly {
+                start_hour: 1,
+                end_hour: 2,
+                utc_offset_min: 0,
+                time_zone: None,
+            },
+            ..Settings::default()
+        };
+        let noon = 12 * 3600;
+        assert_eq!(s.due(noon, None), Some(false));
+        s.start_by_hand(noon, None);
+        assert_eq!(s.override_until, Some(noon + OVERRIDE_S));
+        assert_eq!(s.due(noon + 60, None), Some(true));
+        assert_eq!(s.due(noon + OVERRIDE_S, None), Some(false));
+        s.start_by_hand(3600, None); // inside the window: no override
+        assert_eq!(s.override_until, None);
     }
 }
