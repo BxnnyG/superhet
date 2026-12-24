@@ -10,6 +10,11 @@
 //! codec and withheld for encrypted calls; the **missing-codec state** (everything but the audio
 //! works, `codec.state = "missing"`); a broken codec; the tool's command line; a dying tool; and the
 //! state without `tetra-rx` (`tool.state = "missing"`, the plugin stays up).
+//!
+//! Direct mode is the adapter's own receiver: here the signal comes from the transmitter in
+//! `tests/dmo_air`, and what reaches the stand-in codec is compared bit for bit.
+
+mod dmo_air;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -226,7 +231,25 @@ enum Codec {
     Broken,
 }
 
+/// What the host sends.
+enum Signal {
+    /// osmo-tetra's test burst over and over.
+    TmoBurst,
+    /// These samples once, then silence.
+    Once(Vec<num_complex::Complex32>),
+}
+
 fn start(tool: Tool, codec: Codec, config: &str) -> Rig {
+    start_with(tool, codec, config, Signal::TmoBurst, &[])
+}
+
+fn start_with(
+    tool: Tool,
+    codec: Codec,
+    config: &str,
+    signal: Signal,
+    environment: &[(&str, &Path)],
+) -> Rig {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "superhet-tetra-test-{}-{}",
@@ -305,6 +328,9 @@ fn start(tool: Tool, codec: Codec, config: &str) -> Rig {
         }
         Codec::NotInstalled => {}
     }
+    for (key, value) in environment {
+        command.env(key, value);
+    }
     let child = command
         .env("PATH", path)
         .env("SUPERHET_SOCKET", &socket)
@@ -349,8 +375,14 @@ fn start(tool: Tool, codec: Codec, config: &str) -> Rig {
         let feeding = Arc::clone(&feeding);
         let bits = burst_bits();
         std::thread::spawn(move || {
-            let stream: Vec<u8> = bits.iter().copied().cycle().take(510 * 100).collect();
-            let iq = phy::modulate(&stream, 300.0, 3, 0.02);
+            let (iq, once) = match signal {
+                Signal::TmoBurst => {
+                    let stream: Vec<u8> = bits.iter().copied().cycle().take(510 * 100).collect();
+                    (phy::modulate(&stream, 300.0, 3, 0.02), false)
+                }
+                Signal::Once(iq) => (iq, true),
+            };
+            let silence = vec![0u8; 2880 * 8];
             let chunks: Vec<Vec<u8>> = iq
                 .chunks(2880)
                 .map(|c| {
@@ -361,7 +393,12 @@ fn start(tool: Tool, codec: Codec, config: &str) -> Rig {
                 .collect();
             let mut seq = 0u64;
             while feeding.load(Ordering::SeqCst) {
-                let chunk = &chunks[usize::try_from(seq).expect("seq") % chunks.len()];
+                let index = usize::try_from(seq).expect("seq");
+                let chunk = if once && index >= chunks.len() {
+                    &silence
+                } else {
+                    &chunks[index % chunks.len()]
+                };
                 let header = SamplesHeader {
                     seq,
                     timestamp_ns: 0,
@@ -373,7 +410,8 @@ fn start(tool: Tool, codec: Codec, config: &str) -> Rig {
                     return;
                 }
                 seq += 1;
-                std::thread::sleep(Duration::from_millis(if seq < 120 { 5 } else { 20 }));
+                let pause = if !once && seq < 120 { 5 } else { 20 };
+                std::thread::sleep(Duration::from_millis(pause));
             }
         });
     }
@@ -704,6 +742,135 @@ fn a_decoder_that_stops_reading_does_not_hang_the_stop() {
     );
     // One byte per bit, 36 kB/s and more: the pipe to the decoder is full well within this.
     rig.host.drain(6000);
+    assert!(rig.stop().success());
+}
+
+// ------------------------------------------------------------------ direct mode
+
+/// A group call between two radios: set-up, ten speech slots, release. Returns the samples and
+/// the speech bits sent.
+fn direct_call() -> (Vec<num_complex::Complex32>, Vec<Vec<u8>>) {
+    let sync = dmo_air::Sync::default();
+    let a = dmo_air::Addresses::group(2_620_001, 9001);
+    let elements = dmo_air::call_elements(true, false);
+    let colour = a.colour(0);
+    let mut air = dmo_air::Air::default();
+    for slot in [0, 2, 4, 6] {
+        air.message(slot, &sync, &a, u32::from(slot < 4), 8, &elements);
+    }
+    let mut noise = dmo_air::Noise(41);
+    let speech: Vec<Vec<u8>> = (2..12)
+        .map(|frame| {
+            let bits = noise.bits(432);
+            air.traffic(frame * 4, &bits, &colour);
+            bits
+        })
+        .collect();
+    let mut cause = Vec::new();
+    dmo_air::field(&mut cause, 2, 4);
+    air.message(12 * 4, &sync, &a, 0, 14, &cause);
+    let iq = air.signal(&dmo_air::Channel {
+        offset_hz: -900.0,
+        delay: 11.4,
+        es_n0_db: Some(20.0),
+        seed: 2,
+    });
+    (iq, speech)
+}
+
+/// The words of a channel decoder block that carry the 432 bits (114, 114, 114 and 90 after each
+/// marker), as the bits they stand for.
+fn block_bits(block: &[u8]) -> Vec<u8> {
+    let words: Vec<i16> = block
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|w| i16::from_ne_bytes(*w))
+        .collect();
+    assert_eq!(words.len(), 690);
+    assert_eq!((words[0], words[115], words[230]), (0x6b21, 0x6b22, 0x6b23));
+    (1..115)
+        .chain(116..230)
+        .chain(231..345)
+        .chain(346..436)
+        .map(|i| u8::from(words[i] < 0))
+        .collect()
+}
+
+#[test]
+fn a_direct_mode_call_reaches_the_events_and_the_codec_without_tetra_rx() {
+    need_python!();
+    let record = temp_file("dmo-codec");
+    let _ = std::fs::remove_file(&record);
+    let (iq, speech) = direct_call();
+    let mut rig = start_with(
+        Tool::Missing(None),
+        Codec::Installed,
+        r#"{"mode": "dmo"}"#,
+        Signal::Once(iq),
+        &[("FAKE_CODEC_RECORD", &record)],
+    );
+    rig.host.wait_for("the call to end", 30, |f| ended(f, 1));
+    rig.host
+        .wait_for("the voice", 10, |f| audio_bytes(f) > 40_000);
+    rig.host.drain(300);
+    assert_eq!(
+        kinds(&rig.host.frames),
+        ["tetra.call.start", "tetra.call.end"]
+    );
+    let end = events(&rig.host.frames)[1]["data"].clone();
+    assert_eq!(
+        (end["src"].as_u64(), end["dst"].as_u64()),
+        (Some(2_620_001), Some(9001))
+    );
+    assert_eq!(end["mode"], "dmo");
+    assert_eq!(end["audio_ms"], 600);
+    let status = last_status(&rig.host.frames).expect("status");
+    assert_eq!(status["tool"]["state"], "unused");
+    assert_eq!(status["calls"], 1);
+    assert_eq!(status["last"]["mode"], "dmo");
+    let given: Vec<Vec<u8>> = std::fs::read(&record)
+        .expect("codec input")
+        .chunks(1380)
+        .map(block_bits)
+        .collect();
+    assert_eq!(given.len(), speech.len());
+    for (got, sent) in given.iter().zip(&speech) {
+        let wrong = got.iter().zip(sent).filter(|(a, b)| a != b).count();
+        assert_eq!(wrong, 0, "at 20 dB every bit is right");
+    }
+    let _ = std::fs::remove_file(&record);
+    assert_events_match_the_manifest(&rig.host.frames);
+    assert!(rig.stop().success());
+}
+
+#[test]
+fn in_auto_mode_direct_mode_silences_what_tetra_rx_makes_of_it() {
+    need_python!();
+    // The stand-in reports a cell and a call, but only after sixteen bursts' worth of bits, when
+    // the direct mode set-up has long been decoded.
+    let transcript = temp_file("late-transcript");
+    let group_call =
+        std::fs::read_to_string(fixtures().join("transcripts/group-call.udp")).expect("transcript");
+    std::fs::write(&transcript, format!("{}{group_call}", "---\n".repeat(16))).expect("write");
+    let (iq, _) = direct_call();
+    let mut rig = start_with(
+        Tool::OnPath(transcript.to_str().expect("utf8"), &[]),
+        Codec::NotInstalled,
+        "null",
+        Signal::Once(iq),
+        &[],
+    );
+    rig.host.wait_for("the call to end", 30, |f| ended(f, 1));
+    rig.host.drain(2000);
+    assert_eq!(
+        kinds(&rig.host.frames),
+        ["tetra.call.start", "tetra.call.end"]
+    );
+    let status = last_status(&rig.host.frames).expect("status");
+    assert_eq!(status["tool"]["state"], "ready");
+    assert!(status["cell"].is_null(), "{status}");
+    let _ = std::fs::remove_file(&transcript);
     assert!(rig.stop().success());
 }
 
