@@ -19,6 +19,7 @@
 pub mod audio;
 pub mod audit;
 pub mod config;
+pub mod iqring;
 pub mod metrics;
 #[cfg(feature = "opus")]
 pub mod opus;

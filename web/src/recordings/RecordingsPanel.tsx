@@ -18,7 +18,15 @@ import {
   toasts,
 } from "../ui";
 import { type Recording, type RecordingsApi, fileUrl, recordingsApi } from "./api";
-import { STATE_TEXT, endReason, formatBytes, formatClock, isRunning, subtitle } from "./model";
+import {
+  STATE_TEXT,
+  endReason,
+  formatBytes,
+  formatClock,
+  isRunning,
+  listRows,
+  subtitle,
+} from "./model";
 import { useRecordings } from "./useRecordings";
 
 const KIND_OPTIONS = [
@@ -101,130 +109,146 @@ export function RecordingsPanel({
           </div>
         )}
         <ul className="flex flex-col">
-          {list.items.map((r) => (
-            <li
-              key={r.id}
-              className="flex flex-col gap-1.5 border-b border-border px-4 py-3"
-              data-testid="recording-row"
-            >
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  {renaming === r.id ? (
-                    <TextField
-                      label="Title"
-                      value={draft}
-                      autoFocus
-                      maxLength={200}
-                      onChange={(e) => setDraft(e.target.value)}
-                      onBlur={() => saveName(r)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") saveName(r);
-                        if (e.key === "Escape") setRenaming(null);
-                      }}
-                    />
-                  ) : (
-                    <p className="truncate text-sm font-medium" title={r.title}>
-                      {r.title || `Recording ${r.id}`}
-                    </p>
-                  )}
-                  <p className="truncate text-xs text-fg-muted">{subtitle(r)}</p>
-                </div>
-                {isRunning(r) ? (
-                  <Badge tone="danger">Recording</Badge>
-                ) : r.state !== "done" ? (
-                  <Badge tone="warn">{STATE_TEXT[r.state]}</Badge>
-                ) : null}
-              </div>
-              <p className="text-xs text-fg-subtle">
-                {formatDateTime(r.startedMs)} · {formatClock(r.durationMs)} ·{" "}
-                {formatBytes(r.sizeBytes)}
-                {r.owner !== null && ` · ${r.owner}`}
-              </p>
-              {endReason(r) !== null && <p className="text-xs text-fg-muted">{endReason(r)}</p>}
-              {playing === r.id && r.kind === "audio" && (
-                <audio
-                  controls
-                  autoPlay
-                  preload="metadata"
-                  src={fileUrl(r.id)}
-                  className="h-9 w-full"
-                  aria-label={`Player for ${r.title}`}
-                />
-              )}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {r.kind === "audio" && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={playing === r.id ? <StopIcon size={12} /> : <PlayIcon size={12} />}
-                    onClick={() => setPlaying(playing === r.id ? null : r.id)}
-                  >
-                    {playing === r.id ? "Close" : "Play"}
-                  </Button>
-                )}
-                <a
-                  href={fileUrl(r.id, { download: true })}
-                  download
-                  className="focus-ring inline-flex h-7 items-center gap-1.5 rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
+          {listRows(list.items).map((row) => {
+            if (row.type === "header") {
+              return (
+                <li
+                  key={`group-${row.group}`}
+                  className="border-b border-border bg-surface-1 px-4 py-1.5 text-xs font-medium text-fg-muted"
+                  data-testid="recording-group"
                 >
-                  <DownloadIcon size={12} />
-                  {r.kind === "iq" ? "Data" : "Download"}
-                </a>
-                {r.kind === "iq" && (
-                  <a
-                    href={fileUrl(r.id, { part: "meta" })}
-                    download
-                    className="focus-ring inline-flex h-7 items-center rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
-                  >
-                    SigMF meta
-                  </a>
-                )}
-                {canManage && (
-                  <>
-                    {isRunning(r) && (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        icon={<StopIcon size={12} />}
-                        disabled={busy}
-                        onClick={() => void act("Cannot stop", () => api.stop(r.id))}
-                      >
-                        Stop
-                      </Button>
+                  Saved together · {row.count} {row.count === 1 ? "clip" : "clips"}
+                </li>
+              );
+            }
+            const r = row.rec;
+            return (
+              <li
+                key={r.id}
+                className={`flex flex-col gap-1.5 border-b border-border px-4 py-3 ${r.group === null ? "" : "border-l-2 border-l-accent"}`}
+                data-testid="recording-row"
+              >
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    {renaming === r.id ? (
+                      <TextField
+                        label="Title"
+                        value={draft}
+                        autoFocus
+                        maxLength={200}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onBlur={() => saveName(r)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") saveName(r);
+                          if (e.key === "Escape") setRenaming(null);
+                        }}
+                      />
+                    ) : (
+                      <p className="truncate text-sm font-medium" title={r.title}>
+                        {r.title || `Recording ${r.id}`}
+                      </p>
                     )}
-                    <IconButton
-                      label={r.keep ? "Allow automatic cleanup" : "Keep (protect from cleanup)"}
-                      pressed={r.keep}
-                      disabled={busy}
-                      onClick={() =>
-                        void act("Cannot change Keep", () => api.update(r.id, { keep: !r.keep }))
-                      }
-                    >
-                      <StarIcon size={14} className={r.keep ? "text-warn" : undefined} />
-                    </IconButton>
-                    <IconButton
-                      label="Rename"
-                      disabled={busy}
-                      onClick={() => {
-                        setDraft(r.title);
-                        setRenaming(r.id);
-                      }}
-                    >
-                      <PencilIcon size={14} />
-                    </IconButton>
-                    <IconButton
-                      label="Delete"
-                      disabled={busy || isRunning(r)}
-                      onClick={() => setToDelete(r)}
-                    >
-                      <TrashIcon size={14} />
-                    </IconButton>
-                  </>
+                    <p className="truncate text-xs text-fg-muted">{subtitle(r)}</p>
+                  </div>
+                  {isRunning(r) ? (
+                    <Badge tone="danger">Recording</Badge>
+                  ) : r.state !== "done" ? (
+                    <Badge tone="warn">
+                      {r.meta.incomplete === true ? "Incomplete" : STATE_TEXT[r.state]}
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className="text-xs text-fg-subtle">
+                  {formatDateTime(r.startedMs)} · {formatClock(r.durationMs)} ·{" "}
+                  {formatBytes(r.sizeBytes)}
+                  {r.owner !== null && ` · ${r.owner}`}
+                </p>
+                {endReason(r) !== null && <p className="text-xs text-fg-muted">{endReason(r)}</p>}
+                {playing === r.id && r.kind === "audio" && (
+                  <audio
+                    controls
+                    autoPlay
+                    preload="metadata"
+                    src={fileUrl(r.id)}
+                    className="h-9 w-full"
+                    aria-label={`Player for ${r.title}`}
+                  />
                 )}
-                {!canManage && r.keep && <Badge>kept</Badge>}
-              </div>
-            </li>
-          ))}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {r.kind === "audio" && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={playing === r.id ? <StopIcon size={12} /> : <PlayIcon size={12} />}
+                      onClick={() => setPlaying(playing === r.id ? null : r.id)}
+                    >
+                      {playing === r.id ? "Close" : "Play"}
+                    </Button>
+                  )}
+                  <a
+                    href={fileUrl(r.id, { download: true })}
+                    download
+                    className="focus-ring inline-flex h-7 items-center gap-1.5 rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
+                  >
+                    <DownloadIcon size={12} />
+                    {r.kind === "iq" ? "Data" : "Download"}
+                  </a>
+                  {r.kind === "iq" && (
+                    <a
+                      href={fileUrl(r.id, { part: "meta" })}
+                      download
+                      className="focus-ring inline-flex h-7 items-center rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
+                    >
+                      SigMF meta
+                    </a>
+                  )}
+                  {canManage && (
+                    <>
+                      {isRunning(r) && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          icon={<StopIcon size={12} />}
+                          disabled={busy}
+                          onClick={() => void act("Cannot stop", () => api.stop(r.id))}
+                        >
+                          Stop
+                        </Button>
+                      )}
+                      <IconButton
+                        label={r.keep ? "Allow automatic cleanup" : "Keep (protect from cleanup)"}
+                        pressed={r.keep}
+                        disabled={busy}
+                        onClick={() =>
+                          void act("Cannot change Keep", () => api.update(r.id, { keep: !r.keep }))
+                        }
+                      >
+                        <StarIcon size={14} className={r.keep ? "text-warn" : undefined} />
+                      </IconButton>
+                      <IconButton
+                        label="Rename"
+                        disabled={busy}
+                        onClick={() => {
+                          setDraft(r.title);
+                          setRenaming(r.id);
+                        }}
+                      >
+                        <PencilIcon size={14} />
+                      </IconButton>
+                      <IconButton
+                        label="Delete"
+                        disabled={busy || isRunning(r)}
+                        onClick={() => setToDelete(r)}
+                      >
+                        <TrashIcon size={14} />
+                      </IconButton>
+                    </>
+                  )}
+                  {!canManage && r.keep && <Badge>kept</Badge>}
+                </div>
+              </li>
+            );
+          })}
         </ul>
         {list.hasMore && (
           <div className="p-3">

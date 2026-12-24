@@ -11,6 +11,7 @@ mod audio;
 mod config;
 mod control;
 mod controller;
+mod iqring;
 mod lock;
 mod metrics;
 mod overload;
@@ -154,6 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct Running {
     _pipeline: pipeline::Pipeline,
     _audio: audio::AudioEngine,
+    _iq_ring: Option<iqring::IqRecorder>,
 }
 
 /// Open the device and start the pipelines. NATS connects in the background, so a missing or
@@ -212,11 +214,27 @@ async fn start_pipeline(
     );
     let zoom_engine =
         zoom::ZoomEngine::new(zoom_handle.clone(), config.spectrum.clone(), zoom_sink);
+    // Optional wideband IQ ring (off by default): its own thread, fed from the DSP thread.
+    let mut iq_tap = audio.tap();
+    let mut iq_ring = None;
+    let mut ring_handle = None;
+    if config.iq_ring.enabled() {
+        let ring = iqring::IqRing::new(config.iq_ring, device.sample_rate());
+        let (recorder, feed) = iqring::IqRecorder::start(Arc::clone(&ring))?;
+        tracing::info!(
+            seconds = config.iq_ring.seconds,
+            capacity_mb = ring.status().capacity_bytes / (1024 * 1024),
+            "IQ ring enabled"
+        );
+        iq_tap = iq_tap.with_ring(feed);
+        iq_ring = Some(recorder);
+        ring_handle = Some(ring);
+    }
     let pipeline = pipeline::Pipeline::start(
         device,
         &config.spectrum,
         sink,
-        Some(audio.tap()),
+        Some(iq_tap),
         Some(zoom_engine),
     )?;
     deps.pipeline_running = Some(pipeline.running_flag());
@@ -238,11 +256,13 @@ async fn start_pipeline(
         pipeline.overload(),
         taps,
         scan_probe,
+        ring_handle,
     )
     .await?;
     let running = Running {
         _pipeline: pipeline,
         _audio: audio,
+        _iq_ring: iq_ring,
     };
     Ok((Some(running), Some(service), deps))
 }

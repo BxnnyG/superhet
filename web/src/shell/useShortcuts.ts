@@ -21,6 +21,8 @@ export interface ShortcutContext {
   createVfoAt: (hz: number | null) => void;
   centerHz: number | null;
   startBookmark: () => void;
+  /** Save the replay of every receiver (absent unless the role may record). */
+  saveReplayAll?: () => void;
   openHelp: () => void;
   toggleInspector: () => void;
   /** Open the typed-entry field of the active VFO's frequency readout. */
@@ -94,6 +96,10 @@ export function runShortcut(action: ShortcutAction, ctx: ShortcutContext): boole
       return true;
     case "bookmark":
       ctx.startBookmark();
+      return true;
+    case "saveReplayAll":
+      if (!ctx.saveReplayAll) return false;
+      ctx.saveReplayAll();
       return true;
     case "zoom":
       ctx.zoom(action.factor);
@@ -178,6 +184,8 @@ export function useShortcuts(ctx: ShortcutContext): void {
       }
       const action = shortcutFor(e);
       if (!action || ignoresShortcuts(e.target)) return;
+      // A held key must not save the same replay over and over.
+      if (e.repeat && action.type === "saveReplayAll") return;
       if (runShortcut(action, ref.current)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
