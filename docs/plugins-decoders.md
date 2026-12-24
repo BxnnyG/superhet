@@ -48,9 +48,17 @@ copies its stdin to both and ends if one of them dies. `false` / `true` run one 
 `pocsag.message` data: `baud`, `address` (RIC, `null` for continuation words), `function` (0-3),
 `kind` (`alpha`, `numeric`, `skyper`), `message`, `summary`. `flex.message`: `baud`, `levels`,
 `cycle`, `frame`, `phase`, `capcode` (+ `capcodes` for group calls), `kind`
-(`alpha`, `numeric`, `tone`, `binary`), `message`, `summary`. FLEX is decoded with multimon-ng's
+(`alpha`, `numeric`, `tone`, `binary`), `message`, `summary`, and when multimon-ng prints them
+`fragment` (`complete`, `more`, `last`), `fragment_number` and `message_number` (newer multimon-ng
+only). Fragments are shown as received, not reassembled. FLEX is decoded with multimon-ng's
 `FLEX_NEXT` (the legacy `FLEX` stamps wall-clock time into its lines and has no fragment
 handling). Trailing padding (`<EOT>`, spaces) is stripped.
+
+In the web UI the pager output has an **Addresses** view (default) and the **Log**. Addresses lists
+one row per RIC / capcode: page count, last heard, function codes, baud rates and the last message;
+a click shows the latest 20 messages, and a filter searches addresses and these messages. A FLEX
+group page counts for each capcode. At most 500 addresses are listed (newest first). The view is
+only there where the log is (roles that may use plugins).
 
 Privacy and law: pager traffic is private communication in many countries. Receiving or storing
 the content of pages not addressed to you can be restricted or forbidden (Germany, for example,
@@ -63,6 +71,10 @@ by licensed amateurs; commercial public paging services in Germany have been shu
 other pagers you find are company or hospital systems on private frequencies. There is no public
 FLEX service in Germany (FLEX is mostly North American, 929/931 MHz); the FLEX path is therefore
 tested with a generated recording only.
+
+The aggregated views (Sensors, Addresses, and the FT8 / FT4 / WSPR Stations and Map) are built in
+the browser from the stored history of the decoder on this device (all its instances) plus the live
+feed, up to the newest 2000 events; older ones are in the log and its export.
 
 ## APRS
 
@@ -93,14 +105,22 @@ areas give several packets per minute. A packet that direwolf cannot repair (CRC
 Config: `protocols` (array of rtl_433 protocol numbers, `rtl_433 -R help`); default is rtl_433's
 standard set. Bind to a VFO with a bandwidth of about 250 kHz centred on the sensor band (433.92
 MHz; 868.3 MHz is common for European weather stations). The IQ tap is the VFO's channel filtered
-baseband, so a narrow VFO misses wideband FSK sensors and OOK edges; rtl_433's frequency offset
-and level measurements are not reported.
+baseband, so a narrow VFO misses wideband FSK sensors and OOK edges.
 
 `rtl433.reading` data is rtl_433's JSON object (`model`, `id`, `channel`, `battery_ok`,
-`temperature_C`, `humidity`, ... depending on the model) without the receiver fields (`time`,
-`freq*`, `rssi`, `snr`, `noise`, `mod`) plus `summary`. rtl_433 reads its input in blocks of
+`temperature_C`, `humidity`, ... depending on the model) without `time`, plus `summary`. The
+adapter runs rtl_433 with `-M level -M protocol`, so events also carry `rssi`, `snr`, `noise` (dB,
+relative to full scale of the VFO's samples), `mod`, `protocol` and `freq` or `freq1` / `freq2`
+(MHz). The frequencies are relative to the VFO frequency at the time the decoder started (restart it
+after retuning) and are left out when the host names none. Events stored earlier lack these fields. rtl_433 reads its input in blocks of
 256 KiB, so a reading appears up to about 0.5 s after the transmission ended. Expect false
 positives on noisy bands; restrict `protocols` for a quiet history.
+
+In the web UI the output has a **Sensors** view (default) and the **Log**. Each sensor (model, id,
+channel) is a card with the latest value of every quantity, battery state and last seen; a click
+shows a history chart per quantity (up to 200 readings) and how it was received. Sensors that change
+their id after a battery change appear as new ones; nothing is merged by guessing. A card fades
+after an hour and leaves the dashboard after 7 days; at most 200 sensors are shown.
 
 ## Tests and recordings
 

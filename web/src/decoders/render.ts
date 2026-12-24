@@ -429,7 +429,7 @@ function wspr(e: DecoderEvent, d: Rec): EventView {
 
 type Reading = readonly [key: string, label: string, format: (v: number) => string];
 
-const READINGS: readonly Reading[] = [
+export const READINGS: readonly Reading[] = [
   ["temperature_C", "Temperature", (v) => `${round(v)} °C`],
   ["temperature_F", "Temperature", (v) => `${round(v)} °F`],
   ["humidity", "Humidity", (v) => `${round(v)} %`],
@@ -444,6 +444,22 @@ const READINGS: readonly Reading[] = [
   ["light_lux", "Light", (v) => `${round(v)} lx`],
   ["uv", "UV", (v) => String(round(v))],
   ["battery_V", "Battery", (v) => `${round(v)} V`],
+];
+
+/** How a transmission was received (rtl_433 `-M level`, `-M protocol`). */
+export const RECEPTION: readonly (readonly [
+  key: string,
+  label: string,
+  format: (v: number | string) => string,
+])[] = [
+  ["rssi", "RSSI", (v) => `${v} dB`],
+  ["snr", "SNR", (v) => `${v} dB`],
+  ["noise", "Noise", (v) => `${v} dB`],
+  ["freq", "Frequency", (v) => `${v} MHz`],
+  ["freq1", "Frequency 1", (v) => `${v} MHz`],
+  ["freq2", "Frequency 2", (v) => `${v} MHz`],
+  ["mod", "Modulation", String],
+  ["protocol", "rtl_433 protocol", String],
 ];
 
 function round(v: number): number {
@@ -464,7 +480,14 @@ function rtl433(e: DecoderEvent, d: Rec): EventView {
   put(fields, "ID", idText, true);
   put(fields, "Channel", channelText);
   const parts: string[] = [];
-  const used = new Set(["model", "id", "channel", "summary", "battery_ok"]);
+  const used = new Set([
+    "model",
+    "id",
+    "channel",
+    "summary",
+    "battery_ok",
+    ...RECEPTION.map(([key]) => key),
+  ]);
   for (const [key, label, format] of READINGS) {
     const v = num(d[key]);
     used.add(key);
@@ -476,6 +499,10 @@ function rtl433(e: DecoderEvent, d: Rec): EventView {
     const ok = battery === true || battery === 1;
     parts.push(ok ? "battery ok" : "battery low");
     put(fields, "Battery", ok ? "ok" : "low");
+  }
+  for (const [key, label, format] of RECEPTION) {
+    const v = d[key];
+    if (typeof v === "number" || typeof v === "string") put(fields, label, format(v));
   }
   fields.push(...leftovers(d, used));
 

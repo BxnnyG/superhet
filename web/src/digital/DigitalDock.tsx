@@ -53,6 +53,7 @@ import {
 import type { Vfo } from "../vfo/api";
 import { useLeaveDigitalOnAnalog } from "./actions";
 import { digitalModeOfInstance, digitalOnVfo, expectText, type DigitalMode } from "./modes";
+import { Overview, OVERVIEWS } from "./Overview";
 
 const AprsMapView = lazy(() => import("./AprsMapView").then((m) => ({ default: m.AprsMapView })));
 const AisMapView = lazy(() => import("../ais/AisMapView").then((m) => ({ default: m.AisMapView })));
@@ -236,7 +237,11 @@ function DockPanel({
     <section
       aria-label={`${mode.label} decoder output`}
       data-testid="digital-dock"
-      className="flex max-h-[46%] min-h-0 shrink-0 flex-col border-t border-border bg-surface-1"
+      className={cn(
+        "flex min-h-0 shrink-0 flex-col border-t border-border bg-surface-1",
+        // Tables and dashboards need more room than a log, above all on a phone.
+        OVERVIEWS[mode.id] === undefined ? "max-h-[46%]" : "max-h-[58%] max-phone:max-h-[78%]",
+      )}
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
         <PlainButton
@@ -470,6 +475,52 @@ function Output({
       ? null
       : verdictText;
   const healthy = readOnly ? instance.state === "running" : verdictTone === "success";
+  const log =
+    rows.length === 0 ? (
+      <div className="px-4 py-5 text-sm text-fg-muted" data-testid="dock-empty">
+        <p className="font-medium text-fg">
+          {dsd !== null && !dsd.stale && dsd.status.tool.state === "missing"
+            ? "Waiting for dsd-fme"
+            : drm !== null &&
+                !drm.stale &&
+                (drm.status.tool.state === "missing" || drm.status.tool.state === "unsupported")
+              ? "Waiting for Dream"
+              : tetra !== null &&
+                  !tetra.stale &&
+                  !tetra.status.dmoSync &&
+                  tetra.status.tool.state === "missing"
+                ? "Waiting for tetra-rx"
+                : instance.state === "running"
+                  ? "Listening…"
+                  : "Waiting for the decoder"}
+        </p>
+        <p className="mt-1 max-w-prose">{expectText(mode, vfo?.freqHz ?? instance.freqHz)}</p>
+        {!snap.loaded && <p className="mt-1 text-xs text-fg-subtle">Loading history…</p>}
+      </div>
+    ) : (
+      <div
+        className="min-h-0 flex-1 overflow-y-auto"
+        role="table"
+        aria-label={`${mode.label} output`}
+      >
+        <div
+          role="row"
+          className="sticky top-0 z-10 grid grid-cols-[4.5rem_minmax(7rem,12rem)_minmax(9rem,16rem)_minmax(0,1fr)] gap-x-3 border-b border-border bg-surface-1 px-3 py-1 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase max-phone:grid-cols-[3.5rem_minmax(0,1fr)]"
+        >
+          <span role="columnheader">Time</span>
+          <span role="columnheader">{h1}</span>
+          <span role="columnheader" className="max-phone:hidden">
+            {h2}
+          </span>
+          <span role="columnheader" className="max-phone:hidden">
+            {h3}
+          </span>
+        </div>
+        {rows.map((e) => (
+          <Row key={e.id} event={e} aircraftFor={aircraftFor} />
+        ))}
+      </div>
+    );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col border-t border-border">
@@ -523,7 +574,9 @@ function Output({
           />
         </div>
       )}
-      {hasMap && view === "map" && rows.length > 0 ? (
+      {OVERVIEWS[mode.id] !== undefined ? (
+        <Overview mode={mode} device={device} store={store} snap={snap} log={log} />
+      ) : hasMap && view === "map" && rows.length > 0 ? (
         <Suspense
           fallback={
             <p role="status" className="px-4 py-3 text-sm text-fg-muted">
@@ -539,50 +592,8 @@ function Output({
             <AprsMapView events={mapEvents} />
           )}
         </Suspense>
-      ) : rows.length === 0 ? (
-        <div className="px-4 py-5 text-sm text-fg-muted" data-testid="dock-empty">
-          <p className="font-medium text-fg">
-            {dsd !== null && !dsd.stale && dsd.status.tool.state === "missing"
-              ? "Waiting for dsd-fme"
-              : drm !== null &&
-                  !drm.stale &&
-                  (drm.status.tool.state === "missing" || drm.status.tool.state === "unsupported")
-                ? "Waiting for Dream"
-                : tetra !== null &&
-                    !tetra.stale &&
-                    !tetra.status.dmoSync &&
-                    tetra.status.tool.state === "missing"
-                  ? "Waiting for tetra-rx"
-                  : instance.state === "running"
-                    ? "Listening…"
-                    : "Waiting for the decoder"}
-          </p>
-          <p className="mt-1 max-w-prose">{expectText(mode, vfo?.freqHz ?? instance.freqHz)}</p>
-          {!snap.loaded && <p className="mt-1 text-xs text-fg-subtle">Loading history…</p>}
-        </div>
       ) : (
-        <div
-          className="min-h-0 flex-1 overflow-y-auto"
-          role="table"
-          aria-label={`${mode.label} output`}
-        >
-          <div
-            role="row"
-            className="sticky top-0 z-10 grid grid-cols-[4.5rem_minmax(7rem,12rem)_minmax(9rem,16rem)_minmax(0,1fr)] gap-x-3 border-b border-border bg-surface-1 px-3 py-1 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase max-phone:grid-cols-[3.5rem_minmax(0,1fr)]"
-          >
-            <span role="columnheader">Time</span>
-            <span role="columnheader">{h1}</span>
-            <span role="columnheader" className="max-phone:hidden">
-              {h2}
-            </span>
-            <span role="columnheader" className="max-phone:hidden">
-              {h3}
-            </span>
-          </div>
-          {rows.map((e) => (
-            <Row key={e.id} event={e} aircraftFor={aircraftFor} />
-          ))}
-        </div>
+        log
       )}
     </div>
   );
