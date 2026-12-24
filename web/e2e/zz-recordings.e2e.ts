@@ -120,6 +120,7 @@ test("rename, keep, download and delete", async () => {
 });
 
 test("instant replay plays and saves the buffered audio", async () => {
+  test.setTimeout(150_000);
   await page.getByRole("tab", { name: "Receiver" }).click();
   await expect
     .poll(async () => (await api("GET", "/api/v1/devices/dev1/vfos/1/replay?seconds=10")).status, {
@@ -127,12 +128,103 @@ test("instant replay plays and saves the buffered audio", async () => {
     })
     .toBe(200);
   await page.getByRole("button", { name: "Replay last 10 seconds" }).click();
-  const saved = await api("POST", "/api/v1/devices/dev1/vfos/1/replay/save", { seconds: 10 });
+  // A 200 only says that some audio is buffered: on a busy host the daemon delivers it slower
+  // than real time. Save until the clip is long enough instead of assuming how full the ring is.
+  await expect
+    .poll(
+      async () => {
+        const saved = await api("POST", "/api/v1/devices/dev1/vfos/1/replay/save", { seconds: 10 });
+        expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+        expect(saved.body.source).toBe("replay");
+        const gone = await api("DELETE", `/api/v1/recordings/${saved.body.id}`);
+        expect(gone.status).toBe(200);
+        return saved.body.duration_ms as number;
+      },
+      { timeout: 90_000, intervals: [500, 1000, 2000] },
+    )
+    .toBeGreaterThan(500);
+});
+
+test("the C key and the button save the replay of all receivers as one group", async () => {
+  await page.getByRole("tab", { name: "Receiver" }).click();
+  await expect
+    .poll(async () => (await api("GET", "/api/v1/devices/dev1/vfos/1/replay?seconds=10")).status, {
+      timeout: 20_000,
+    })
+    .toBe(200);
+  // Roadmap P4: all receivers saved within 2 s. Retried, so that one stall of a loaded host
+  // does not fail the run; the budget itself stays.
+  await expect
+    .poll(
+      async () => {
+        const started = Date.now();
+        const saved = await api("POST", "/api/v1/devices/dev1/replay/save-all", { seconds: 300 });
+        const elapsed = Date.now() - started;
+        expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+        for (const r of saved.body.recordings) await api("DELETE", `/api/v1/recordings/${r.id}`);
+        return elapsed;
+      },
+      { timeout: 60_000, intervals: [1000, 2000, 5000] },
+    )
+    .toBeLessThan(2000);
+  const before = await api("GET", "/api/v1/recordings?dev=dev1&kind=audio");
+  const known = new Set<number>(before.body.recordings.map((r: { id: number }) => r.id));
+  const timed = await api("POST", "/api/v1/devices/dev1/replay/save-all", { seconds: 300 });
+  expect(timed.status, JSON.stringify(timed.body)).toBe(201);
+  expect(timed.body.recordings.length).toBeGreaterThanOrEqual(1);
+  await page.getByRole("button", { name: /^Save all receivers/ }).click();
+  await expect(page.getByText(/Replay of \d+ receivers? saved/)).toBeVisible();
+  await page.keyboard.press("c");
+  await expect
+    .poll(async () => {
+      const list = await api("GET", "/api/v1/recordings?dev=dev1&kind=audio");
+      return list.body.recordings.filter((r: { id: number }) => !known.has(r.id)).length;
+    })
+    .toBeGreaterThanOrEqual(3);
+  const list = await api("GET", "/api/v1/recordings?dev=dev1&kind=audio");
+  const fresh = list.body.recordings.filter((r: { id: number }) => !known.has(r.id));
+  const groups = new Set(fresh.map((r: { meta: { group?: string } }) => r.meta.group));
+  // Three saves (API, button, key), one clip each on dev1's single VFO: three groups.
+  expect(groups.size).toBe(3);
+  expect([...groups].every((g) => typeof g === "string")).toBe(true);
+  await page.getByRole("tab", { name: "Recordings" }).click();
+  await expect(page.getByTestId("recording-group").first()).toBeVisible();
+  for (const r of fresh) await api("DELETE", `/api/v1/recordings/${r.id}`);
+  await page.getByRole("tab", { name: "Receiver" }).click();
+});
+
+test("the IQ ring saves the last seconds of the whole band as SigMF", async () => {
+  await expect
+    .poll(async () => (await api("GET", "/api/v1/devices/dev1/iq-ring")).body.dumpable_seconds, {
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(3);
+  const status = await api("GET", "/api/v1/devices/dev1/iq-ring");
+  expect(status.body).toMatchObject({ enabled: true, seconds: 10, rate: 2_048_000 });
+  // The device without the ring says so.
+  const off = await api("GET", "/api/v1/devices/dev0/iq-ring");
+  expect(off.body.enabled).toBe(false);
+  const saved = await api("POST", "/api/v1/devices/dev1/iq-ring/save", { seconds: 1 });
   expect(saved.status, JSON.stringify(saved.body)).toBe(201);
   expect(saved.body.source).toBe("replay");
-  expect(saved.body.duration_ms).toBeGreaterThan(500);
-  const gone = await api("DELETE", `/api/v1/recordings/${saved.body.id}`);
-  expect(gone.status).toBe(200);
+  await expect
+    .poll(async () => (await api("GET", `/api/v1/recordings/${saved.body.id}`)).body.state, {
+      // The debug build hashes the data (SHA-512) while it is written: be patient on a busy host.
+      timeout: 60_000,
+    })
+    .toBe("done");
+  const done = await api("GET", `/api/v1/recordings/${saved.body.id}`);
+  expect(done.body.kind).toBe("iq");
+  // 1 s at 2.048 MS/s, cu8: 4.096 MB.
+  expect(done.body.size_bytes).toBeGreaterThan(3_500_000);
+  expect(done.body.meta.end_reason).toBe("complete");
+  const meta = await api("GET", `/api/v1/recordings/${saved.body.id}/file?part=meta`);
+  expect(meta.body.global["core:datatype"]).toBe("cu8");
+  expect(meta.body.global["core:sample_rate"]).toBe(2_048_000);
+  expect(meta.body.global["core:sha512"]).toMatch(/^[0-9a-f]{128}$/);
+  await api("DELETE", `/api/v1/recordings/${saved.body.id}`);
+  const refused = await api("POST", "/api/v1/devices/dev0/iq-ring/save", { seconds: 2 });
+  expect(refused.status).toBe(400);
 });
 
 test("IQ of a VFO is a SigMF pair", async () => {

@@ -7,7 +7,7 @@
 //! re-encoding). An IQ recording opens a tap at the daemon (`docs/plugin-contract.md`, taps) and
 //! appends the bytes it receives to a SigMF data file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -153,6 +153,8 @@ pub struct SaveReplay<'a> {
     pub freq_hz: Option<i64>,
     /// Mode.
     pub mode: Option<String>,
+    /// Group id when several VFOs are saved together (`meta.group`).
+    pub group: Option<&'a str>,
 }
 
 /// Parameters of an audio recording.
@@ -265,7 +267,21 @@ pub struct Manager {
     feeds: Mutex<Feeds>,
     active: Mutex<HashMap<i64, Active>>,
     hooks: Mutex<HashMap<String, Hook>>,
+    /// Devices whose "save all receivers" is running.
+    saving_all: Mutex<HashSet<String>>,
     over_quota: AtomicBool,
+}
+
+/// Holds the "save all" slot of a device until dropped.
+pub struct SaveAllGuard {
+    mgr: Arc<Manager>,
+    device: String,
+}
+
+impl Drop for SaveAllGuard {
+    fn drop(&mut self) {
+        lock(&self.mgr.saving_all).remove(&self.device);
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -276,6 +292,12 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Wall clock in Unix milliseconds.
+#[must_use]
+pub fn unix_ms() -> i64 {
+    now_ms()
 }
 
 fn now_ns() -> u64 {
@@ -317,6 +339,7 @@ impl Manager {
             feeds: Mutex::default(),
             active: Mutex::default(),
             hooks: Mutex::default(),
+            saving_all: Mutex::default(),
             over_quota: AtomicBool::new(false),
         })
     }
@@ -359,6 +382,17 @@ impl Manager {
     #[must_use]
     pub fn quota_exhausted(&self) -> bool {
         self.over_quota.load(Ordering::Relaxed)
+    }
+
+    /// Claim the "save all receivers" slot of `device`; `None` while one is running.
+    #[must_use]
+    pub fn begin_save_all(self: &Arc<Self>, device: &str) -> Option<SaveAllGuard> {
+        lock(&self.saving_all)
+            .insert(device.to_owned())
+            .then(|| SaveAllGuard {
+                mgr: Arc::clone(self),
+                device: device.to_owned(),
+            })
     }
 
     /// Live size and duration of a running recording.
@@ -418,6 +452,7 @@ impl Manager {
             owner,
             freq_hz,
             mode,
+            group,
         } = req;
         let pool = self.db.as_ref().ok_or(StartError::NoDatabase)?;
         let (bytes, frames) = self
@@ -452,7 +487,13 @@ impl Manager {
             state: "done".into(),
             duration_ms,
             size_bytes: i64::try_from(bytes.len()).unwrap_or(0),
-            meta: json!({"gated": gated, "replay_seconds": seconds, "segments": [{"at_ms": 0, "unix_ms": started_ms}]}),
+            meta: {
+                let mut meta = json!({"gated": gated, "replay_seconds": seconds, "segments": [{"at_ms": 0, "unix_ms": started_ms}]});
+                if let Some(group) = group {
+                    meta["group"] = json!(group);
+                }
+                meta
+            },
         };
         if let Err(err) = db::insert(pool, &new).await {
             let _ = tokio::fs::remove_file(&path).await;
@@ -1293,6 +1334,10 @@ fn close_payload(tap_id: &str) -> Vec<u8> {
 fn serial() -> u32 {
     (now_ns() & 0xFFFF_FFFF) as u32
 }
+
+#[path = "recorder_iqring.rs"]
+mod iqring;
+pub use iqring::IqRingSave;
 
 #[cfg(test)]
 #[path = "recorder_tests.rs"]

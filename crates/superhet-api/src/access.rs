@@ -213,6 +213,9 @@ pub const RULES: &[Rule] = &[
         "/api/v1/devices/{dev}/vfos/{id}/replay/save",
         Operator,
     ),
+    rule("GET", "/api/v1/devices/{dev}/iq-ring", Listener),
+    rule("POST", "/api/v1/devices/{dev}/iq-ring/save", Operator),
+    rule("POST", "/api/v1/devices/{dev}/replay/save-all", Operator),
     // WebSocket upgrades.
     rule("GET", "/api/v1/ws/spectrum", Guest),
     rule("GET", "/api/v1/ws/audio", Guest),

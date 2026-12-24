@@ -2,6 +2,7 @@
 
 use superhet_bus::subjects;
 
+use crate::iqring::{self, IqRingConfig};
 use crate::vfo::{DEFAULT_MAX_VFOS, MAX_VFOS_LIMIT};
 
 /// Errors in the environment configuration.
@@ -48,6 +49,8 @@ pub struct Config {
     pub spectrum: SpectrumSettings,
     /// Most VFOs the device runs at once (`SUPERHET_MAX_VFOS`, default 8, at most 64).
     pub max_vfos: usize,
+    /// Wideband IQ ring (`SUPERHET_IQ_RING_SECONDS`, default off; `SUPERHET_IQ_RING_MAX_MB`).
+    pub iq_ring: IqRingConfig,
 }
 
 fn parse<T: std::str::FromStr>(
@@ -103,6 +106,20 @@ impl Config {
                 reason: format!("must be between 1 and {MAX_VFOS_LIMIT}"),
             });
         }
+        let ring_seconds: u32 = parse(&get, "SUPERHET_IQ_RING_SECONDS", 0)?;
+        if ring_seconds > iqring::MAX_SECONDS {
+            return Err(ConfigError::Invalid {
+                var: "SUPERHET_IQ_RING_SECONDS",
+                reason: format!("at most {} (0 = off)", iqring::MAX_SECONDS),
+            });
+        }
+        let ring_mb: u64 = parse(&get, "SUPERHET_IQ_RING_MAX_MB", iqring::DEFAULT_MAX_MB)?;
+        if !(1..=iqring::MAX_MAX_MB).contains(&ring_mb) {
+            return Err(ConfigError::Invalid {
+                var: "SUPERHET_IQ_RING_MAX_MB",
+                reason: format!("must be between 1 and {}", iqring::MAX_MAX_MB),
+            });
+        }
         let label = get("SUPERHET_DEVICE_LABEL")
             .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty());
@@ -120,6 +137,10 @@ impl Config {
             label,
             spectrum,
             max_vfos,
+            iq_ring: IqRingConfig {
+                seconds: ring_seconds,
+                max_bytes: ring_mb * 1024 * 1024,
+            },
         })
     }
 }
@@ -156,6 +177,30 @@ mod tests {
             assert!(
                 Config::from_lookup(lookup(&[("SUPERHET_MAX_VFOS", bad)])).is_err(),
                 "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_iq_ring_is_off_by_default_and_bounded() {
+        let c = Config::from_lookup(lookup(&[])).expect("defaults");
+        assert!(!c.iq_ring.enabled());
+        assert_eq!(c.iq_ring.max_bytes, 512 * 1024 * 1024);
+        let c = Config::from_lookup(lookup(&[
+            ("SUPERHET_IQ_RING_SECONDS", "60"),
+            ("SUPERHET_IQ_RING_MAX_MB", "256"),
+        ]))
+        .expect("valid");
+        assert_eq!((c.iq_ring.seconds, c.iq_ring.max_bytes), (60, 256 << 20));
+        for (var, bad) in [
+            ("SUPERHET_IQ_RING_SECONDS", "301"),
+            ("SUPERHET_IQ_RING_SECONDS", "-1"),
+            ("SUPERHET_IQ_RING_MAX_MB", "0"),
+            ("SUPERHET_IQ_RING_MAX_MB", "9000"),
+        ] {
+            assert!(
+                Config::from_lookup(lookup(&[(var, bad)])).is_err(),
+                "{var}={bad}"
             );
         }
     }

@@ -34,7 +34,7 @@ use crate::access::Principal;
 use crate::device_access::{self, Need, Subject};
 use crate::devices::{DevicesState, ctl_state, failure, guard_mutation, json};
 use crate::recorder::{
-    self, AudioStart, IqSource, IqStart, Manager, Owner, SaveReplay, StartError, Stop,
+    self, AudioStart, IqRingSave, IqSource, IqStart, Manager, Owner, SaveReplay, StartError, Stop,
 };
 
 /// Largest accepted request body.
@@ -77,6 +77,15 @@ pub fn router(state: RecordingsState) -> Router {
         .route(
             "/api/v1/devices/{dev}/vfos/{id}/replay/save",
             post(save_replay).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route("/api/v1/devices/{dev}/iq-ring", get(iq_ring_status))
+        .route(
+            "/api/v1/devices/{dev}/iq-ring/save",
+            post(save_iq_ring).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/devices/{dev}/replay/save-all",
+            post(save_all_replays).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
         .with_state(state)
 }
@@ -884,6 +893,7 @@ async fn save_replay(
             owner: &owner_of(&principal),
             freq_hz,
             mode,
+            group: None,
         })
         .await
     {
@@ -907,6 +917,213 @@ async fn save_replay(
         }
         Err(err) => start_failure(err),
     }
+}
+
+/// Seconds the "save everything" shortcut and the IQ save fall back to.
+const DEFAULT_SAVE_SECONDS: u32 = 30;
+/// Longest IQ ring save a request may ask for (the daemon clamps to its window).
+const MAX_IQ_SAVE_SECONDS: u32 = 300;
+
+async fn iq_ring_status(
+    State(state): State<RecordingsState>,
+    Extension(_): Extension<Principal>,
+    Path(device): Path<String>,
+) -> Response {
+    match state.mgr.iq_ring_status(&device).await {
+        Ok(status) => json(StatusCode::OK, status.to_json().to_string()),
+        Err(err) => start_failure(err),
+    }
+}
+
+fn parse_save_body(body: &Bytes) -> Result<SaveBody, Box<Response>> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(SaveBody::default());
+    }
+    serde_json::from_slice::<SaveBody>(body)
+        .map_err(|_| Box::new(invalid("malformed request body")))
+}
+
+async fn save_iq_ring(
+    State(state): State<RecordingsState>,
+    Extension(principal): Extension<Principal>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = guard_mutation(&state.devices, &headers, !body.is_empty()) {
+        return *r;
+    }
+    let request = match parse_save_body(&body) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let title = match request.title.as_deref().map(clean_title).transpose() {
+        Ok(t) => t.unwrap_or_default(),
+        Err(m) => return invalid(m),
+    };
+    let doc = match ctl_state(&state.devices, &device).await {
+        Ok(doc) => doc,
+        Err(r) => return *r,
+    };
+    let seconds = request
+        .seconds
+        .unwrap_or(DEFAULT_SAVE_SECONDS)
+        .clamp(1, MAX_IQ_SAVE_SECONDS);
+    let hw = doc["label"]
+        .as_str()
+        .or_else(|| doc["driver"].as_str())
+        .map(str::to_owned);
+    match state
+        .mgr
+        .save_iq_ring(IqRingSave {
+            device: device.clone(),
+            seconds,
+            title,
+            owner: owner_of(&principal),
+            hw,
+        })
+        .await
+    {
+        Ok(rec) => {
+            state
+                .devices
+                .auth
+                .audit()
+                .log(
+                    &principal.who(),
+                    "recording.save_replay",
+                    Some(&device),
+                    Outcome::Ok,
+                    json!({"id": rec.id, "seconds": seconds, "kind": "iq"}),
+                )
+                .await;
+            json(
+                StatusCode::CREATED,
+                view(&state, &rec, &principal).to_string(),
+            )
+        }
+        Err(err) => start_failure(err),
+    }
+}
+
+/// The receivers a "save all" may touch: `(vfo, frequency, mode)`. Receivers of anonymous share
+/// links (owner `s:…`) are never among them.
+fn save_all_candidates(doc: &Value) -> Vec<(u32, Option<i64>, Option<String>)> {
+    doc["vfos"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter(|v| !v["owner"].as_str().is_some_and(|o| o.starts_with("s:")))
+                .filter_map(|v| {
+                    Some((
+                        u32::try_from(v["id"].as_u64()?).ok()?,
+                        v["freq_hz"].as_u64().and_then(|f| i64::try_from(f).ok()),
+                        v["mode"].as_str().map(str::to_owned),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Save the replay buffer of every receiver of the device at once, as one group.
+async fn save_all_replays(
+    State(state): State<RecordingsState>,
+    Extension(principal): Extension<Principal>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = guard_mutation(&state.devices, &headers, !body.is_empty()) {
+        return *r;
+    }
+    let request = match parse_save_body(&body) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    // Held until the group is written: a second request meanwhile is refused.
+    let Some(_slot) = state.mgr.begin_save_all(&device) else {
+        return failure(
+            StatusCode::CONFLICT,
+            "too_many",
+            "a save of all receivers is already running",
+        );
+    };
+    let doc = match ctl_state(&state.devices, &device).await {
+        Ok(doc) => doc,
+        Err(r) => return *r,
+    };
+    let seconds = request
+        .seconds
+        .unwrap_or(DEFAULT_SAVE_SECONDS)
+        .clamp(1, state.mgr.config().replay_seconds);
+    let gated = request.gated.unwrap_or(true);
+    let owner = owner_of(&principal);
+    let group = format!("g{}", recorder::unix_ms());
+    // One after the other, so each clip's quota check sees the ones before it.
+    let mut saved = Vec::new();
+    let mut skipped = Vec::new();
+    let mut first_err = None;
+    for (vfo, freq_hz, mode) in save_all_candidates(&doc) {
+        // The same rule as for replaying a single receiver.
+        if crate::audio_ws::may_listen(
+            &state.devices,
+            &principal,
+            &device,
+            &std::collections::BTreeSet::from([vfo]),
+        )
+        .await
+        .is_err()
+        {
+            continue;
+        }
+        let title = default_title(freq_hz, mode.as_deref(), "Replay");
+        let result = state
+            .mgr
+            .save_replay(SaveReplay {
+                device: &device,
+                vfo,
+                seconds,
+                gated,
+                title: &title,
+                owner: &owner,
+                freq_hz,
+                mode,
+                group: Some(&group),
+            })
+            .await;
+        match result {
+            Ok(rec) => saved.push(rec),
+            Err(StartError::Empty) => skipped.push(vfo),
+            Err(err) => {
+                skipped.push(vfo);
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+    if saved.is_empty() {
+        return start_failure(first_err.unwrap_or(StartError::Empty));
+    }
+    state
+        .devices
+        .auth
+        .audit()
+        .log(
+            &principal.who(),
+            "recording.save_replay_all",
+            Some(&device),
+            Outcome::Ok,
+            json!({"group": group, "seconds": seconds, "saved": saved.len(), "skipped": skipped}),
+        )
+        .await;
+    let recordings: Vec<Value> = saved
+        .iter()
+        .map(|rec| view(&state, rec, &principal))
+        .collect();
+    json(
+        StatusCode::CREATED,
+        json!({"v": 1, "group": group, "recordings": recordings, "skipped": skipped}).to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -1032,5 +1249,38 @@ mod tests {
             .await
             .expect("infallible");
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn save_all_never_touches_share_link_receivers() {
+        let doc = json!({"vfos": [
+            {"id": 1, "freq_hz": 100_000_000, "mode": "wfm"},
+            {"id": 2, "freq_hz": 100_100_000, "mode": "nfm", "owner": "u:7"},
+            {"id": 3, "freq_hz": 100_200_000, "mode": "nfm", "owner": "s:9:1"},
+        ]});
+        let ids: Vec<u32> = save_all_candidates(&doc).iter().map(|c| c.0).collect();
+        assert_eq!(ids, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn one_save_all_per_device_at_a_time() {
+        let mgr = Manager::for_tests(std::env::temp_dir().join("superhet-rec-test"));
+        let router = router(RecordingsState::new(
+            DevicesState::for_tests(),
+            Arc::clone(&mgr),
+        ))
+        .layer(Extension(Principal::test(Role::Operator)));
+        let slot = mgr.begin_save_all("dev0").expect("free");
+        assert!(mgr.begin_save_all("dev0").is_none());
+        assert!(mgr.begin_save_all("dev1").is_some());
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/devices/dev0/replay/save-all")
+            .body(Body::empty())
+            .expect("request");
+        let response = router.oneshot(request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        drop(slot);
+        assert!(mgr.begin_save_all("dev0").is_some());
     }
 }

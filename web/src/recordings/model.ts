@@ -1,7 +1,7 @@
 // Display helpers of the recordings UI.
 
 import { formatMhz } from "../format";
-import type { Recording } from "./api";
+import type { IqRingStatus, Recording } from "./api";
 
 /** `1:05`, `12:03`, `1:02:03` for a duration in milliseconds. */
 export function formatClock(ms: number): string {
@@ -72,7 +72,83 @@ export function endReason(r: Recording): string | null {
       return "Ended after the signal stopped.";
     case "error":
       return "Stopped by a storage error.";
+    case "gap":
+      return "Incomplete: samples are missing.";
+    case "overrun":
+      return "Incomplete: the disk was too slow and the IQ ring overwrote the rest.";
     default:
       return null;
   }
+}
+
+/**
+ * The IQ lengths offered for saving, limited to what the ring holds now. A ring that holds less
+ * than the shortest step offers all it has.
+ */
+export function iqRingChoices(dumpableSeconds: number): number[] {
+  const whole = Math.floor(dumpableSeconds);
+  const steps = [10, 30, 60, 120].filter((s) => s <= whole);
+  return steps.length === 0 && whole >= 1 ? [whole] : steps;
+}
+
+/** Seconds a full ring can save: the configured window, less when the memory cap cuts it. */
+export function iqRingWindow(
+  status: Pick<IqRingStatus, "seconds" | "capacityBytes" | "bytesPerSecond">,
+): number {
+  if (status.bytesPerSecond <= 0) return status.seconds;
+  // The daemon hands out at most 80 % of the buffer.
+  const fits = Math.floor((status.capacityBytes * 4) / 5 / status.bytesPerSecond);
+  return Math.min(status.seconds, fits);
+}
+
+/** `4.8 MB/s`, `1.2 GB` etc. in one line: what the ring costs, for the settings hint. */
+export function ringCost(status: Pick<IqRingStatus, "bytesPerSecond" | "capacityBytes">): string {
+  const rate = status.bytesPerSecond > 0 ? `${formatBytes(status.bytesPerSecond)}/s` : "";
+  const memory = formatBytes(status.capacityBytes);
+  return rate === "" ? memory : `${memory} of memory, ${rate} of IQ`;
+}
+
+/** A run of clips that were saved together (shown under one header) or a single clip. */
+export interface RecordingGroup {
+  /** The `meta.group` id; null for a clip on its own. */
+  group: string | null;
+  items: Recording[];
+}
+
+/**
+ * Cluster the clips of a group next to each other (at the place of the group's newest clip), so
+ * "save all receivers" shows up as one block, whatever ids the clips got.
+ */
+export function groupRecordings(items: readonly Recording[]): RecordingGroup[] {
+  const out: RecordingGroup[] = [];
+  const byGroup = new Map<string, RecordingGroup>();
+  for (const r of items) {
+    if (r.group === null) {
+      out.push({ group: null, items: [r] });
+      continue;
+    }
+    const existing = byGroup.get(r.group);
+    if (existing) {
+      existing.items.push(r);
+    } else {
+      const created = { group: r.group, items: [r] };
+      byGroup.set(r.group, created);
+      out.push(created);
+    }
+  }
+  return out;
+}
+
+/** One line of the library list: a header over a saved-together group, or a clip. */
+export type ListRow =
+  { type: "header"; group: string; count: number } | { type: "row"; rec: Recording };
+
+/** The list with a header before every group of clips that were saved together. */
+export function listRows(items: readonly Recording[]): ListRow[] {
+  return groupRecordings(items).flatMap((g): ListRow[] => [
+    ...(g.group === null
+      ? []
+      : [{ type: "header", group: g.group, count: g.items.length } satisfies ListRow]),
+    ...g.items.map((rec) => ({ type: "row", rec }) satisfies ListRow),
+  ]);
 }

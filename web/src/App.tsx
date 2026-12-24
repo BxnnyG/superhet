@@ -14,6 +14,7 @@ import { TuningStrip } from "./shell/TuningStrip";
 import { usePermissions } from "./auth/context";
 import { useReceiver } from "./shell/useReceiver";
 import { useShortcuts, type ShortcutContext } from "./shell/useShortcuts";
+import { saveAllReplays } from "./recordings/saveAll";
 import { VfoTabs } from "./shell/VfoTabs";
 import { SpectrumView } from "./spectrum/SpectrumView";
 import { Toaster } from "./ui";
@@ -54,6 +55,8 @@ export function App({ device = "dev0" }: Props) {
     createVfoAt: r.createVfoAt,
     centerHz: r.tuningSnap.display?.centerHz ?? null,
     startBookmark: r.startBookmark,
+    saveReplayAll:
+      perms.isOperator && !perms.deviceReadOnly ? () => void saveAllReplays(device) : undefined,
     openHelp: openShortcuts,
     toggleInspector: inspector.toggle,
     focusFrequency: () => emitAppEvent(EDIT_FREQUENCY_EVENT),

@@ -30,6 +30,7 @@ export function PaletteHost({ r, inspector, shortcutCtx, onClose }: Props) {
   const deps: PaletteDeps = {
     tabs: visibleTabs(perms, r.panels.getSnapshot().panels.length > 0),
     canBookmark: perms.canEditBookmarks,
+    canRecord: perms.isOperator && !perms.deviceReadOnly,
     vfos: r.vfoSnap.vfos,
     selectedId: r.vfoSnap.selectedId,
     bookmarks: r.bookmarkSnap.bookmarks,

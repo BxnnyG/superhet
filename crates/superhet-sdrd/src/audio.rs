@@ -57,12 +57,24 @@ const MAX_PACKET: usize = 1500;
 pub struct IqTap {
     tx: SyncSender<Arc<IqBlock>>,
     dropped: Arc<AtomicU64>,
+    /// The optional IQ ring thread gets every block as well.
+    ring: Option<crate::iqring::RingFeed>,
 }
 
 impl IqTap {
+    /// Also offer every block to the IQ ring.
+    #[must_use]
+    pub fn with_ring(mut self, ring: crate::iqring::RingFeed) -> Self {
+        self.ring = Some(ring);
+        self
+    }
+
     /// Offer a block; it is dropped and counted when the consumer lags. Returns whether it was
     /// accepted.
     pub fn send(&self, block: &Arc<IqBlock>) -> bool {
+        if let Some(ring) = &self.ring {
+            ring.send(block);
+        }
         match self.tx.try_send(Arc::clone(block)) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
@@ -147,6 +159,7 @@ impl AudioEngine {
         let tap = IqTap {
             tx,
             dropped: Arc::new(AtomicU64::new(0)),
+            ring: None,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
