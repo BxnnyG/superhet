@@ -508,6 +508,8 @@ export interface OidcView {
   keepLocalLogin: boolean;
   /** The last time the provider could not be reached while somebody signed in (admins only). */
   lastError: OidcLastError | null;
+  /** Why the last sign-in through the provider was refused (admins only). */
+  lastRefusal: OidcLastRefusal | null;
   /** Discovery run right after a save of an enabled configuration (only in the save answer). */
   discovery: OidcTestResult | null;
   /** The issuer as entered when the server corrected it on save (only in the save answer). */
@@ -519,6 +521,7 @@ export interface OidcEndpoints {
   authorization: string;
   token: string | null;
   jwks: string;
+  userinfo: string | null;
   endSession: string | null;
 }
 
@@ -531,6 +534,17 @@ export interface OidcLastError {
   /** The provider's HTTP status, if it answered. */
   status: number | null;
   message: string;
+}
+
+export interface OidcLastRefusal {
+  /** Unix seconds. */
+  at: number;
+  /** The code the login page got (`no_role`, `no_account`, `token_invalid`, ...). */
+  code: string;
+  /** The cause and what can be changed about it. */
+  message: string;
+  /** Names of the claims about the user the provider sent. */
+  claims: string[];
 }
 
 export interface OidcTestResult {
@@ -615,6 +629,7 @@ export function parseOidcView(raw: unknown): OidcView {
     localLoginActive: raw.local_login_active !== false,
     keepLocalLogin: raw.keep_local_login === true,
     lastError: parseOidcLastError(raw.last_error),
+    lastRefusal: parseOidcLastRefusal(raw.last_refusal),
     discovery: isJson(raw.discovery) ? parseOidcTest(raw.discovery) : null,
     normalizedFrom: strOrNull(raw.normalized_from),
   };
@@ -628,6 +643,16 @@ function parseOidcLastError(raw: unknown): OidcLastError | null {
     url: strOrNull(raw.url),
     status: typeof raw.status === "number" ? raw.status : null,
     message: str(raw.message),
+  };
+}
+
+function parseOidcLastRefusal(raw: unknown): OidcLastRefusal | null {
+  if (!isJson(raw)) return null;
+  return {
+    at: num(raw.at),
+    code: str(raw.code),
+    message: str(raw.message),
+    claims: strList(raw.claims),
   };
 }
 
@@ -672,6 +697,7 @@ export function parseOidcTest(raw: unknown): OidcTestResult {
           authorization: str(raw.endpoints.authorization),
           token: strOrNull(raw.endpoints.token),
           jwks: str(raw.endpoints.jwks),
+          userinfo: strOrNull(raw.endpoints.userinfo),
           endSession: strOrNull(raw.endpoints.end_session),
         }
       : null,

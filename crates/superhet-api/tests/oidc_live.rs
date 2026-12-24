@@ -702,6 +702,327 @@ async fn an_environment_configuration_wins_and_is_read_only() {
 
 const BACKCHANNEL: &str = "/api/v1/auth/oidc/backchannel-logout";
 
+const ZITADEL_ROLES: &str = "urn:zitadel:iam:org:project:roles";
+
+/// The ID token claims of a ZITADEL application with its default settings: nothing about the
+/// user, and every application of the project plus the project itself as audience.
+fn zitadel_token(sub: &str) -> Value {
+    json!({
+        "sub": sub,
+        "aud": ["other-app", common::idp::CLIENT_ID, "third-app", "project-1"],
+        "azp": common::idp::CLIENT_ID,
+        "client_id": common::idp::CLIENT_ID,
+        "amr": ["pwd"],
+    })
+}
+
+/// What ZITADEL's UserInfo endpoint adds, with the roles granted in the project.
+fn zitadel_userinfo(sub: &str, email: &str, roles: &[&str]) -> Value {
+    let mut info = json!({
+        "sub": sub,
+        "name": "Carol",
+        "locale": null,
+        "updated_at": 1_700_000_000,
+        "preferred_username": "carol@home.auth.example",
+        "email": email,
+        "email_verified": true,
+    });
+    if !roles.is_empty() {
+        let granted: serde_json::Map<String, Value> = roles
+            .iter()
+            .map(|r| ((*r).to_owned(), json!({"3901": "home.auth.example"})))
+            .collect();
+        info[ZITADEL_ROLES] = Value::Object(granted);
+    }
+    info
+}
+
+/// Settings for accounts that exist already: matched by email, roles from ZITADEL.
+fn zitadel_settings(rig: &Rig) -> Value {
+    let mut settings = base_settings(&rig.idp, rig.port);
+    settings["auto_provision"] = json!(false);
+    settings["link_by_email"] = json!(true);
+    settings["default_role"] = json!("");
+    settings["accept_audiences_with_azp"] = json!(true);
+    settings["admin_groups"] = json!(["admin"]);
+    settings["groups_claim"] = json!(ZITADEL_ROLES);
+    settings
+}
+
+fn last_refusal(rig: &Rig) -> Value {
+    rig.admin("GET", "/api/v1/admin/oidc", None).json()["last_refusal"].clone()
+}
+
+fn users(rig: &Rig) -> Vec<Value> {
+    let reply = rig.admin("GET", "/api/v1/admin/users", None);
+    reply.json()["users"].as_array().cloned().expect("users")
+}
+
+fn role_of(rig: &Rig, id: i64) -> Value {
+    let user = users(rig)
+        .into_iter()
+        .find(|u| u["id"].as_i64() == Some(id));
+    user.expect("user")["role"].clone()
+}
+
+/// The details of the latest refused login in the audit log.
+fn audited_refusal(rig: &Rig) -> Value {
+    let reply = rig.admin("GET", "/api/v1/admin/audit?limit=200", None);
+    let events = reply.json()["events"].as_array().cloned().expect("events");
+    let event = events
+        .into_iter()
+        .filter(|e| e["action"] == "auth.oidc_login_failed")
+        .max_by_key(|e| e["id"].as_i64());
+    event.expect("a refused login")["details"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claims_missing_from_the_id_token_come_from_userinfo() {
+    let rig = rig!("userinfo");
+    let id = set_email(&rig, "carol", "carol@example.org");
+    rig.idp.set_userinfo(
+        200,
+        zitadel_userinfo("z1", "Carol@example.org", &["admin", "viewer"]),
+    );
+    rig.configure(zitadel_settings(&rig));
+
+    let reply = rig.login(zitadel_token("z1"), Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["username"], "carol", "{me}");
+    assert_eq!(me["role"], "admin", "the role object was read: {me}");
+    assert_eq!(rig.idp.userinfo_requests(), 1);
+    assert_eq!(last_refusal(&rig), Value::Null);
+
+    // Linked now: the role still follows the provider at the next login.
+    rig.idp
+        .set_userinfo(200, zitadel_userinfo("z1", "carol@example.org", &[]));
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "no_role");
+    assert_eq!(
+        role_of(&rig, id),
+        "admin",
+        "a refused login changes nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_login_tells_the_admin_what_is_missing() {
+    let rig = rig!("refusal");
+    set_email(&rig, "carol", "carol@example.org");
+    let mut settings = zitadel_settings(&rig);
+    settings["groups_claim"] = json!("groups");
+
+    // No UserInfo endpoint and a bare ID token: nothing to match an account with.
+    rig.configure(settings.clone());
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "no_account");
+    let refusal = last_refusal(&rig);
+    assert_eq!(refusal["code"], "no_account");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no email address")),
+        "{refusal}"
+    );
+
+    // The account matches, but the roles are in another claim than the configured one.
+    rig.idp
+        .set_userinfo(200, zitadel_userinfo("z1", "carol@example.org", &["admin"]));
+    rig.configure(settings.clone());
+    assert_eq!(last_refusal(&rig), Value::Null, "saving clears the note");
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "no_role");
+    let refusal = last_refusal(&rig);
+    assert_eq!(refusal["code"], "no_role");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(ZITADEL_ROLES)),
+        "{refusal}"
+    );
+    assert!(
+        refusal["claims"]
+            .as_array()
+            .is_some_and(|c| c.contains(&json!("email")) && !c.contains(&json!("aud"))),
+        "{refusal}"
+    );
+    assert!(
+        !refusal.to_string().contains("home.auth.example"),
+        "names of claims, not their values: {refusal}"
+    );
+    let audited = audited_refusal(&rig);
+    assert_eq!(audited["reason"], "no_role");
+    assert_eq!(audited["detail"], refusal["message"], "{audited}");
+
+    // The public status says nothing about it.
+    let public = req(rig.port, "GET", "/api/v1/auth/status", None, None);
+    assert!(!public.body.contains("refus"), "{public:?}");
+
+    // Roles kept here instead of at the provider: the account signs in with the role it has.
+    settings["sync_roles"] = json!(false);
+    rig.configure(settings);
+    let reply = rig.login(zitadel_token("z1"), Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["username"], "carol");
+    assert_eq!(me["role"], "operator");
+    assert_eq!(last_refusal(&rig), Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_token_is_explained_to_the_admin() {
+    let rig = rig!("rejected");
+    let mut settings = zitadel_settings(&rig);
+    settings["accept_audiences_with_azp"] = json!(false);
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    rig.configure(settings);
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "token_invalid");
+    let refusal = last_refusal(&rig);
+    assert_eq!(refusal["code"], "token_invalid");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("not a trusted audience")),
+        "{refusal}"
+    );
+    assert_eq!(rig.idp.userinfo_requests(), 0, "nothing is asked for it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_userinfo_answer_about_somebody_else_is_never_used() {
+    let rig = rig!("othersub");
+    set_email(&rig, "carol", "carol@example.org");
+    rig.idp.set_userinfo(
+        200,
+        zitadel_userinfo("somebody-else", "carol@example.org", &["admin"]),
+    );
+    rig.configure(zitadel_settings(&rig));
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "token_invalid");
+    assert_eq!(rig.idp.userinfo_requests(), 1);
+}
+
+/// Answers that leave the claims unknown: "not now", refused for good, and nothing to read.
+fn failing_answers() -> [(u16, Value); 5] {
+    [
+        (503, json!({})),
+        (403, json!({"error": "nope"})),
+        (404, json!({})),
+        (200, json!("not an object")),
+        (200, json!({"email": "carol@example.org"})),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_userinfo_failure_never_changes_a_linked_account() {
+    let rig = rig!("uilinked");
+    let id = set_email(&rig, "carol", "carol@example.org");
+    let mut settings = zitadel_settings(&rig);
+    // What somebody without any group gets.
+    settings["default_role"] = json!("listener");
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    rig.configure(settings.clone());
+    let running = session_of(&rig.login(zitadel_token("z1"), Flaw::None)).expect("session");
+    assert_eq!(rig.status(&running)["role"], "admin");
+
+    for (status, body) in failing_answers() {
+        rig.idp.set_userinfo(status, body.clone());
+        failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "unavailable");
+        assert_eq!(role_of(&rig, id), "admin", "HTTP {status} {body}");
+        let refusal = last_refusal(&rig);
+        assert_eq!(refusal["code"], "unavailable");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("UserInfo")),
+            "{refusal}"
+        );
+        assert_eq!(audited_refusal(&rig)["detail"], refusal["message"]);
+        assert_eq!(audited_refusal(&rig)["subject"], "z1");
+    }
+    assert_eq!(rig.status(&running)["role"], "admin", "a running session");
+
+    // With roles kept here nothing depends on the endpoint: it is not even asked.
+    settings["sync_roles"] = json!(false);
+    rig.configure(settings);
+    let asked = rig.idp.userinfo_requests();
+    let reply = rig.login(zitadel_token("z1"), Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["role"], "admin", "{me}");
+    assert_eq!(rig.idp.userinfo_requests(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_login_waits_for_the_claims_that_decide_the_account() {
+    let rig = rig!("uifirst");
+    set_email(&rig, "carol", "carol@example.org");
+    let mut settings = zitadel_settings(&rig);
+    settings["auto_provision"] = json!(true);
+    settings["default_role"] = json!("listener");
+    rig.idp.set_userinfo(503, json!({}));
+    rig.configure(settings);
+    let before = users(&rig).len();
+    for (status, body) in failing_answers() {
+        rig.idp.set_userinfo(status, body);
+        failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "unavailable");
+        assert_eq!(users(&rig).len(), before, "no second account for carol");
+    }
+
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    let reply = rig.login(zitadel_token("z1"), Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["username"], "carol", "{me}");
+    assert_eq!(me["role"], "admin", "{me}");
+    assert_eq!(users(&rig).len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_complete_id_token_makes_userinfo_irrelevant() {
+    let rig = rig!("uiskip");
+    let mut settings = base_settings(&rig.idp, rig.port);
+    settings["link_by_email"] = json!(true);
+    rig.idp.set_userinfo(503, json!({}));
+    rig.configure(settings);
+    let token = claims("u1", "dora@example.org", true, &["sh-ops"]);
+    let reply = rig.login(token, Flaw::None);
+    let me = rig.status(&session_of(&reply).expect("session"));
+    assert_eq!(me["role"], "operator", "{me}");
+    assert_eq!(rig.idp.userinfo_requests(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn visitors_and_other_users_cannot_hide_why_a_login_was_refused() {
+    let rig = rig!("note");
+    set_email(&rig, "carol", "carol@example.org");
+    set_email(&rig, "dora", "dora@example.org");
+    let mut settings = zitadel_settings(&rig);
+    settings["groups_claim"] = json!("groups");
+    let info = zitadel_userinfo("z1", "carol@example.org", &["admin"]);
+    rig.idp.set_userinfo(200, info);
+    rig.configure(settings);
+    failed_with(&rig.login(zitadel_token("z1"), Flaw::None), "no_role");
+
+    // Anybody can start a login and come back with an error or a made-up code.
+    for (query, code) in [
+        ("error=access_denied", "provider_denied"),
+        ("code=made-up", "unavailable"),
+    ] {
+        let (location, cookie) = rig.start();
+        let state = state_of(&location);
+        let reply = rig.callback(&format!("{query}&state={state}"), Some(&cookie));
+        failed_with(&reply, code);
+        assert_eq!(last_refusal(&rig)["code"], "no_role", "after {query}");
+    }
+
+    // Somebody else getting in says nothing about the one who was refused.
+    let dora = claims("d1", "dora@example.org", true, &["admin"]);
+    assert!(session_of(&rig.login(dora, Flaw::None)).is_some());
+    assert_eq!(last_refusal(&rig)["code"], "no_role");
+
+    let mut token = zitadel_token("z1");
+    token["groups"] = json!(["admin"]);
+    assert!(session_of(&rig.login(token, Flaw::None)).is_some());
+    assert_eq!(last_refusal(&rig), Value::Null, "settled");
+}
+
 fn with_sid(mut claims: Value, sid: &str) -> Value {
     claims["sid"] = json!(sid);
     claims

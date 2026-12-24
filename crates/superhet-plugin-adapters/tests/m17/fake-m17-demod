@@ -7,7 +7,7 @@ prints the link setup frame once at the start of the call and `EOS` after the la
 
 Environment: FAKE_M17_LSF the LSF line to print (required), FAKE_M17_FRAMES frames per call
 (default 10), FAKE_M17_EOS=0 to leave out the end marker, FAKE_M17_DIE=1 to exit with status 3
-after the call, FAKE_M17_ARGS=<file> to record the command line.
+after the call, FAKE_M17_ARGS=<file> to record the command line, FAKE_M17_DEAF=1 to never read stdin.
 """
 
 import math
@@ -26,6 +26,9 @@ with_eos = os.environ.get("FAKE_M17_EOS", "1") == "1"
 die = os.environ.get("FAKE_M17_DIE") == "1"
 
 FRAME_BYTES = 48000 * 2 * 40 // 1000  # 40 ms of input
+
+if os.environ.get("FAKE_M17_DEAF") == "1":
+    time.sleep(3600)
 
 pending = b""
 done = 0

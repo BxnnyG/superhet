@@ -3633,6 +3633,7 @@ dependencies = [
  "axum",
  "futures-util",
  "http-body-util",
+ "nix",
  "num-complex",
  "serde",
  "serde_json",

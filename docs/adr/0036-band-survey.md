@@ -118,5 +118,17 @@ practice (ADR-0011, ADR-0023), and one stick serves everybody.
 - Legal: the survey only measures levels and timing. Content stays in the decoder plugins under
   their own rules; reception of some services (BOS radio, section 5 TDDDG) is restricted and the
   band plan labels those entries.
+- Follow-ups (2026-12): weekly time windows as a schedule kind, per-pass progress with an expected
+  finish, a "what changed" view (new channels; channels that went silent although their hop was
+  long-watched since), the survey export brought to the level of the decoder history export (JSON
+  Lines, semicolon CSV, BOM, audit, export cap), `survey.new-channel` decoder events for notification
+  rules (only for channels found during the long watch of a hop that already had a complete one, and
+  not overlapping a known channel; schedules store an IANA zone, a Start outside the windows is a
+  one-hour override), and
+  "Add to bookmarks / scanner list" from a channel. Review of the probe runner: a decoder that stopped
+  reading its input could block the probe thread past its time box (now: writer thread per decoder,
+  kill at the deadline, kill on drop), an output line without line break grew without bound (now: 4 KiB
+  cap), tetra-rx's unread console could fill a pipe and stall the decoder (now: discarded), the scratch
+  directory was world-readable (now: 0700).
 - The survey does not survive a daemon restart by itself; the worker restarts scheduled ones within
   30 s, manual ones have to be started again.

@@ -13,13 +13,14 @@ use openidconnect::url::Url;
 use openidconnect::{
     AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
     DiscoveryError, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, HttpResponse,
-    IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadataWithLogout, RedirectUrl,
-    Scope, TokenResponse,
+    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    ProviderMetadataWithLogout, RedirectUrl, Scope, TokenResponse,
 };
 use serde_json::Value;
 
 use super::config::{OidcSettings, Secret};
 use super::logout::{self, Expect, LogoutClaims, Rejection};
+use super::userinfo::{self, UserInfoError};
 
 /// Discovery documents and key sets are reused this long.
 const PROVIDER_TTL: Duration = Duration::from_secs(15 * 60);
@@ -43,6 +44,9 @@ pub enum OidcError {
     /// The ID token is missing or did not verify.
     #[error("ID token rejected: {0}")]
     Token(String),
+    /// The login depends on claims the ID token does not have, and UserInfo gave no answer.
+    #[error("the ID token lacks claims this sign-in depends on, and {0}")]
+    UserInfo(#[from] UserInfoError),
 }
 
 /// Why discovery failed, with the address and HTTP status where there were any.
@@ -202,6 +206,8 @@ pub struct Provider {
     /// The key set the provider published at discovery (back-channel logout tokens).
     jwks: CoreJsonWebKeySet,
     endpoints: Endpoints,
+    /// Plain http endpoints are acceptable (lab set-ups).
+    plain_ok: bool,
     fetched: Instant,
 }
 
@@ -214,6 +220,8 @@ pub struct Endpoints {
     pub token: Option<String>,
     /// `jwks_uri`.
     pub jwks: String,
+    /// `userinfo_endpoint`, if advertised.
+    pub userinfo: Option<String>,
     /// `end_session_endpoint`, if advertised.
     pub end_session: Option<String>,
 }
@@ -241,6 +249,10 @@ pub struct Verified {
     pub payload: Value,
     /// The ID token as received (kept as `id_token_hint` for the provider logout).
     pub id_token: String,
+    /// The access token of the same answer, for the UserInfo endpoint.
+    pub access_token: Secret,
+    /// The provider's UserInfo answer about the same user, if it was asked.
+    pub userinfo: Option<Value>,
 }
 
 fn require_https(label: &str, url: &str, allow_plain: bool) -> Result<(), OidcError> {
@@ -305,6 +317,7 @@ impl Provider {
             authorization: metadata.authorization_endpoint().as_str().to_owned(),
             token: metadata.token_endpoint().map(|t| t.as_str().to_owned()),
             jwks: metadata.jwks_uri().as_str().to_owned(),
+            userinfo: metadata.userinfo_endpoint().map(|u| u.as_str().to_owned()),
             end_session: end_session.as_ref().map(|e| e.as_str().to_owned()),
         };
         let issuer = metadata.issuer().as_str().to_owned();
@@ -329,6 +342,7 @@ impl Provider {
             end_session,
             jwks,
             endpoints,
+            plain_ok,
             fetched: Instant::now(),
         })
     }
@@ -424,7 +438,28 @@ impl Provider {
             subject,
             payload,
             id_token: raw.to_owned(),
+            access_token: Secret::new(response.access_token().secret().clone()),
+            userinfo: None,
         })
+    }
+
+    /// What the provider's UserInfo endpoint says about the user of `verified`; `None` if the
+    /// provider has no such endpoint, so that the ID token is all there is.
+    ///
+    /// # Errors
+    /// There is no answer to use: see [`UserInfoError`].
+    pub async fn userinfo(
+        &self,
+        http: &Http,
+        verified: &Verified,
+    ) -> Result<Option<Value>, UserInfoError> {
+        let Some(endpoint) = &self.endpoints.userinfo else {
+            return Ok(None);
+        };
+        userinfo::check_transport(endpoint, self.plain_ok)?;
+        userinfo::fetch(http, endpoint, &verified.access_token, &verified.subject)
+            .await
+            .map(Some)
     }
 
     /// Whether the provider advertised an `end_session_endpoint` at discovery.

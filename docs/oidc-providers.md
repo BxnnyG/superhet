@@ -1,10 +1,10 @@
-# OIDC provider recipes (Authentik, Keycloak)
+# OIDC provider recipes (Authentik, Keycloak, ZITADEL)
 
 Hand-run setup notes for the single sign-on in `docs/api-oidc.md` (ADR-0019, logout: ADR-0024).
 
-**Not verified here.** Superhet's automated tests use an in-process mock provider only; nobody has run the steps below against a real Authentik or Keycloak for this repository. They are written from the providers' documentation as of late 2026, menu names change between versions, and the logout parts depend on the provider version. Treat a recipe as a checklist, run the check at the end, and send a correction if something differs. Zitadel was the original target (ROADMAP P5) and is not covered here.
+**Not verified here.** Superhet's automated tests use an in-process mock provider only; nobody has run the steps for Authentik and Keycloak against a real installation for this repository. They are written from the providers' documentation as of late 2026, menu names change between versions, and the logout parts depend on the provider version. Treat a recipe as a checklist, run the check at the end, and send a correction if something differs. The ZITADEL recipe is written from its source code (token and UserInfo claims) and from sign-in attempts against a self-hosted instance that got as far as the token exchange.
 
-Common to both: set `SUPERHET_PUBLIC_URL` (or the public URL field) to the address users type in their browser, e.g. `https://sdr.example.org`. Superhet then shows the three URLs to register on the admin page (Settings, "Single sign-on"):
+Common to all: set `SUPERHET_PUBLIC_URL` (or the public URL field) to the address users type in their browser, e.g. `https://sdr.example.org`. Superhet then shows the three URLs to register on the admin page (Settings, "Single sign-on"):
 
 - Redirect URI: `https://sdr.example.org/api/v1/auth/oidc/callback`
 - Post-logout redirect URI: `https://sdr.example.org/`
@@ -30,7 +30,18 @@ The client secret goes to the api service as `SUPERHET_OIDC_CLIENT_SECRET` (or `
 5. Groups: Clients, superhet, Client scopes, `superhet-dedicated`, Add mapper, By configuration, "Group Membership": token claim name `groups`, "Full group path" off, add to ID token on. Or map realm roles with a "User Realm Role" mapper and set Superhet's groups claim to the claim name you chose (nested names work: `realm_access.roles`).
 6. Superhet: issuer `https://keycloak.example.org/realms/<realm>` (older Keycloak versions: `/auth/realms/<realm>`), client ID, scopes `email profile`. Keycloak over plain http works only with `SUPERHET_OIDC_ALLOW_HTTP=true` on a lab setup.
 
-## Check by hand (either provider)
+## ZITADEL
+
+1. In a project, create an application: type Web, authentication method Code (with a client secret; PKCE is used in addition) or PKCE (no secret). Redirect URI and post-logout URI as above.
+2. Superhet: issuer is the address of the instance without a path, `https://auth.example.org`; client ID from the application; scopes `email profile`.
+3. Switch on "Accept other audiences when the token was issued to this client (azp)". ZITADEL names the project and all its applications as audiences.
+4. Email address: nothing to do. ZITADEL leaves it out of the ID token by default; Superhet then asks its UserInfo endpoint. (The application's token setting "Include user's profile info in the ID Token" puts it into the token as well.)
+5. Roles, choose one:
+   - **Roles kept in Superhet** (simplest for a few people who have an account here): switch "Roles follow the provider's groups at every sign-in" off and "link by email" on. Give the account here the same, verified, email address as in ZITADEL. ZITADEL then only proves who somebody is.
+   - **Roles from ZITADEL**: create roles in the project (e.g. `admin`, `listener`), assign them to users (Role Assignments), and switch on "Return user roles during authentication" in the project (older versions: "Assert Roles on Authentication"). In Superhet set the groups claim to `urn:zitadel:iam:org:project:roles` and enter the role names in the group lists. Instead of the project setting, the scope `urn:zitadel:iam:org:project:role:<role>` requests a role by name; add one per role.
+   With neither, a login ends with "has no access to this receiver" (`no_role`), because ZITADEL sends no `groups` claim.
+
+## Check by hand (any provider)
 
 1. Admin page: "Test connection" answers ok and names the issuer. Enable, save.
 2. Sign in with the provider. In the audit log: `auth.oidc_login` for your account.

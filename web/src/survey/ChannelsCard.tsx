@@ -15,12 +15,17 @@ import {
   toasts,
 } from "../ui";
 import type { ChannelQuery, SurveyApi, SurveyChannel } from "./api";
+import { listName, type AddResult, type ListResult } from "./bookmarks";
 import { classTone, confidenceText, formatAgo, formatMhz, percent, vfoModeOf } from "./model";
 
 /** What the "tune here" and "start decoder here" buttons do (the section wires them up). */
 export interface ChannelActions {
   tune(channel: SurveyChannel): Promise<void>;
   decode(channel: SurveyChannel): Promise<void>;
+  /** Save the channel as a bookmark, optionally flagged for the scanner. */
+  bookmark(channel: SurveyChannel, scan: boolean): Promise<AddResult>;
+  /** A scanner list (bookmark group) from every channel `query` matches. */
+  scannerList(query: ChannelQuery, name: string): Promise<ListResult>;
 }
 
 const PAGE = 50;
@@ -44,6 +49,12 @@ const SEEN = [
   { value: "3600", label: "Last hour" },
   { value: "86400", label: "Last 24 hours" },
   { value: "604800", label: "Last 7 days" },
+];
+
+const CONFIRMED = [
+  { value: "any", label: "Confirmed or not" },
+  { value: "yes", label: "Confirmed by a decoder probe" },
+  { value: "no", label: "Not confirmed" },
 ];
 
 const OCCUPANCY = [
@@ -138,6 +149,38 @@ function Detail({
         </Button>
         <Button
           size="sm"
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              const r = await actions.bookmark(c, false);
+              toasts.push({
+                tone: "success",
+                title: r === "added" ? "Bookmark added" : "Already in the bookmarks",
+              });
+            })
+          }
+        >
+          Add to bookmarks
+        </Button>
+        <Button
+          size="sm"
+          disabled={busy || mode === null}
+          title={mode === null ? "The scanner cannot tune this service" : undefined}
+          onClick={() =>
+            void run(async () => {
+              const r = await actions.bookmark(c, true);
+              toasts.push({
+                tone: "success",
+                title: r === "exists" ? "Already in the scanner list" : "Added to the scanner list",
+                body: "Bookmarks marked for scanning are scanned in the Scanner tab.",
+              });
+            })
+          }
+        >
+          Add to scanner list
+        </Button>
+        <Button
+          size="sm"
           variant="danger"
           icon={<TrashIcon size={14} />}
           onClick={() => setConfirm(true)}
@@ -218,6 +261,9 @@ export function ChannelsCard({
   const [minConf, setMinConf] = useState("0");
   const [minOcc, setMinOcc] = useState("0");
   const [seen, setSeen] = useState("0");
+  const [confirmed, setConfirmed] = useState("any");
+  const [listing, setListing] = useState(false);
+  const [listBusy, setListBusy] = useState(false);
   const [sort, setSort] = useState<ChannelQuery["sort"]>("freq");
   const [desc, setDesc] = useState(false);
   const [page, setPage] = useState(0);
@@ -231,10 +277,11 @@ export function ChannelsCard({
       minConfidence: Number(minConf) > 0 ? Number(minConf) : undefined,
       minOccupancy: Number(minOcc) > 0 ? Number(minOcc) : undefined,
       seenWithinS: Number(seen) > 0 ? Number(seen) : undefined,
+      confirmed: confirmed === "any" ? undefined : confirmed === "yes",
       sort,
       desc,
     }),
-    [q, cls, minConf, minOcc, seen, sort, desc],
+    [q, cls, minConf, minOcc, seen, confirmed, sort, desc],
   );
   const load = useCallback(
     (signal: AbortSignal) => {
@@ -248,28 +295,54 @@ export function ChannelsCard({
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const filtered =
     Object.values({ q, cls }).some((v) => v !== "") ||
-    [minConf, minOcc, seen].some((v) => v !== "0");
+    [minConf, minOcc, seen].some((v) => v !== "0") ||
+    confirmed !== "any";
+  const classes = query.classes ?? [];
+  const makeList = async () => {
+    setListBusy(true);
+    try {
+      const r = await actions.scannerList(query, listName(classes, new Date()));
+      toasts.push({
+        tone: r.added + r.flagged > 0 ? "success" : "info",
+        title:
+          r.groupName !== null
+            ? `Scanner list "${r.groupName}" ${r.reused ? "updated" : "created"}`
+            : r.flagged > 0
+              ? "Existing bookmarks flagged for scanning"
+              : "Nothing to add to a scanner list",
+        body: `${r.groupName === null && r.flagged > 0 ? "No new channels, so no list was created. " : ""}${r.added} new bookmarks, ${r.flagged} existing ones flagged, ${r.already} already scanned, ${r.skipped} without a listening mode skipped.`,
+      });
+      setListing(false);
+    } catch (e) {
+      toasts.push({
+        tone: "danger",
+        title: "Creating the list failed",
+        body: describeHttpError(e),
+      });
+    } finally {
+      setListBusy(false);
+    }
+  };
 
   return (
     <Card
       title="Active channels"
       description="Everything the survey found, with the service it believes it is and how sure it is."
       actions={
-        <div className="flex gap-2">
-          <a
-            className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
-            href={api.exportUrl(device, "csv", query)}
-            download
-          >
-            <DownloadIcon size={14} /> CSV
-          </a>
-          <a
-            className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
-            href={api.exportUrl(device, "json", query)}
-            download
-          >
-            <DownloadIcon size={14} /> JSON
-          </a>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={total === 0} onClick={() => setListing(true)}>
+            Scanner list from results
+          </Button>
+          {(["csv", "jsonl", "json"] as const).map((format) => (
+            <a
+              key={format}
+              className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-md border border-border-strong bg-surface-1 px-2.5 text-xs font-medium hover:bg-surface-2"
+              href={api.exportUrl(device, format, query)}
+              download
+            >
+              <DownloadIcon size={14} /> {format === "jsonl" ? "JSON Lines" : format.toUpperCase()}
+            </a>
+          ))}
         </div>
       }
     >
@@ -320,6 +393,15 @@ export function ChannelsCard({
           }}
         />
         <Select
+          label="Protocol check"
+          options={CONFIRMED}
+          value={confirmed}
+          onChange={(v) => {
+            setConfirmed(v);
+            setPage(0);
+          }}
+        />
+        <Select
           label="Sort by"
           options={SORTS}
           value={sort ?? "freq"}
@@ -352,6 +434,7 @@ export function ChannelsCard({
                 <span className="col-span-2 order-last flex min-w-0 flex-wrap items-center gap-2 sm:order-none sm:col-span-1">
                   <span className="truncate text-sm">{c.label}</span>
                   <Badge tone={classTone(c)}>{confidenceText(c.confidence)}</Badge>
+                  {c.confirmed && <Badge tone="success">confirmed</Badge>}
                   <span className="text-xs text-fg-muted">
                     {Math.round(c.bandwidthHz / 100) / 10} kHz
                   </span>
@@ -401,6 +484,20 @@ export function ChannelsCard({
             Next
           </Button>
         </div>
+      )}
+      {listing && (
+        <ConfirmDialog
+          title="Create a scanner list from these channels?"
+          confirmLabel="Create list"
+          busy={listBusy}
+          onCancel={() => setListing(false)}
+          onConfirm={() => void makeList()}
+        >
+          The {total} channels matching the current filters become bookmarks flagged for scanning,
+          in a new group "{listName(classes, new Date())}". Channels you already have as a bookmark
+          are flagged instead of duplicated; services the scanner cannot tune (TETRA, ADS-B, ...)
+          are skipped. Tip: filter for confirmed POCSAG first.
+        </ConfirmDialog>
       )}
       <Alert tone="info" className="m-4">
         The survey stores levels and timing only, never message content. Reception of some services

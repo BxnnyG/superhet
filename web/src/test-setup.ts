@@ -1,7 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { resetSession } from "./auth/session";
+
+// How long findBy… and waitFor wait at most. The default of one second is too short on a busy
+// machine; a test goes on as soon as the thing it waits for is there.
+configure({ asyncUtilTimeout: 5_000 });
 
 afterEach(() => {
   cleanup();

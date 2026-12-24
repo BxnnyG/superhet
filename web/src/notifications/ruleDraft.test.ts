@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Rule } from "./api";
-import { draftProblem, draftToBody, emptyDraft, ruleToDraft } from "./ruleDraft";
+import {
+  draftProblem,
+  draftToBody,
+  emptyDraft,
+  newTransmitterDraft,
+  ruleToDraft,
+} from "./ruleDraft";
 
 const base = { ...emptyDraft(), name: "Fire", targetIds: [1] };
 
@@ -89,5 +95,18 @@ describe("rule draft", () => {
       }),
     ).toMatch(/number/);
     expect(draftProblem(base)).toBeNull();
+  });
+
+  it("offers a rule for new transmitters in a band", () => {
+    const draft = { ...newTransmitterDraft(466_000_000, 467_000_000, "paging"), targetIds: [1] };
+    expect(draftProblem(draft)).toBeNull();
+    const body = draftToBody(draft);
+    expect(body.source).toBe("survey");
+    expect(body.kind).toBe("survey.new-channel");
+    expect(body.conditions).toEqual([
+      { field: "freq_hz", op: "gte", value: 466_000_000 },
+      { field: "freq_hz", op: "lte", value: 467_000_000 },
+    ]);
+    expect(body.title_template).toContain("{{data.label}}");
   });
 });

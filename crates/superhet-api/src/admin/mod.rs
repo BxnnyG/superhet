@@ -271,6 +271,10 @@ pub fn router(state: AdminState) -> Router {
             get(survey::heatmap),
         )
         .route("/api/v1/admin/survey/{device}/export", get(survey::export))
+        .route(
+            "/api/v1/admin/survey/{device}/changes",
+            get(survey::changes),
+        )
         .route("/api/v1/admin/survey/{device}/data", delete(survey::clear))
         .with_state(state)
 }

@@ -1,6 +1,6 @@
 // Pure helpers of the band survey views: formatting, heat map raster, hop statistics.
 
-import type { Heatmap, SurveyChannel, SurveyHop, SurveyStatus } from "./api";
+import type { Heatmap, SurveyChannel, SurveyHop, SurveyPass, SurveyStatus } from "./api";
 
 export function formatMhz(hz: number): string {
   const text = (hz / 1e6).toFixed(6).replace(/0+$/, "");
@@ -153,4 +153,72 @@ export function confidenceText(c: number): string {
 /** Suggested VFO mode as the receiver names it, or null when the class cannot be listened to. */
 export function vfoModeOf(mode: string | null): "nfm" | "am" | "wfm" | null {
   return mode === "nfm" || mode === "am" || mode === "wfm" ? mode : null;
+}
+
+export const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+export const ALL_DAYS = 0b1111111;
+
+/** Minutes after midnight as `HH:MM` (1440 reads as 24:00). */
+export function minutesText(min: number): string {
+  const m = Math.max(0, Math.min(1440, Math.round(min)));
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
+/** `HH:MM` to minutes after midnight, or null when it is no time. */
+export function parseMinutes(text: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
+  if (m === null) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  return h <= 24 && min <= 59 && h * 60 + min <= 1440 ? h * 60 + min : null;
+}
+
+/** "Mon, Tue", "every day" for a weekday bit mask. */
+export function daysText(mask: number): string {
+  if ((mask & ALL_DAYS) === ALL_DAYS) return "every day";
+  const on = DAY_NAMES.filter((_, i) => (mask & (1 << i)) !== 0);
+  return on.length === 0 ? "no day" : on.join(", ");
+}
+
+/** The pass line of the status card: where the round stands and when it should be done. */
+export function passText(p: SurveyPass): string {
+  const name = p.kind === "discovery" ? "Discovery sweep" : `Round ${p.number}`;
+  const left =
+    p.etaMs === null
+      ? "waiting for the device"
+      : `estimated ${formatSpan(p.remainingS)} left, done around ${new Date(p.etaMs).toLocaleString(
+          [],
+          { weekday: "short", hour: "2-digit", minute: "2-digit" },
+        )}`;
+  return `${name}: ${p.done} of ${p.total} hops, ${left}`;
+}
+
+/** Share of the current pass that is done, 0..1. */
+export function passProgress(p: SurveyPass): number {
+  return p.total === 0 ? 0 : Math.min(1, p.done / p.total);
+}
+
+/** Start times offered by the "what changed" view. */
+export interface SincePreset {
+  value: string;
+  label: string;
+}
+
+export const SINCE_PRESETS: SincePreset[] = [
+  { value: "pass", label: "Since the last pass" },
+  { value: "3600", label: "Last hour" },
+  { value: "86400", label: "Last 24 hours" },
+  { value: "604800", label: "Last 7 days" },
+];
+
+/**
+ * The start time of a preset in unix ms. "pass" is the start of the round before the current one
+ * (`previousStartedMs` of the status), or a day back while no such round is known.
+ */
+export function sinceOf(preset: string, previousPassMs: number | null, now: number): number {
+  if (preset === "pass") {
+    return previousPassMs ?? now - 86_400_000;
+  }
+  const s = Number(preset);
+  return now - (Number.isFinite(s) && s > 0 ? s : 86_400) * 1000;
 }

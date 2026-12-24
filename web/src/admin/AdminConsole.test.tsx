@@ -265,6 +265,7 @@ function fakeApi(over: Partial<AdminApi> = {}): AdminApi {
       localLoginActive: true,
       keepLocalLogin: false,
       lastError: null,
+      lastRefusal: null,
       discovery: null,
     }),
     putOidc: vi.fn(),

@@ -84,13 +84,13 @@ pub struct OidcSettings {
     /// Accept the provider's back-channel logout requests, which end the matching Superhet
     /// sessions.
     pub backchannel_logout: bool,
-    /// Extra ID token audiences accepted besides the client id. Some providers (ZITADEL puts
-    /// the project id there) list more than one audience; OIDC Core 3.1.3.7 says a client
-    /// rejects audiences it does not trust, so they have to be named here.
+    /// Extra ID token audiences accepted besides the client id. Some providers list more than
+    /// one audience; OIDC Core 3.1.3.7 says a client rejects audiences it does not trust, so
+    /// they have to be named here.
     pub trusted_audiences: Vec<String>,
     /// Accept any further audience when the token's `azp` (authorized party) is this client.
-    /// ZITADEL adds the ids of every project the user has roles in, which change per user and
-    /// cannot be listed in advance; `azp` still proves the token was issued to Superhet.
+    /// ZITADEL lists the project and every application in it, so the list grows with each new
+    /// application; `azp` still proves the token was issued to Superhet.
     pub accept_audiences_with_azp: bool,
 }
 
@@ -298,10 +298,12 @@ impl OidcSettings {
     #[must_use]
     pub fn connection_key(&self) -> String {
         format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             self.issuer.trim(),
             self.client_id.trim(),
-            self.public_url.trim()
+            self.public_url.trim(),
+            self.trusted_audiences.join(","),
+            self.accept_audiences_with_azp
         )
     }
 }
@@ -496,7 +498,10 @@ pub fn claim<'a>(payload: &'a Value, name: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// A claim as a list of strings: an array of strings, or one string.
+/// A claim as a list of strings: an array of strings, one string, or an object whose keys are
+/// the names. ZITADEL sends roles like that (`{"admin": {"<org id>": "<domain>"}}`); a key
+/// counts only when its value grants something, i.e. is `true` or an object that names something
+/// in a string. Anything else (`false`, `{"active": false}`, `{"<org id>": null}`) does not.
 #[must_use]
 pub fn string_list(value: Option<&Value>) -> Vec<String> {
     match value {
@@ -505,8 +510,64 @@ pub fn string_list(value: Option<&Value>) -> Vec<String> {
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect(),
         Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Object(entries)) => entries
+            .iter()
+            .filter(|(_, v)| match v {
+                Value::Bool(granted) => *granted,
+                Value::Object(inner) => inner
+                    .values()
+                    .any(|v| v.as_str().is_some_and(|s| !s.is_empty())),
+                _ => false,
+            })
+            .map(|(name, _)| name.clone())
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// A claim that is there and not `null`.
+fn present<'a>(payload: &'a Value, name: &str) -> Option<&'a Value> {
+    claim(payload, name).filter(|v| !v.is_null())
+}
+
+/// How much a login depends on claims the ID token does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserInfoNeed {
+    /// The token has everything this login uses.
+    Nothing,
+    /// Only the name or the address of a new account would be better.
+    Helpful,
+    /// They decide which account or role the login gets. Without an answer it must be refused:
+    /// "unknown" is not "no groups" and not "no address".
+    Required,
+}
+
+/// What the login of an identity, `linked` to an account or not, needs from UserInfo.
+#[must_use]
+pub fn userinfo_need(settings: &OidcSettings, token: &Value, linked: bool) -> UserInfoNeed {
+    let has = |name: &str| present(token, name).is_some();
+    let maps_groups = [
+        &settings.admin_groups,
+        &settings.operator_groups,
+        &settings.listener_groups,
+    ]
+    .into_iter()
+    .any(|groups| !groups.is_empty());
+    let role_applies = if linked {
+        settings.sync_roles
+    } else {
+        settings.auto_provision || (settings.link_by_email && settings.sync_roles)
+    };
+    let groups = maps_groups && role_applies && !has(&settings.groups_claim);
+    let address = !linked && settings.link_by_email && !(has("email") && has("email_verified"));
+    if groups || address {
+        return UserInfoNeed::Required;
+    }
+    let new_account = !linked && settings.auto_provision;
+    if new_account && !(has(&settings.username_claim) && has("email")) {
+        return UserInfoNeed::Helpful;
+    }
+    UserInfoNeed::Nothing
 }
 
 /// Some providers send `email_verified` as the string "true".
@@ -537,14 +598,14 @@ pub fn sanitize_username(raw: &str) -> String {
     mapped.trim_matches(['-', '.']).to_owned()
 }
 
-/// What the ID token says about the user (verified token, configured claim names).
+/// What the provider says about the user (verified token, UserInfo, configured claim names).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     /// Issuer the token was verified against.
     pub issuer: String,
     /// The provider's stable user id.
     pub subject: String,
-    /// Email address, if the token has one.
+    /// Email address, if the provider sent one.
     pub email: Option<String>,
     /// The provider vouches for the address.
     pub email_verified: bool,
@@ -555,21 +616,34 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// Read the identity out of an already verified ID token payload.
+    /// Read the identity out of an already verified ID token payload and, for claims the token
+    /// does not have, the UserInfo answer about the same subject.
     #[must_use]
-    pub fn from_payload(
+    pub fn from_claims(
         issuer: &str,
         subject: &str,
-        payload: &Value,
+        token: &Value,
+        userinfo: Option<&Value>,
         settings: &OidcSettings,
     ) -> Self {
-        let email = payload
+        let find = |name: &str| {
+            present(token, name).or_else(|| userinfo.and_then(|answer| present(answer, name)))
+        };
+        // An address and its "verified" mark only mean something together, so both come from
+        // the same source.
+        let has_both =
+            |v: &Value| present(v, "email").is_some() && present(v, "email_verified").is_some();
+        let mail = userinfo
+            .filter(|answer| !has_both(token) && present(answer, "email").is_some())
+            .unwrap_or(token);
+        let email = mail
             .get("email")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|e| (3..=254).contains(&e.len()) && e.contains('@'))
+            .filter(|e| !e.chars().any(char::is_control))
             .map(str::to_owned);
-        let from_claim = claim(payload, &settings.username_claim)
+        let from_claim = find(&settings.username_claim)
             .and_then(Value::as_str)
             .map(sanitize_username)
             .filter(|n| !n.is_empty());
@@ -584,9 +658,9 @@ impl Identity {
         Self {
             issuer: issuer.to_owned(),
             subject: subject.to_owned(),
-            email_verified: email.is_some() && is_true(payload.get("email_verified")),
+            email_verified: email.is_some() && is_true(mail.get("email_verified")),
             email,
-            groups: string_list(claim(payload, &settings.groups_claim)),
+            groups: string_list(find(&settings.groups_claim)),
             username,
         }
     }
@@ -651,6 +725,132 @@ mod tests {
     }
 
     #[test]
+    fn role_objects_give_the_names_that_grant_something() {
+        // ZITADEL: role name -> organisations it was granted in.
+        let zitadel = json!({"admin": {"3901": "home.auth.example"}, "viewer": {"3901": "x"}});
+        assert_eq!(string_list(Some(&zitadel)), g(&["admin", "viewer"]));
+        let flags = json!({"admin": false, "operator": true, "old": null, "none": {}, "n": 1,
+                           "text": "admin", "inactive": {"active": false}, "left": {"3901": null},
+                           "blank": {"3901": ""}, "list": ["x"]});
+        assert_eq!(string_list(Some(&flags)), g(&["operator"]));
+    }
+
+    fn full_token() -> Value {
+        json!({"email": "a@x.org", "email_verified": false, "preferred_username": "a",
+               "groups": []})
+    }
+
+    fn without(name: &str) -> Value {
+        let mut token = full_token();
+        token.as_object_mut().expect("object").remove(name);
+        token
+    }
+
+    #[test]
+    fn a_linked_login_needs_userinfo_only_for_roles_that_follow_the_provider() {
+        let s = mapping();
+        assert!(s.sync_roles);
+        let need = |s: &OidcSettings, token: &Value| userinfo_need(s, token, true);
+        assert_eq!(need(&s, &without("groups")), UserInfoNeed::Required);
+        assert_eq!(need(&s, &full_token()), UserInfoNeed::Nothing);
+        assert_eq!(need(&s, &without("email")), UserInfoNeed::Nothing);
+        // Roles kept here, or no group mapped to anything: the groups change nothing.
+        let own_roles = OidcSettings {
+            sync_roles: false,
+            ..mapping()
+        };
+        assert_eq!(need(&own_roles, &json!({})), UserInfoNeed::Nothing);
+        assert_eq!(
+            need(&OidcSettings::default(), &json!({})),
+            UserInfoNeed::Nothing
+        );
+    }
+
+    #[test]
+    fn a_first_login_needs_userinfo_for_what_decides_the_account() {
+        let need = |s: &OidcSettings, token: &Value| userinfo_need(s, token, false);
+        // Neither linking nor accounts on demand: refused whatever UserInfo says.
+        assert_eq!(need(&mapping(), &json!({})), UserInfoNeed::Nothing);
+
+        let link = OidcSettings {
+            link_by_email: true,
+            sync_roles: false,
+            ..mapping()
+        };
+        assert_eq!(need(&link, &without("email")), UserInfoNeed::Required);
+        assert_eq!(
+            need(&link, &without("email_verified")),
+            UserInfoNeed::Required
+        );
+        assert_eq!(need(&link, &without("groups")), UserInfoNeed::Nothing);
+
+        let provision = OidcSettings {
+            auto_provision: true,
+            ..mapping()
+        };
+        assert_eq!(need(&provision, &without("groups")), UserInfoNeed::Required);
+        assert_eq!(need(&provision, &without("email")), UserInfoNeed::Helpful);
+        assert_eq!(
+            need(&provision, &without("preferred_username")),
+            UserInfoNeed::Helpful
+        );
+        assert_eq!(need(&provision, &full_token()), UserInfoNeed::Nothing);
+
+        // A claim that is there but null is missing.
+        let mut token = full_token();
+        token["groups"] = Value::Null;
+        assert_eq!(need(&provision, &token), UserInfoNeed::Required);
+    }
+
+    #[test]
+    fn userinfo_fills_gaps_but_never_overrides_the_token() {
+        let s = OidcSettings::default();
+        let info = json!({"sub": "s1", "email": "info@x.org", "email_verified": true,
+                          "preferred_username": "info", "groups": ["from-info"]});
+        let of = |token: Value| Identity::from_claims("https://i", "s1", &token, Some(&info), &s);
+
+        let id = of(json!({"sub": "s1"}));
+        assert_eq!(id.email.as_deref(), Some("info@x.org"));
+        assert!(id.email_verified);
+        assert_eq!(id.username, "info");
+        assert_eq!(id.groups, g(&["from-info"]));
+
+        let id = of(json!({"email": "token@x.org", "email_verified": false,
+                           "preferred_username": "token", "groups": []}));
+        assert_eq!(id.email.as_deref(), Some("token@x.org"));
+        assert!(!id.email_verified);
+        assert_eq!(id.username, "token");
+        assert!(id.groups.is_empty(), "an empty claim is an answer");
+    }
+
+    #[test]
+    fn an_address_is_never_paired_with_the_other_sources_verified_mark() {
+        let s = OidcSettings::default();
+        let token = json!({"email": "token@x.org"});
+        let of = |info: Value| Identity::from_claims("https://i", "s1", &token, Some(&info), &s);
+        // Both come from UserInfo.
+        let id = of(json!({"email": "info@x.org", "email_verified": true}));
+        assert_eq!(id.email.as_deref(), Some("info@x.org"));
+        assert!(id.email_verified);
+        // A mark without an address says nothing about the token's address.
+        let id = of(json!({"email_verified": true}));
+        assert_eq!(id.email.as_deref(), Some("token@x.org"));
+        assert!(!id.email_verified);
+    }
+
+    #[test]
+    fn the_connection_key_covers_the_accepted_audiences() {
+        let base = enabled();
+        let mut other = base.clone();
+        other.trusted_audiences = g(&["p1"]);
+        assert_ne!(base.connection_key(), other.connection_key());
+        let mut other = base.clone();
+        other.accept_audiences_with_azp = true;
+        assert_ne!(base.connection_key(), other.connection_key());
+        assert_eq!(base.connection_key(), base.clone().connection_key());
+    }
+
+    #[test]
     fn email_verified_accepts_bool_and_string() {
         assert!(is_true(Some(&json!(true))));
         assert!(is_true(Some(&json!("true"))));
@@ -673,24 +873,31 @@ mod tests {
         let s = OidcSettings::default();
         let p = json!({"preferred_username": "anna", "email": "a.b@x.org", "email_verified": true,
                        "groups": ["g"]});
-        let id = Identity::from_payload("https://i", "s1", &p, &s);
+        let id = Identity::from_claims("https://i", "s1", &p, None, &s);
         assert_eq!(id.username, "anna");
         assert_eq!(id.email.as_deref(), Some("a.b@x.org"));
         assert!(id.email_verified);
         assert_eq!(id.groups, g(&["g"]));
-        let id = Identity::from_payload("https://i", "s1", &json!({"email": "a.b@x.org"}), &s);
+        let id = Identity::from_claims("https://i", "s1", &json!({"email": "a.b@x.org"}), None, &s);
         assert_eq!(id.username, "a.b");
         assert!(
             !id.email_verified,
             "no email_verified claim means unverified"
         );
-        let id = Identity::from_payload("https://i", "s1", &json!({}), &s);
+        let id = Identity::from_claims("https://i", "s1", &json!({}), None, &s);
         assert_eq!(id.username, "user");
         assert_eq!(id.email, None);
         // A verified flag without an address means nothing.
-        let id = Identity::from_payload("https://i", "s1", &json!({"email_verified": true}), &s);
+        let id = Identity::from_claims(
+            "https://i",
+            "s1",
+            &json!({"email_verified": true}),
+            None,
+            &s,
+        );
         assert!(!id.email_verified);
-        let id = Identity::from_payload("https://i", "s1", &json!({"email": "no-at-sign"}), &s);
+        let id =
+            Identity::from_claims("https://i", "s1", &json!({"email": "no-at-sign"}), None, &s);
         assert_eq!(id.email, None);
     }
 
