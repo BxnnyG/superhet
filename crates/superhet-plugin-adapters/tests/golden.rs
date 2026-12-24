@@ -126,8 +126,26 @@ fn golden_with(plugin: &str, tool: &str, recording: &str, config: &Value, invert
         .map(|line| serde_json::from_str(line).expect("expected line is JSON"))
         .collect();
     assert!(!expected.is_empty(), "{recording}: empty expectation");
+    // rtl_433's level and frequency estimates differ between versions: presence only.
+    let measured = |events: &[Value]| -> Vec<Value> {
+        let mut events = events.to_vec();
+        for event in &mut events {
+            if event["type"] == "rtl433.reading"
+                && let Some(data) = event["data"].as_object_mut()
+            {
+                for key in ["rssi", "snr", "noise", "freq"] {
+                    assert!(
+                        data.remove(key).is_some_and(|v| v.is_number()),
+                        "{recording}: {key} missing"
+                    );
+                }
+            }
+        }
+        events
+    };
     assert_eq!(
-        actual, expected,
+        measured(&actual),
+        measured(&expected),
         "{plugin}/{recording}: events differ from the golden file\nstderr: {}",
         report.stderr
     );

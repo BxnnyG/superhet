@@ -21,6 +21,10 @@
             "callsign": { "type": "string", "description": "The sending station." },
             "to": { "type": "string", "description": "The station a directed message is addressed to." },
             "grid": { "type": "string", "description": "Maidenhead locator." },
+            "report": { "type": "string", "description": "Signal report of a directed message, e.g. -12 or R+03." },
+            "signoff": { "enum": ["RRR", "RR73", "73"] },
+            "low_confidence": { "type": "boolean", "description": "jt9 marked the decode with '?'." },
+            "ap": { "type": "integer", "description": "A-priori decoding stage (jt9 marker aN)." },
             "summary": { "type": "string" }
           },
           "required": ["mode", "time", "snr", "dt", "freq_hz", "message", "cq", "summary"],
