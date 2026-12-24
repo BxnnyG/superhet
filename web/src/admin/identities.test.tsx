@@ -104,3 +104,28 @@ describe("unlinking in the user list", () => {
     await waitFor(() => expect(api.unlinkIdentity).toHaveBeenCalledWith(2, 7));
   });
 });
+
+describe("resetting a password", () => {
+  it("says that single sign-on stays and disconnects it only when asked", async () => {
+    const api = {
+      listUsers: vi.fn().mockResolvedValue(USERS),
+      listInvites: vi.fn().mockResolvedValue([]),
+      resetPassword: vi.fn().mockResolvedValue(null),
+    } as unknown as AdminApi;
+    render(<UsersSection api={api} selfId={1} />);
+    const open = async (name: string) => {
+      fireEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Reset password…" }));
+      return screen.getByRole("dialog");
+    };
+    let dialog = await open("anna");
+    expect(within(dialog).queryByRole("switch")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    dialog = await open("bert");
+    expect(within(dialog).getByText(/connected to single sign-on/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Also disconnect single sign-on" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset password" }));
+    await waitFor(() => expect(api.resetPassword).toHaveBeenCalledWith(2, undefined, true));
+  });
+});

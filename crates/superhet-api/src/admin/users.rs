@@ -461,6 +461,9 @@ async fn remove_inner(state: &AdminState, me: &Principal, id: &str, headers: &He
 #[serde(deny_unknown_fields)]
 struct ResetBody {
     password: Option<String>,
+    /// Also remove the account's single sign-on identities.
+    #[serde(default)]
+    disconnect_sso: bool,
 }
 
 pub(super) async fn reset_password(
@@ -484,7 +487,10 @@ async fn reset_inner(
     let db = state.auth.db()?;
     let id = parse_id(id)?;
     let req: ResetBody = if body.is_empty() {
-        ResetBody { password: None }
+        ResetBody {
+            password: None,
+            disconnect_sso: false,
+        }
     } else {
         parse_json(headers, body)?
     };
@@ -502,11 +508,22 @@ async fn reset_inner(
     password::validate_password(&plain).map_err(invalid)?;
     let phc = state.auth.hash_password(plain.clone()).await?;
     kick_user(state, id).await?;
-    if !superhet_db::users::reset_password(db, id, &phc, true)
+    let removed = superhet_db::users::reset_password(db, id, &phc, true, req.disconnect_sso)
         .await
         .map_err(db_failed)?
-    {
-        return Err(not_found());
+        .ok_or_else(not_found)?;
+    for (issuer, subject) in &removed {
+        state
+            .auth
+            .audit()
+            .log(
+                &me.who(),
+                "auth.oidc_unlink",
+                Some(&user.username),
+                Outcome::Ok,
+                json!({"issuer": issuer, "subject": subject, "by": "admin"}),
+            )
+            .await;
     }
     state
         .auth
@@ -516,7 +533,11 @@ async fn reset_inner(
             "user.password_reset",
             Some(&user.username),
             Outcome::Ok,
-            json!({"generated": generated}),
+            json!({
+                "generated": generated,
+                "disconnect_sso": req.disconnect_sso,
+                "disconnected": removed.len(),
+            }),
         )
         .await;
     if generated {

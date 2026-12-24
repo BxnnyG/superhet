@@ -224,11 +224,18 @@ impl LastRefusal {
 }
 
 /// At most `max` characters of `raw`, without control characters (a NUL cannot be stored in the
-/// audit log) and without the marks that reorder text on screen.
+/// audit log), without the marks that reorder text on screen and without characters that take no
+/// space (two names would look alike).
 fn bounded(raw: &str, max: usize) -> String {
     let mut out: String = raw
         .chars()
         .take(max)
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
+            )
+        })
         .map(|c| match c {
             '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => ' ',
             c if c.is_control() => ' ',
@@ -381,6 +388,14 @@ mod tests {
             groups: groups.iter().map(|g| (*g).to_owned()).collect(),
             username: "anna".into(),
         }
+    }
+
+    #[test]
+    fn characters_without_width_are_removed_and_keep_a_subject_from_being_offered() {
+        assert_eq!(text("An\u{200B}na\u{FEFF} \u{2060}B\u{00AD}."), "Anna B.");
+        let mut id = identity(None, false, &[]);
+        id.subject = "s\u{200D}1".into();
+        assert_eq!(RefusedIdentity::new(&id, &json!({}), None), None);
     }
 
     #[test]

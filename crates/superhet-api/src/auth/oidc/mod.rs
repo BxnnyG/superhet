@@ -112,7 +112,9 @@ impl AuthState {
             return true;
         };
         // Fail open: if the check itself fails, do not lock anybody out.
-        !db::has_active_oidc_admin(db).await.unwrap_or(false)
+        !db::has_active_oidc_admin(db, &settings.issuer)
+            .await
+            .unwrap_or(false)
     }
 
     /// Public description for the login page (`/api/v1/auth/status`).

@@ -1865,3 +1865,136 @@ async fn a_login_on_its_way_gets_no_session_through_a_removed_link() {
     // Only the password session is left.
     assert_eq!(user["user"]["sessions"], 1, "{user}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_or_a_disable_during_the_exchange_links_nothing() {
+    let rig = rig!("link_gone");
+    rig.idp.set_userinfo(200, json!({"sub": "sub-x"}));
+    rig.configure(manual_only(&rig));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let id = rig.status(&anna)["user_id"].as_i64().expect("id");
+    let password = password_of("anna");
+    // The token has no address, so UserInfo is asked, and takes a while.
+    rig.idp.delay_userinfo(std::time::Duration::from_secs(3));
+
+    // Runs `meanwhile` while the callback waits for the provider.
+    let connect = |session: &str, meanwhile: &dyn Fn()| {
+        let asked = rig.idp.userinfo_requests();
+        std::thread::scope(|scope| {
+            let flow = scope.spawn(|| rig.connect(session, &password, json!({"sub": "sub-x"})));
+            while rig.idp.userinfo_requests() == asked {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            meanwhile();
+            flow.join().expect("flow")
+        })
+    };
+    let linked_identities = || {
+        let user = rig
+            .admin("GET", &format!("/api/v1/admin/users/{id}"), None)
+            .json();
+        user["user"]["identities"].clone()
+    };
+
+    let reply = connect(&anna, &|| {
+        assert_eq!(rig.logout(&anna).status, 204);
+    });
+    failed_with(&reply, "session_changed");
+    assert_eq!(linked_identities(), json!([]));
+
+    let again = login(rig.port, "anna", &password)
+        .session_cookie()
+        .expect("cookie");
+    let reply = connect(&again, &|| {
+        let path = format!("/api/v1/admin/users/{id}");
+        let reply = rig.admin("PATCH", &path, Some(&json!({"disabled": true})));
+        assert_eq!(reply.status, 200, "{reply:?}");
+    });
+    failed_with(&reply, "session_changed");
+    assert_eq!(linked_identities(), json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_used_link_state_cannot_be_replayed() {
+    let rig = rig!("link_replay");
+    rig.configure(manual_only(&rig));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let password = password_of("anna");
+    let (location, binding) = rig.start_link(&anna, &password);
+    let state = state_of(&location);
+    let code = rig
+        .idp
+        .authorize(&location, json!({"sub": "sub-anna"}), Flaw::None);
+    let query = format!("code={code}&state={state}");
+    let cookies = format!("{binding}; {anna}");
+    linked(&rig.callback(&query, Some(&cookies)));
+
+    let confirm = json!({"current_password": password});
+    let reply = rig.browser("DELETE", LINK, &anna, Some(confirm));
+    assert_eq!(reply.status, 204, "{reply:?}");
+    // The same callback again, with every cookie: used up, so nothing is linked back.
+    let asked = rig.idp.token_requests();
+    for cookies in [Some(cookies.as_str()), Some(binding.as_str())] {
+        failed_with(&rig.callback(&query, cookies), "invalid_state");
+    }
+    assert_eq!(rig.idp.token_requests(), asked);
+    assert_eq!(rig.mine(&anna)["identities"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_linked_at_an_old_issuer_does_not_keep_password_sign_in_off() {
+    let rig = rig!("old_issuer");
+    let old = MockIdp::start().await;
+    let mut settings = base_settings(&old, rig.port);
+    settings["auto_provision"] = json!(false);
+    rig.configure(settings);
+    let anna = make_user(rig.port, &rig.admin, "anna", "admin");
+    let (location, binding) = rig.start_link(&anna, &password_of("anna"));
+    let code = old.authorize(&location, json!({"sub": "sub-old"}), Flaw::None);
+    let query = format!("code={code}&state={}", state_of(&location));
+    linked(&rig.callback(&query, Some(&format!("{binding}; {anna}"))));
+
+    // The provider changes. Only an admin linked at the new one may switch passwords off.
+    let mut settings = manual_only(&rig);
+    settings["local_login"] = json!(false);
+    let reply = rig.admin("PUT", "/api/v1/admin/oidc", Some(&settings));
+    assert_eq!(reply.json()["error"], "no_oidc_admin", "{reply:?}");
+    settings["local_login"] = json!(true);
+    rig.configure(settings.clone());
+    linked(&rig.connect(&rig.admin, ADMIN_PASSWORD, json!({"sub": "sub-root"})));
+    settings["local_login"] = json!(false);
+    rig.configure(settings);
+    assert_eq!(rig.status(&rig.admin)["local_login"], false);
+
+    let id = rig.status(&rig.admin)["user_id"].as_i64().expect("id");
+    let user = rig
+        .admin("GET", &format!("/api/v1/admin/users/{id}"), None)
+        .json();
+    let identity = user["user"]["identities"][0]["id"].clone();
+    let path = format!("/api/v1/admin/users/{id}/identities/{identity}");
+    let reply = rig.browser("DELETE", &path, &rig.admin, None);
+    assert_eq!(reply.status, 204, "{reply:?}");
+    assert_eq!(rig.status(&anna)["local_login"], true);
+    assert_eq!(login(rig.port, "anna", &password_of("anna")).status, 204);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_reset_disconnects_single_sign_on_when_asked_to() {
+    let rig = rig!("reset_sso");
+    rig.configure(manual_only(&rig));
+    let anna = make_user(rig.port, &rig.admin, "anna", "operator");
+    let id = rig.status(&anna)["user_id"].as_i64().expect("id");
+    linked(&rig.connect(&anna, &password_of("anna"), json!({"sub": "sub-anna"})));
+    let sso = session_of(&rig.login(json!({"sub": "sub-anna"}), Flaw::None)).expect("session");
+    let path = format!("/api/v1/admin/users/{id}/password");
+    let reply = rig.admin("POST", &path, Some(&json!({"disconnect_sso": true})));
+    assert_eq!(reply.status, 200, "{reply:?}");
+    assert!(!rig.signed_in(&sso));
+    failed_with(
+        &rig.login(json!({"sub": "sub-anna"}), Flaw::None),
+        "no_account",
+    );
+    let entry = one(rig.port, &rig.admin, "user.password_reset");
+    assert_eq!(entry["details"]["disconnect_sso"], true, "{entry}");
+    assert_eq!(entry["details"]["disconnected"], 1, "{entry}");
+}

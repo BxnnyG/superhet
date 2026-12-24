@@ -325,9 +325,11 @@ pub(super) async fn finish_link(
         "issuer": refusal::text(&identity.issuer),
         "subject": refusal::text(&identity.subject),
     });
-    let linked = db::link(
+    // The exchange and UserInfo took a while: the session and the account must still be there.
+    let linked = db::link_from_session(
         pool,
         session.user_id,
+        &session.token_hash,
         &identity.issuer,
         &identity.subject,
         email.as_deref(),
@@ -337,6 +339,10 @@ pub(super) async fn finish_link(
         tracing::warn!(%err, "could not store the OIDC link");
         "unavailable"
     })?;
+    let Some(linked) = linked else {
+        denied("session_changed", details).await;
+        return Err("session_changed");
+    };
     if linked == db::Linked::Conflict {
         let owner = db::find_by_identity(pool, &identity.issuer, &identity.subject)
             .await

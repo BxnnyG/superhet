@@ -202,9 +202,9 @@ function RefusedPerson({
 function RefusedDetails({ identity, at }: { identity: RefusedIdentity; at: number }) {
   return (
     <dl className="grid w-full grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
-      <dt>Name</dt>
+      <dt>Name (as sent by the provider)</dt>
       <dd className="break-all">{identity.name ?? "not sent"}</dd>
-      <dt>Email</dt>
+      <dt>Email (as sent by the provider)</dt>
       <dd className="break-all">
         {identity.email ?? "not sent"}
         {identity.email && !identity.emailVerified ? " (not verified)" : ""}

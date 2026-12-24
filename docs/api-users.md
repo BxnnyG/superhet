@@ -90,7 +90,8 @@ too), both answered `429 rate_limited` with `Retry-After`.
   would leave no active admin (demote, disable). Role changes keep sessions valid.
 - `DELETE /api/v1/admin/users/{id}` -> `204`; sessions go with the user, audit rows stay with
   `actor_name` replaced by `deleted-user-<id>`. `409 last_admin`, `404`.
-- `POST /api/v1/admin/users/{id}/password` with `{"password"?}` (body optional) -> `200
+- `POST /api/v1/admin/users/{id}/password` with `{"password"?,"disconnect_sso"?}` (body optional; `disconnect_sso` also removes the
+  account's single sign-on identities) -> `200
   {"password"}` when generated, `204` otherwise. Revokes all sessions, closes their sockets, sets
   `must_change_password`.
 

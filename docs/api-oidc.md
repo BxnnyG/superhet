@@ -71,7 +71,7 @@ Account menu, "Single sign-on" (`docs/adr/0040-oidc-account-linking.md`). It nee
 
 - Role: highest matching group list (admin > operator > listener), else default role, else refused. With `sync_roles` the role follows the provider at every login.
 - Unknown identity: refused, unless `auto_provision` creates a passwordless account, or `link_by_email` finds exactly one local account with that address and the provider says `email_verified: true` with it. Addresses are set per user by an admin (`PATCH /api/v1/admin/users/{id}` with `email`, `""` removes).
-- Password logins can be disabled (`local_login: false`) only while an enabled admin is linked to an OIDC identity and OIDC is usable.
+- Password logins can be disabled (`local_login: false`) only while an enabled admin is linked to an identity at the configured issuer and OIDC is usable.
 
 ## Logout
 

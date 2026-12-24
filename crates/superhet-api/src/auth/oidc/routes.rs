@@ -166,6 +166,12 @@ fn bounce(state: &str, query: &CallbackQuery) -> Response {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
             (header::REFERRER_POLICY, "no-referrer"),
+            // The page only refreshes itself and has one link: it needs to load nothing.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         format!(
             "<!doctype html><meta charset=\"utf-8\">\
@@ -680,5 +686,62 @@ async fn sync_role(
             tracing::warn!(%err, "could not sync the role from the OIDC groups");
             user.role
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_bounce_page_cannot_be_broken_out_of_and_loads_nothing() {
+        const EVIL: &str = "a\"'><script>x</script>&quot;=b c#";
+        let response = bounce(
+            EVIL,
+            &CallbackQuery {
+                bounced: None,
+                code: Some(EVIL.to_owned()),
+                state: Some(EVIL.to_owned()),
+                error: Some(EVIL.to_owned()),
+            },
+        );
+        let header = |name| response.headers()[name].to_str().expect("ascii").to_owned();
+        assert_eq!(
+            header(header::CONTENT_SECURITY_POLICY),
+            "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        assert_eq!(header(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+        assert_eq!(header(header::CACHE_CONTROL), "no-store");
+        assert_eq!(header(header::REFERRER_POLICY), "no-referrer");
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let html = String::from_utf8(body.to_vec()).expect("utf-8");
+        assert!(
+            !html.contains("<script") && !html.contains("&quot"),
+            "{html}"
+        );
+
+        // Both places the address appears hold exactly the same, with nothing in it that could
+        // end the attribute, and it decodes to what came in.
+        let url = html
+            .split("href=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("link");
+        assert!(html.contains(&format!("content=\"0;url={url}\"")), "{html}");
+        assert!(!url.contains(['<', '>', '\'', ' ', '#']), "{url}");
+        let query = url.split_once('?').expect("query").1.replace("&amp;", "&");
+        let pairs: Vec<(String, String)> =
+            openidconnect::url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+        let expected = [
+            ("state", EVIL),
+            ("bounced", "1"),
+            ("code", EVIL),
+            ("error", EVIL),
+        ];
+        assert_eq!(pairs, expected.map(|(k, v)| (k.to_owned(), v.to_owned())));
     }
 }

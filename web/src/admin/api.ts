@@ -926,7 +926,8 @@ export interface AdminApi {
   updateUser(id: number, patch: { role?: Role; disabled?: boolean; email?: string }): Promise<User>;
   deleteUser(id: number): Promise<void>;
   /** Without `password` the server generates one and returns it once. */
-  resetPassword(id: number, password?: string): Promise<string | null>;
+  /** `disconnectSso` also removes the account's single sign-on identities. */
+  resetPassword(id: number, password?: string, disconnectSso?: boolean): Promise<string | null>;
   listInvites(signal?: AbortSignal): Promise<Invite[]>;
   createInvite(req: { role: Role; expiresInHours?: number; note?: string }): Promise<CreatedInvite>;
   revokeInvite(id: number): Promise<void>;
@@ -1010,12 +1011,11 @@ export function createAdminApi(fetchImpl?: FetchLike): AdminApi {
     async deleteUser(userId) {
       await call("DELETE", `${ADMIN}/users/${userId}`);
     },
-    async resetPassword(userId, password) {
-      const r = await call(
-        "POST",
-        `${ADMIN}/users/${userId}/password`,
-        password ? { password } : {},
-      );
+    async resetPassword(userId, password, disconnectSso) {
+      const r = await call("POST", `${ADMIN}/users/${userId}/password`, {
+        ...(password ? { password } : {}),
+        ...(disconnectSso ? { disconnect_sso: true } : {}),
+      });
       return isJson(r.body) ? strOrNull(r.body.password) : null;
     },
     async listInvites(signal) {

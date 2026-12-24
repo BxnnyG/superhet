@@ -38,7 +38,7 @@ and exported through the admin API. Not tamper-proof evidence: see "Append-only"
 | `user.create`, `user.delete` | admin creates / deletes an account | `role` |
 | `user.role_change` | role changed (also refused with `outcome:"denied"`, `reason:"last_admin"`) | `from`, `to` |
 | `user.disable`, `user.enable` | account disabled / enabled | |
-| `user.password_reset` | admin resets a password | `generated` |
+| `user.password_reset` | admin resets a password | `generated`, `disconnect_sso`, `disconnected` (identities removed) |
 | `invite.create`, `invite.revoke`, `invite.accept` | invite lifecycle (`accept`: the actor is the new account) | `role` |
 | `session.kick` | admin kicks a session | `kind` |
 | `ban.create`, `ban.lift` | admin bans or un-bans an address (`target` = network) | `reason`, `expires_at_ms`, `kicked`, `session` (create) / `ban` (lift) |

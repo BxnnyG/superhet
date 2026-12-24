@@ -130,6 +130,62 @@ pub async fn link(
     }
 }
 
+/// Attach an identity for the session that asked for it. The account and the session stay locked
+/// until the link is stored, so a sign-out, a disable or a password reset either happens first
+/// (`None`: nothing is linked) or waits for the link.
+///
+/// # Errors
+/// Fails if a query fails for any reason other than a uniqueness conflict.
+pub async fn link_from_session(
+    pool: &PgPool,
+    user_id: i64,
+    session: &[u8],
+    issuer: &str,
+    subject: &str,
+    email: Option<&str>,
+) -> Result<Option<Linked>, Error> {
+    let mut tx = pool.begin().await?;
+    // The account first, its session second: the order disabling and resetting lock them in.
+    let account: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM superhet.users WHERE id = $1 AND disabled_at IS NULL \
+         AND NOT must_change_password FOR SHARE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if account.is_none() {
+        return Ok(None);
+    }
+    let alive: Option<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM superhet.sessions WHERE id = $1 AND user_id = $2 FOR SHARE",
+    )
+    .bind(session)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if alive.is_none() {
+        return Ok(None);
+    }
+    let result = sqlx::query(
+        "INSERT INTO superhet.oidc_identities (user_id, issuer, subject, email) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(user_id)
+    .bind(issuer)
+    .bind(subject)
+    .bind(email)
+    .execute(&mut *tx)
+    .await;
+    match result {
+        Ok(_) => {
+            tx.commit().await?;
+            Ok(Some(Linked::Done))
+        }
+        Err(err) if is_unique_violation(&err) => Ok(Some(Linked::Conflict)),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// A freshly provisioned account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provisioned {
@@ -403,17 +459,19 @@ pub async fn unlink_own(
     Ok((removed, ended))
 }
 
-/// Whether an enabled admin account is linked to an OIDC identity (the precondition for
-/// switching local logins off).
+/// Whether an enabled admin account is linked to an identity at `issuer`, the one people can
+/// sign in through now (the precondition for switching local logins off).
 ///
 /// # Errors
 /// Fails if the query fails.
-pub async fn has_active_oidc_admin(pool: &PgPool) -> Result<bool, Error> {
+pub async fn has_active_oidc_admin(pool: &PgPool, issuer: &str) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM superhet.users u WHERE u.role = 'admin' \
          AND u.disabled_at IS NULL \
-         AND EXISTS (SELECT 1 FROM superhet.oidc_identities i WHERE i.user_id = u.id))",
+         AND EXISTS (SELECT 1 FROM superhet.oidc_identities i WHERE i.user_id = u.id \
+                     AND rtrim(i.issuer, '/') = rtrim($1, '/')))",
     )
+    .bind(issuer)
     .fetch_one(pool)
     .await?)
 }

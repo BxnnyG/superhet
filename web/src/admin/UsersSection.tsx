@@ -18,6 +18,7 @@ import {
   PlusIcon,
   Select,
   TextField,
+  Toggle,
   cn,
   toasts,
   type BadgeTone,
@@ -750,9 +751,11 @@ function ResetPasswordDialog({
   onDone: (generated: string | null) => void;
 }) {
   const [password, setPassword] = useState("");
+  const [disconnectSso, setDisconnectSso] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const invalid = password !== "" && password.length < PASSWORD_MIN;
+  const linked = user.identities.length > 0;
 
   const submit = async (e: SyntheticEvent) => {
     e.preventDefault();
@@ -760,7 +763,7 @@ function ResetPasswordDialog({
     setBusy(true);
     setError(null);
     try {
-      onDone(await api.resetPassword(user.id, password || undefined));
+      onDone(await api.resetPassword(user.id, password || undefined, disconnectSso));
     } catch (err) {
       setError(describeHttpError(err));
       setBusy(false);
@@ -784,6 +787,20 @@ function ResetPasswordDialog({
           hint="Leave empty to generate one."
           onChange={(e) => setPassword(e.target.value)}
         />
+        {linked && (
+          <>
+            <Alert tone="warn">
+              {user.username} is connected to single sign-on and can still sign in that way after
+              the reset. If somebody else may have known the password, disconnect it too: they could
+              have connected their own identity.
+            </Alert>
+            <Toggle
+              label="Also disconnect single sign-on"
+              checked={disconnectSso}
+              onChange={setDisconnectSso}
+            />
+          </>
+        )}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose} disabled={busy}>
             Cancel
