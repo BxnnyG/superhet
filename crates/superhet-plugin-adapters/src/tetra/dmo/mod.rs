@@ -1,0 +1,273 @@
+//! Direct mode (DMO, EN 300 396) receive: burst detection, lower MAC, PDUs and call state,
+//! everything `tetra-rx` does for TMO. IQ goes in; events and speech traffic slots (in the
+//! format the ETSI channel decoder takes) come out. No I/O. `docs/tetra-dmo-notes.md` has the
+//! constants and field layouts with their clause numbers.
+
+pub mod burst;
+pub mod call;
+pub mod coding;
+pub mod pdu;
+pub mod sds;
+
+use num_complex::Complex32;
+
+use crate::tetra::call::{Emit, Voice};
+use crate::tetra::phy::SAMPLE_RATE;
+use burst::{Burst, FRAME, Kind, Scanner};
+use call::{Context, Timing, Tracker};
+use pdu::{Encryption, Normal, Sch, Signalling};
+
+/// Bit ranges of the burst blocks (tables 15 and 16), zero based.
+pub const SYNC_BLOCK_1: (usize, usize) = (94, 214);
+pub const SYNC_BLOCK_2: (usize, usize) = (252, 468);
+pub const NORMAL_BLOCK_1: (usize, usize) = (14, 230);
+pub const NORMAL_BLOCK_2: (usize, usize) = (252, 468);
+
+/// A traffic slot to decode, with the call it belongs to.
+#[derive(Clone, Debug)]
+pub struct Speech {
+    pub call: usize,
+    pub block: Vec<u8>,
+}
+
+/// What a chunk of samples produced.
+#[derive(Debug, Default)]
+pub struct Output {
+    pub emits: Vec<Emit>,
+    pub speech: Vec<Speech>,
+    /// A direct mode synchronisation burst was decoded.
+    pub synced: bool,
+}
+
+/// A fragmented message being collected (clause 8.5.4).
+struct Fragments {
+    header: Signalling,
+    context: Context,
+    timing: Timing,
+    colour: u32,
+    remaining: u8,
+    /// Position of the synchronisation burst or last fragment.
+    at: i64,
+}
+
+pub struct Receiver {
+    scanner: Scanner,
+    pub tracker: Tracker,
+    fragments: Option<Fragments>,
+    /// Carrier offset of the last synchronisation burst, Hz.
+    offset_hz: f32,
+}
+
+impl Receiver {
+    #[must_use]
+    pub fn new(invert: bool, mute_encrypted: bool) -> Self {
+        Self {
+            scanner: Scanner::new(invert),
+            tracker: Tracker::new(mute_encrypted),
+            fragments: None,
+            offset_hz: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub fn offset_hz(&self) -> f32 {
+        self.offset_hz
+    }
+
+    /// Feed baseband samples. `now` is monotonic ms, `unix_ms` the wall clock.
+    pub fn process(&mut self, iq: &[Complex32], now: u64, unix_ms: u64) -> Output {
+        let mut bursts = Vec::new();
+        self.scanner.process(iq, &mut bursts);
+        let mut out = Output::default();
+        for burst in bursts {
+            // Several bursts of one large chunk keep their order and distance in time.
+            let age = (self.scanner.position() - burst.t0).max(0) as u64;
+            let back = age * 1000 / u64::from(SAMPLE_RATE);
+            let (now, unix_ms) = (now.saturating_sub(back), unix_ms.saturating_sub(back));
+            match burst.kind {
+                Kind::Sync => self.sync_burst(&burst, now, unix_ms, &mut out),
+                Kind::Normal => self.normal_burst(&burst, now, unix_ms, &mut out),
+                Kind::Stolen => self.stolen_burst(&burst, now, unix_ms, &mut out),
+            }
+        }
+        out
+    }
+
+    fn sync_burst(&mut self, burst: &Burst, now: u64, unix_ms: u64, out: &mut Output) {
+        let block = burst.bits(SYNC_BLOCK_1.0, SYNC_BLOCK_1.1);
+        let Some(header) =
+            coding::decode(coding::SCH_S, block, 0).and_then(|bits| pdu::parse_sch_s(&bits))
+        else {
+            return;
+        };
+        out.synced = true;
+        self.offset_hz =
+            burst.offset * crate::tetra::phy::SYMBOL_RATE as f32 / std::f32::consts::TAU;
+        let block = burst.bits(SYNC_BLOCK_2.0, SYNC_BLOCK_2.1);
+        let second = coding::decode(coding::SCH_H, block, 0);
+        match header {
+            Sch::Presence { comm, state } => {
+                let fields = second.and_then(|bits| {
+                    let mut r = pdu::Bits::new(&bits);
+                    Some((r.take(10)? as u16, r.take(24)?))
+                });
+                self.tracker
+                    .presence(comm, state, fields.map(|f| f.0), fields.map(|f| f.1), now);
+            }
+            Sch::Sync(info) => {
+                let Some(signalling) = second.and_then(|bits| pdu::parse_sync_block(&bits, &info))
+                else {
+                    return;
+                };
+                let timing = Timing::new(burst.t0, &info);
+                let context = Context {
+                    channel_b: info.channel_b,
+                    comm: info.comm,
+                    master_link: info.master_link,
+                    timing: Some(timing),
+                    level: burst.level,
+                };
+                if signalling.slots == 0 {
+                    out.emits
+                        .extend(self.tracker.signalling(&signalling, context, now, unix_ms));
+                    return;
+                }
+                let network = if info.comm == pdu::Comm::Direct {
+                    signalling.mni
+                } else {
+                    signalling.via_address.map(u32::from)
+                };
+                // Without the colour code (DM-2-C) the rest cannot be read.
+                self.fragments = match (network, signalling.source.value()) {
+                    (Some(network), Some(source)) => Some(Fragments {
+                        colour: coding::colour_code(network, source),
+                        remaining: signalling.slots,
+                        header: signalling,
+                        context,
+                        timing,
+                        at: burst.t0,
+                    }),
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    fn normal_burst(&mut self, burst: &Burst, now: u64, unix_ms: u64, out: &mut Output) {
+        let mut bits = burst.bits(NORMAL_BLOCK_1.0, NORMAL_BLOCK_1.1).to_vec();
+        bits.extend_from_slice(burst.bits(NORMAL_BLOCK_2.0, NORMAL_BLOCK_2.1));
+        if self.fragment(burst, &bits, now, unix_ms, out) {
+            return;
+        }
+        let Some((call, colour, _)) = self.tracker.traffic_slot(burst.t0, burst.level) else {
+            return;
+        };
+        if self.tracker.voice(call, true, now) == Some(Voice::Play) {
+            out.speech.push(Speech {
+                call,
+                block: coding::speech_block(&bits, colour),
+            });
+        }
+    }
+
+    /// An SCH/F continuation of a fragmented message; true when the burst was one.
+    fn fragment(
+        &mut self,
+        burst: &Burst,
+        bits: &[f32],
+        now: u64,
+        unix_ms: u64,
+        out: &mut Output,
+    ) -> bool {
+        let Some(pending) = self.fragments.as_mut() else {
+            return false;
+        };
+        if burst.t0 - pending.at > 3 * 18 * FRAME {
+            self.fragments = None;
+            return false;
+        }
+        if pending.timing.traffic_frame(burst.t0).is_none() {
+            return false;
+        }
+        let Some(type1) = coding::decode(coding::SCH_F, bits, pending.colour) else {
+            return false;
+        };
+        match pdu::parse_normal(&type1, pending.context.comm) {
+            Some(Normal::Fragment { end, data }) => {
+                pending.header.body.extend(data);
+                pending.remaining = pending.remaining.saturating_sub(1);
+                pending.at = burst.t0;
+                if end && let Some(done) = self.fragments.take() {
+                    out.emits.extend(self.tracker.signalling(
+                        &done.header,
+                        done.context,
+                        now,
+                        unix_ms,
+                    ));
+                } else if self.fragments.as_ref().is_some_and(|f| f.remaining == 0) {
+                    self.fragments = None;
+                }
+            }
+            // A whole message ends the fragmented one (clause 8.5.4.1).
+            _ => self.fragments = None,
+        }
+        true
+    }
+
+    /// STCH in one or both half slots (clause 8.6.5.3 of EN 300 396-3).
+    fn stolen_burst(&mut self, burst: &Burst, now: u64, unix_ms: u64, out: &mut Output) {
+        let Some((call, colour, comm)) = self.tracker.traffic_slot(burst.t0, burst.level) else {
+            return;
+        };
+        let half = |range: (usize, usize)| {
+            coding::decode(coding::SCH_H, burst.bits(range.0, range.1), colour)
+                .and_then(|bits| pdu::parse_normal(&bits, comm))
+        };
+        let first = half(NORMAL_BLOCK_1);
+        let second_stolen = match &first {
+            Some(Normal::Data { second_stolen, .. } | Normal::UserSignal { second_stolen }) => {
+                *second_stolen
+            }
+            _ => true,
+        };
+        let second = second_stolen.then(|| half(NORMAL_BLOCK_2)).flatten();
+        // Half a slot of speech is coded differently and is not decoded.
+        self.tracker.voice(call, false, now);
+        let Some((context, source)) = self.tracker.context_of(call) else {
+            return;
+        };
+        let mut messages = Vec::new();
+        if let Some(Normal::Data {
+            mut signalling,
+            fragmented,
+            null: false,
+            ..
+        }) = first
+        {
+            if !fragmented {
+                messages.push(signalling);
+            } else if let Some(Normal::Fragment { end: true, data }) = &second {
+                signalling.body.extend_from_slice(data);
+                messages.push(signalling);
+            }
+        }
+        if let Some(Normal::Data {
+            signalling,
+            null: false,
+            ..
+        }) = second
+        {
+            messages.push(signalling);
+        }
+        for mut signalling in messages {
+            // A DMAC-DATA PDU may leave the source out (clause 8.5.2.1.2).
+            if signalling.source.value().is_none() && signalling.encryption != Encryption::C {
+                signalling.source = source;
+            }
+            if signalling.message.is_some() {
+                out.emits
+                    .extend(self.tracker.signalling(&signalling, context, now, unix_ms));
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@
 //! `tetra-rx` it stays idle (`tool.state = "missing"`).
 
 pub mod call;
+pub mod dmo;
 pub mod phy;
 pub mod tetmon;
 
