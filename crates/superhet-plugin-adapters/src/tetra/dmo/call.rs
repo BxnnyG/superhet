@@ -74,8 +74,11 @@ struct Call {
     comm: Comm,
     via_address: Option<u16>,
     mni: Option<u32>,
+    /// Layer 2 addresses of the first set-up.
     source: Address,
     destination: Address,
+    /// Layer 2 source of the current transmission.
+    transmitter: Address,
     src: Option<u32>,
     talker: Option<u32>,
     group: Option<bool>,
@@ -339,6 +342,7 @@ impl Tracker {
                 mni: signalling.mni,
                 source: signalling.source,
                 destination: signalling.destination,
+                transmitter: signalling.source,
                 src: signalling.source.ssi(),
                 talker: None,
                 group: None,
@@ -394,6 +398,7 @@ impl Tracker {
             call.timing = Some(timing);
             call.level = context.level;
             call.transmitting = true;
+            call.transmitter = signalling.source;
             // The traffic is scrambled with the colour code of this burst's addresses
             // (clause 8.2.4). With DM-2-C the source is replaced by an encrypted identity.
             let network = if context.comm == Comm::Direct {
@@ -512,7 +517,7 @@ impl Tracker {
                 timing: None,
                 level: call.level,
             },
-            call.source,
+            call.transmitter,
         ))
     }
 
