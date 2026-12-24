@@ -82,8 +82,8 @@ Acceptance criteria:
 3. Event search over 1 M synthetic events returns filtered results in < 200 ms (benchmark test).
 4. SDR# frequency manager file round-trips (import → export → identical entries); CSV import/export round-trips.
 5. Scanner: list scan stops on squelch open, resumes after hold time, skips skipped channels, priority channel checked at the configured interval (integration test with file backend).
-   Done in advance: audio and SigMF IQ recording, recordings library, instant replay (per-VFO ring buffer, default 60 s, save as recording) and the scanner hook "record hits" (ADR-0028, `docs/recordings.md`); the 2 s / all-VFOs shortcut and IQ ring buffer are open.
-   Done in advance: scanner in sdrd, detection on the spectrum (ADR-0025, `docs/scanner.md`); tests on a synthetic IQ file through the file backend.
+   Done in advance: audio and SigMF IQ recording, recordings library, instant replay (per-VFO ring buffer, default 60 s, save as recording) the scanner hook "record hits" (ADR-0028, `docs/recordings.md`), the optional wideband IQ ring in sdrd (`SUPERHET_IQ_RING_SECONDS`, memory shown before enabling, saves as SigMF) and the all-receivers shortcut (key C, button, palette: saves every VFO's replay at once as a grouped recording, tested to finish within 2 s). Still open for criterion 1: validating a saved IQ file with the `sigmf` reference tooling in CI.
+   Done in advance: scanner in sdrd, detection on the spectrum (ADR-0025, `docs/scanner.md`); tests on a synthetic IQ file through the file backend: stops on a carrier, resumes after the hang time, skips locked-out channels, and the priority channel is checked at its interval and interrupts a hold (`scanner/runtime.rs`).
 
 ## P5 – OIDC, UI plugins, install script, metrics, hardening, multi-device prep
 

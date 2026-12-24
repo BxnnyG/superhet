@@ -736,6 +736,39 @@ mod tests {
     }
 
     #[test]
+    fn the_priority_channel_is_checked_at_its_interval_and_interrupts_a_hold() {
+        let rig = rig("priority");
+        // B is always on and holds the scan for good (hang time never elapses). The keyed carrier
+        // A is the priority channel: every second the scanner looks at it and, while it is
+        // transmitting, moves over; when A is off again it falls back to B.
+        rig.start(&list(
+            &[B_HZ, C_HZ],
+            &format!(
+                r#","hang_ms":300,"priority":{{"freq_hz":{A_HZ},"mode":"nfm","interval_ms":1000}}"#
+            ),
+        ));
+        rig.wait("scan reached a hold", 10, |s| {
+            s["scanner"]["state"] == "holding"
+        });
+        rig.wait("hold on the priority channel", 15, holding(A_HZ));
+        assert!(
+            rig.hits
+                .lock()
+                .expect("hits")
+                .iter()
+                .any(|h| h["freq_hz"] == A_HZ && h["priority"] == true)
+        );
+        rig.wait("back on B after A went quiet", 15, holding(B_HZ));
+        // A keys up again every 2 s: it was found at least twice.
+        rig.wait("priority channel found again", 15, |s| {
+            s["scanner"]["hits"]
+                .as_array()
+                .is_some_and(|h| h.iter().filter(|hit| hit["freq_hz"] == A_HZ).count() >= 2)
+        });
+        rig.command("stop", r#"{"v":1}"#);
+    }
+
+    #[test]
     fn pause_freezes_and_the_hold_mode_waits_for_the_user() {
         let rig = rig("hold");
         rig.start(&list(&[B_HZ, C_HZ], r#","resume":"hold""#));

@@ -145,6 +145,9 @@ services:
       # Name in the device picker (optional; matters once there is a second device).
       SUPERHET_DEVICE_LABEL: ${SUPERHET_DEVICE_LABEL:-}
       SUPERHET_MAX_VFOS: ${SUPERHET_MAX_VFOS:-8}
+      # Optional wideband IQ ring for "save the last N s as IQ" (0 = off, docs/recordings.md).
+      SUPERHET_IQ_RING_SECONDS: ${SUPERHET_IQ_RING_SECONDS:-0}
+      SUPERHET_IQ_RING_MAX_MB: ${SUPERHET_IQ_RING_MAX_MB:-512}
     depends_on:
       nats: { condition: service_healthy }
     # RTL-SDR access (docs/setup-host.md): the USB tree is bind-mounted and the USB character

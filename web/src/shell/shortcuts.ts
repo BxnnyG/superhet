@@ -16,6 +16,8 @@ export type ShortcutAction =
   /** Switch one HF comfort block of the active VFO on / off. */
   | { type: "comfort"; block: "nb" | "notch" | "autoNotch" | "nr" }
   | { type: "bookmark" }
+  /** Save the instant replay of every receiver at once (operators). */
+  | { type: "saveReplayAll" }
   /** Zoom factor around the display centre (< 1 zooms in). */
   | { type: "zoom"; factor: number }
   | { type: "zoomReset" }
@@ -117,6 +119,8 @@ export function shortcutFor(e: KeyLike): ShortcutAction | null {
       return { type: "comfort", block: "nr" };
     case "b":
       return { type: "bookmark" };
+    case "c":
+      return { type: "saveReplayAll" };
     case "n":
       return { type: "newVfo" };
     case "f":
@@ -195,6 +199,12 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
     label: "Remove the active VFO (undo from the notice)",
   },
   { id: "bookmark", group: "Tuning", keys: ["B"], label: "Bookmark the active VFO" },
+  {
+    id: "saveReplayAll",
+    group: "Receiver",
+    keys: ["C"],
+    label: "Capture: save the instant replay of all receivers (operators)",
+  },
   { id: "mode123", group: "Receiver", keys: ["1", "2", "3"], label: "Mode WFM / NFM / AM" },
   {
     id: "mode456",

@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Select, StopIcon, PlayIcon, Toggle, toasts } from "../ui";
-import { type RecordingsApi, recordingsApi } from "./api";
-import { formatClock, replayChoices, runningFor } from "./model";
+import { type IqRingStatus, type RecordingsApi, recordingsApi } from "./api";
+import {
+  formatBytes,
+  formatClock,
+  iqRingChoices,
+  iqRingWindow,
+  replayChoices,
+  ringCost,
+  runningFor,
+} from "./model";
+import { saveAllReplays } from "./saveAll";
+import { saveIqReplay } from "./saveIq";
 import { useRecordings } from "./useRecordings";
 
 type What = "audio" | "iq-vfo" | "iq-window";
@@ -31,8 +41,10 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
   const [what, setWhat] = useState<What>("audio");
   const [skipSilence, setSkipSilence] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [savingIq, setSavingIq] = useState(false);
   const [bufferSeconds, setBufferSeconds] = useState(60);
   const [playing, setPlaying] = useState<number | null>(null);
+  const [ring, setRing] = useState<IqRingStatus | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
   const running = useRecordings({ dev: device, state: "recording" }, { api });
@@ -53,6 +65,23 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
       alive = false;
     };
   }, [api]);
+
+  // The IQ ring is optional on the daemon; ask again every few seconds while the panel is open so
+  // "can save N s" stays true.
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      void api
+        .iqRing(device)
+        .then((r) => alive && setRing(r))
+        .catch(() => alive && setRing(null));
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [api, device]);
 
   const stopReplay = useCallback(() => {
     audioRef.current?.pause();
@@ -123,7 +152,15 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
     }
   };
 
+  const saveIq = async (seconds: number) => {
+    // Its own flag: a long save must not lock the record and stop buttons.
+    setSavingIq(true);
+    await saveIqReplay(device, seconds, api);
+    setSavingIq(false);
+  };
+
   const choices = replayChoices(bufferSeconds);
+  const iqChoices = ring?.enabled === true ? iqRingChoices(ring.dumpableSeconds) : [];
   return (
     <div className="flex flex-col gap-3">
       {canRecord && (
@@ -199,7 +236,56 @@ export function RecordReplay({ device, vfoId, canRecord, api = recordingsApi }: 
             Save last {choices[Math.min(1, choices.length - 1)]} s
           </Button>
         )}
+        {canRecord && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="self-start"
+            disabled={busy}
+            title="Saves the replay of every receiver at once as a group (key C)"
+            onClick={() => void saveAllReplays(device, api)}
+          >
+            Save all receivers <kbd className="ml-1 text-fg-subtle">C</kbd>
+          </Button>
+        )}
       </div>
+      {canRecord && ring !== null && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-fg-muted">IQ replay (whole band)</span>
+          {ring.enabled ? (
+            <>
+              <p className="text-xs text-fg-subtle">
+                Holds the last {iqRingWindow(ring)} s of the band in memory ({ringCost(ring)}).
+                {iqRingWindow(ring) < ring.seconds &&
+                  ` The memory cap cuts the configured ${ring.seconds} s.`}
+                {ring.rate > 0 && ` Saving ${formatBytes(ring.bytesPerSecond)} per second.`}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {iqChoices.map((s) => (
+                  <Button
+                    key={s}
+                    variant="secondary"
+                    size="sm"
+                    disabled={savingIq || ring.dumping}
+                    aria-label={`Save last ${s} seconds of IQ`}
+                    onClick={() => void saveIq(s)}
+                  >
+                    IQ {s} s
+                  </Button>
+                ))}
+                {iqChoices.length === 0 && (
+                  <span className="text-xs text-fg-subtle">Filling up, nothing to save yet.</span>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-fg-subtle">
+              Off. Set SUPERHET_IQ_RING_SECONDS on the device daemon to keep the last seconds of the
+              whole band (about 4.8 MB of memory per second at 2.4 MS/s).
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

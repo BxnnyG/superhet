@@ -52,6 +52,23 @@ roles or device policies; the API service does, and it already serves files and 
   closed squelch, a new hit or the end of the scan; recordings shorter than 300 ms are dropped.
   The hook lives in API memory for the duration of the scan.
 
+- **IQ instant replay (addendum).** The audio rings live in the API; the wideband IQ lives where
+  it is produced. `superhet-sdrd` can keep the last seconds of the whole sample window in one
+  pre-allocated `cu8` ring (`SUPERHET_IQ_RING_SECONDS`, default 0 = off, capped by
+  `SUPERHET_IQ_RING_MAX_MB`, window plus 25 % slack, 2 bytes per sample = 4.8 MB/s at
+  2.4 MS/s). A dedicated thread fills it from the shared IQ blocks (no per-sample allocation,
+  bounded queue, drops instead of blocking). Saving is a request to the daemon
+  (`ctl.iqring.status` / `dump` / `read` / `done`); the API pulls the dump chunk by chunk (one in
+  flight, so its memory stays bounded) and writes it as a SigMF recording. The file is one
+  unbroken stretch; anything less than the whole dump ends as `failed` and marked incomplete. A
+  paced publish on a tap subject was dropped: a slow disk queued the data in the API. Off by default because
+  it is RAM the user has to opt into; the UI states the cost before use. Rejected: a ring in the
+  API fed by a permanent window tap (full-rate IQ over NATS all the time, lossy, constant load)
+  and a disk ring (wear, and the quota would have to account for it).
+- **Save all receivers (addendum).** `POST /devices/{dev}/replay/save-all` saves every VFO's audio
+  ring in parallel and stamps the clips with a shared `meta.group` (no schema change; the UI
+  groups on it). One key (`C`), button and palette entry call it.
+
 ## Consequences
 
 - No second encode and almost no CPU: 50 packets/s per VFO into memory, plus one file write per
@@ -64,4 +81,7 @@ roles or device policies; the API service does, and it already serves files and 
   to trust.
 - Recordings of a device with a restricted policy are visible only to accounts that may view the
   device, also in the list.
+- The IQ ring is the only always-on RAM cost the user must choose to pay (360 MB for 60 s at
+  2.4 MS/s). It is per device daemon, and a retune ends the saved stretch (one centre and rate
+  per file).
 - Plugin audio (DAB, M17, DSD) is not buffered or recorded yet.
