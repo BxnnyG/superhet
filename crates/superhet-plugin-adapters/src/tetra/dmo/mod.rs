@@ -80,7 +80,11 @@ impl Receiver {
     /// Add what direct mode knows to the status document.
     pub fn describe(&self, status: &mut Value, now: u64) {
         if self.synced_within(SYNC_LOST_MS, now) {
-            status["signal"] = json!({ "sync": true, "offset_hz": self.offset_hz.round() as i32 });
+            status["signal"] = json!({
+                "sync": true,
+                "mode": "dmo",
+                "offset_hz": self.offset_hz.round() as i32,
+            });
         }
         self.tracker.describe(status);
     }

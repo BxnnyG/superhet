@@ -270,6 +270,7 @@ function DockPanel({
         )}
         {mode.pluginId === TETRA_PLUGIN_ID &&
           !tetra.stale &&
+          !tetra.status.dmoSync &&
           tetra.status.tool.state === "missing" && <Badge tone="warn">needs tetra-rx</Badge>}
         {mode.pluginId === TETRA_PLUGIN_ID && needsCodec && (
           <Badge tone="neutral" title="Signalling works; install the ETSI codec to hear voice">
@@ -547,7 +548,10 @@ function Output({
                   !drm.stale &&
                   (drm.status.tool.state === "missing" || drm.status.tool.state === "unsupported")
                 ? "Waiting for Dream"
-                : tetra !== null && !tetra.stale && tetra.status.tool.state === "missing"
+                : tetra !== null &&
+                    !tetra.stale &&
+                    !tetra.status.dmoSync &&
+                    tetra.status.tool.state === "missing"
                   ? "Waiting for tetra-rx"
                   : instance.state === "running"
                     ? "Listening…"

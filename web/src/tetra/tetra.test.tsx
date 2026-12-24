@@ -494,3 +494,43 @@ describe("useTetraStatus", () => {
     expect(fetchStatus).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("TETRA direct mode", () => {
+  const DMO_CALL = {
+    call: "1700000001000-dm1",
+    mode: "dmo",
+    via: "repeater",
+    repeater_address: 613,
+    dst: 9001,
+    src: 2630001,
+    talker: 2630001,
+    encrypted: false,
+  };
+
+  it("reads the route of calls, presence and sync", () => {
+    expect(parseCall(DMO_CALL)?.dmo).toEqual({ via: "repeater", address: 613 });
+    expect(parseCall(CALL)?.dmo).toBeNull();
+    const status = doc({
+      signal: { sync: true, mode: "dmo", offset_hz: 40 },
+      presence: { via: "gateway", gateway_address: 42, state: "free" },
+      tool: { state: "unused" },
+    });
+    expect(status.dmoSync).toBe(true);
+    expect(status.tool.state).toBe("unused");
+    expect(status.presence).toEqual({ via: "gateway", address: 42, state: "free" });
+  });
+
+  it("shows a direct mode call and its repeater, also without tetra-rx", () => {
+    const status = doc({
+      tool: { state: "missing" },
+      signal: { sync: true, mode: "dmo" },
+      cell: null,
+      now: [DMO_CALL],
+    });
+    render(<TetraNow status={status} stale={false} running />);
+    expect(screen.getByText("Direct mode in sync")).toBeTruthy();
+    const call = screen.getByTestId("tetra-now-call");
+    expect(within(call).getByText("DMO via repeater 613")).toBeTruthy();
+    expect(screen.queryByTestId("tetra-needs-tool")).toBeNull();
+  });
+});

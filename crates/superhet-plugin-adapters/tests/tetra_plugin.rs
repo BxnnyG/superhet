@@ -829,6 +829,7 @@ fn a_direct_mode_call_reaches_the_events_and_the_codec_without_tetra_rx() {
     assert_eq!(status["tool"]["state"], "unused");
     assert_eq!(status["calls"], 1);
     assert_eq!(status["last"]["mode"], "dmo");
+    assert_eq!(status["signal"]["mode"], "dmo");
     let given: Vec<Vec<u8>> = std::fs::read(&record)
         .expect("codec input")
         .chunks(1380)
