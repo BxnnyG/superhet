@@ -39,6 +39,7 @@ async fn view(state: &AdminState) -> Result<Value, Response> {
         "local_login_active": auth.local_login_allowed().await,
         "keep_local_login": env.keep_local_login,
         "last_error": auth.oidc().providers.last_error(),
+        "last_refusal": auth.oidc().refusal.get(),
     }))
 }
 
@@ -159,6 +160,7 @@ async fn put_inner(
         .await
         .map_err(store_failed)?;
     state.auth.oidc().providers.clear().await;
+    state.auth.oidc().refusal.clear();
     state
         .auth
         .audit()

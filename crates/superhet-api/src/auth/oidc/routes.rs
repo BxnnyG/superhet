@@ -2,6 +2,7 @@
 //! navigations, so every outcome is a redirect (to `/` when signed in, to
 //! `/?oidc_error=<code>` otherwise) and never a JSON error.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{
@@ -17,10 +18,12 @@ use superhet_bus::audit::Outcome;
 use superhet_db::oidc as db;
 use superhet_db::users::{Guarded, Role};
 
-use super::client::OidcError;
-use super::config::{self, Identity, OidcSettings};
+use super::client::{OidcError, Provider, Verified};
+use super::config::{self, Identity, OidcSettings, UserInfoNeed};
 use super::flow::{self, FlowError};
 use super::link::{self, Decision, Denial, Facts};
+use super::refusal::{self, Refusal};
+use super::userinfo::UserInfoError;
 use crate::auth::routes::{account_who, check_rate, record_failure, start_oidc_session};
 use crate::auth::{AuthState, ClientInfo, token};
 
@@ -195,6 +198,11 @@ async fn finish(
             json!({"error": code}),
         )
         .await;
+        oidc.refusal.note_unproven(Refusal::new(
+            "provider_denied",
+            &format!("The provider refused the request: {code}."),
+            Vec::new(),
+        ));
         return Err("provider_denied");
     }
     let Some(code) = query.code.as_deref().filter(|c| !c.is_empty()) else {
@@ -202,49 +210,60 @@ async fn finish(
         return Err("invalid_state");
     };
 
-    let verified = verify(auth, settings, code, &pending).await.map_err(|err| {
-        tracing::warn!(%err, "OIDC login failed");
-        match err {
-            OidcError::Token(_) => "token_invalid",
-            _ => "unavailable",
-        }
-    });
-    let verified = match verified {
+    let (provider, mut verified) = match verify(auth, settings, code, &pending).await {
         Ok(v) => v,
-        Err(code) => {
-            audit_failure(
-                auth,
-                client,
-                "oidc",
-                "provider_failed",
-                json!({"stage": code}),
-            )
-            .await;
-            return Err(code);
-        }
+        Err(err) => return Err(provider_failed(auth, client, &err, None).await),
     };
-    let identity = Identity::from_payload(
+    let db = auth.db().map_err(|_| "unavailable")?;
+    let linked = db::find_by_identity(db, &verified.issuer, &verified.subject)
+        .await
+        .map_err(|err| {
+            tracing::warn!(%err, "OIDC account lookup failed");
+            "unavailable"
+        })?;
+    let need = config::userinfo_need(settings, &verified.payload, linked.is_some());
+    if need != UserInfoNeed::Nothing {
+        match provider.userinfo(oidc.providers.http(), &verified).await {
+            Ok(answer) => verified.userinfo = answer,
+            Err(err) if need == UserInfoNeed::Required => {
+                let err = OidcError::from(err);
+                return Err(provider_failed(auth, client, &err, Some(&verified)).await);
+            }
+            Err(err) => tracing::warn!(%err, "OIDC login goes on without UserInfo"),
+        }
+    }
+    let identity = Identity::from_claims(
         &verified.issuer,
         &verified.subject,
         &verified.payload,
+        verified.userinfo.as_ref(),
         settings,
     );
     let name = identity
         .email
         .clone()
         .unwrap_or_else(|| identity.subject.clone());
-    let db = auth.db().map_err(|_| "unavailable")?;
     let role = settings.map_role(&identity.groups);
 
-    let outcome = match resolve(auth, client, settings, &identity, role).await {
+    let outcome = match resolve(auth, client, settings, &identity, role, linked).await {
         Ok(user) => user,
         Err(Resolve::Denied(denial)) => {
+            let claims = refusal::user_claims(&verified.payload, verified.userinfo.as_ref());
+            let detail = refusal::explain(denial, settings, &identity, &claims);
+            oidc.refusal.note(
+                Refusal::new(denial.code(), &detail, claims),
+                Some(&identity.subject),
+            );
             audit_failure(
                 auth,
                 client,
                 &name,
                 denial.code(),
-                json!({"issuer": identity.issuer, "subject": identity.subject}),
+                json!({
+                    "issuer": identity.issuer,
+                    "subject": identity.subject,
+                    "detail": detail,
+                }),
             )
             .await;
             return Err(denial.code());
@@ -253,6 +272,7 @@ async fn finish(
     };
 
     auth.0.limiter.record_success(client.ip);
+    oidc.refusal.succeeded(&identity.subject);
     let sid = verified
         .payload
         .get("sid")
@@ -297,12 +317,52 @@ async fn finish(
     Ok(cookie)
 }
 
+/// The login page's code for a failed exchange or an answer that was not accepted.
+fn failure_code(err: &OidcError) -> &'static str {
+    match err {
+        OidcError::Token(_) | OidcError::UserInfo(UserInfoError::OtherSubject) => "token_invalid",
+        _ => "unavailable",
+    }
+}
+
+/// Record a login that failed on what the provider sent (`verified`: after its token was
+/// accepted); returns the login page's code.
+async fn provider_failed(
+    auth: &AuthState,
+    client: &ClientInfo,
+    err: &OidcError,
+    verified: Option<&Verified>,
+) -> &'static str {
+    tracing::warn!(%err, "OIDC login failed");
+    let code = failure_code(err);
+    let detail = refusal::text(&err.to_string());
+    let note = Refusal::new(code, &detail, Vec::new());
+    match err {
+        // The provider cache keeps discovery failures itself (`last_error`).
+        OidcError::Discovery(_) => {}
+        OidcError::Token(_) | OidcError::UserInfo(_) => {
+            let subject = verified.map(|v| v.subject.as_str());
+            auth.oidc().refusal.note(note, subject);
+        }
+        // A made-up code gets this far too.
+        OidcError::Config(_) | OidcError::Exchange(_) => auth.oidc().refusal.note_unproven(note),
+    }
+    let mut details = json!({"stage": code, "detail": detail});
+    if let Some(v) = verified {
+        details["issuer"] = json!(v.issuer);
+        details["subject"] = json!(v.subject);
+    }
+    audit_failure(auth, client, "oidc", "provider_failed", details).await;
+    code
+}
+
+/// Redeem the code and verify the ID token.
 async fn verify(
     auth: &AuthState,
     settings: &OidcSettings,
     code: &str,
     pending: &flow::Pending,
-) -> Result<super::client::Verified, OidcError> {
+) -> Result<(Arc<Provider>, Verified), OidcError> {
     let oidc = auth.oidc();
     let secret = oidc.env.client_secret.as_ref();
     let provider = oidc
@@ -327,7 +387,8 @@ async fn verify(
                 .await;
             Err(OidcError::Token(reason))
         }
-        other => other,
+        Err(err) => Err(err),
+        Ok(verified) => Ok((provider, verified)),
     }
 }
 
@@ -350,19 +411,18 @@ fn unavailable(err: superhet_db::Error) -> Resolve {
     Resolve::Unavailable
 }
 
-/// Look the identity up, decide, and carry the decision out.
+/// Decide about the identity (`linked`: the account it belongs to already) and carry it out.
 async fn resolve(
     auth: &AuthState,
     client: &ClientInfo,
     settings: &OidcSettings,
     identity: &Identity,
     role: Option<Role>,
+    linked: Option<db::LinkedUser>,
 ) -> Result<Resolved, Resolve> {
     let pool = auth.db().map_err(|_| Resolve::Unavailable)?;
     let mut facts = Facts {
-        linked: db::find_by_identity(pool, &identity.issuer, &identity.subject)
-            .await
-            .map_err(unavailable)?,
+        linked,
         ..Facts::default()
     };
     if link::wants_email_lookup(settings, identity, facts.linked.is_some())
