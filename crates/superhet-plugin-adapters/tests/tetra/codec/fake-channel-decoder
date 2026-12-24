@@ -2,7 +2,8 @@
 """Stand-in for the ETSI channel decoder (cdecoder) in tests/tetra_plugin.rs. The real one is the
 user's and never part of this repository. Reads 1380-byte voice blocks (690 int16) from argv[1], writes
 one 276-byte speech parameter frame (138 int16) per block to argv[2]; the first value of the block (a
-counter) is passed on so the speech stand-in can tell blocks apart."""
+counter) is passed on so the speech stand-in can tell blocks apart. FAKE_CODEC_RECORD=<file> appends
+every block received."""
 
 import os
 import struct
@@ -18,5 +19,8 @@ while True:
     pending += data
     while len(pending) >= 1380:
         block, pending = pending[:1380], pending[1380:]
+        if os.environ.get("FAKE_CODEC_RECORD"):
+            with open(os.environ["FAKE_CODEC_RECORD"], "ab") as record:
+                record.write(block)
         counter = struct.unpack("<h", block[:2])[0]
         os.write(sink, struct.pack("<138h", counter, *([0] * 137)))

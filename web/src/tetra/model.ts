@@ -36,6 +36,20 @@ export interface TetraCall {
   /** release, lost, new-call or stop. */
   reason: string | null;
   detail: string | null;
+  /** Set for a direct mode (DMO) call. */
+  dmo: DmoRoute | null;
+}
+
+/** How a direct mode transmission travels. */
+export interface DmoRoute {
+  via: "direct" | "repeater" | "gateway";
+  /** 10-bit address of the repeater or gateway. */
+  address: number | null;
+}
+
+/** A repeater's or gateway's presence signal. */
+export interface DmoPresence extends DmoRoute {
+  state: string;
 }
 
 export interface TetraCell {
@@ -58,9 +72,9 @@ export interface TetraNeighbour {
   la: number | null;
 }
 
-/** Whether tetra-rx was found. */
+/** Whether tetra-rx was found; "unused" in direct mode only operation. */
 export interface TetraTool {
-  state: "ready" | "missing" | "failed" | "unknown";
+  state: "ready" | "missing" | "failed" | "unused" | "unknown";
   message: string | null;
   searched: string[];
   path: string | null;
@@ -78,8 +92,11 @@ export interface TetraCodec {
 export interface TetraStatus {
   tool: TetraTool;
   codec: TetraCodec;
-  /** The decoder sees bursts of a cell. */
+  /** The decoder sees bursts of a cell or of direct mode. */
   sync: boolean;
+  /** What it sees is direct mode. */
+  dmoSync: boolean;
+  presence: DmoPresence | null;
   /** Carrier offset the demodulator measured, Hz. */
   offsetHz: number | null;
   cell: TetraCell | null;
@@ -93,6 +110,8 @@ export const EMPTY_STATUS: TetraStatus = {
   tool: { state: "unknown", message: null, searched: [], path: null },
   codec: { state: "unknown", message: null, searched: [], detail: null, dir: null },
   sync: false,
+  dmoSync: false,
+  presence: null,
   offsetHz: null,
   cell: null,
   neighbours: [],
@@ -105,6 +124,18 @@ const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
+
+/** The route of a direct mode call, message or presence signal; null for trunked mode. */
+export function parseRoute(raw: Rec): DmoRoute | null {
+  if (raw.via !== "direct" && raw.via !== "repeater" && raw.via !== "gateway") return null;
+  return { via: raw.via, address: num(raw.repeater_address) ?? num(raw.gateway_address) };
+}
+
+/** "DMO direct", "DMO via repeater 613". */
+export function routeLabel(route: DmoRoute): string {
+  if (route.via === "direct") return "DMO direct";
+  return `DMO via ${route.via}${route.address === null ? "" : ` ${route.address}`}`;
+}
 
 /** A call from an event's or the status document's data; null when it is not one. */
 export function parseCall(raw: unknown): TetraCall | null {
@@ -126,7 +157,14 @@ export function parseCall(raw: unknown): TetraCall | null {
     audioMs: num(raw.audio_ms),
     reason: str(raw.reason),
     detail: str(raw.detail),
+    dmo: parseRoute(raw),
   };
+}
+
+function parsePresence(raw: unknown): DmoPresence | null {
+  if (!isRec(raw)) return null;
+  const route = parseRoute(raw);
+  return route === null ? null : { ...route, state: str(raw.state) ?? "free" };
 }
 
 /** A cell from an event's or the status document's data. */
@@ -160,7 +198,10 @@ export function parseNeighbour(raw: unknown): TetraNeighbour | null {
 function parseTool(raw: unknown): TetraTool {
   if (!isRec(raw)) return EMPTY_STATUS.tool;
   const state =
-    raw.state === "ready" || raw.state === "missing" || raw.state === "failed"
+    raw.state === "ready" ||
+    raw.state === "missing" ||
+    raw.state === "failed" ||
+    raw.state === "unused"
       ? raw.state
       : "unknown";
   return {
@@ -198,6 +239,8 @@ export function parseStatus(raw: unknown): TetraStatus {
     tool: parseTool(doc.tool),
     codec: parseCodec(doc.codec),
     sync: signal.sync === true,
+    dmoSync: signal.sync === true && signal.mode === "dmo",
+    presence: parsePresence(doc.presence),
     offsetHz: num(signal.offset_hz),
     cell: parseCell(doc.cell),
     neighbours: (Array.isArray(doc.neighbours) ? doc.neighbours : [])

@@ -1,4 +1,4 @@
-# TETRA (TMO) receive plugin: the adapter demodulates the 25 kHz channel itself (pi/4-DQPSK, 18 ksym/s)
+# TETRA (TMO and DMO) receive plugin. Trunked mode: the adapter demodulates the 25 kHz channel itself (pi/4-DQPSK, 18 ksym/s)
 # and feeds the bits to tetra-rx of osmo-tetra-sq5bpf (AGPL-3.0, a separate process, built into the
 # image). Voice goes through the ETSI speech codec (cdecoder / sdecoder) that the USER installs and
 # points SUPERHET_TETRA_CODEC_DIR at: the codec is not part of this repository, the image or any
@@ -8,8 +8,10 @@
 #
 # Non-exclusive: bind it to a VFO on the carrier (25 kHz wide); the host hands over the VFO's complex
 # baseband (cf32, 144000 Hz = 8 samples per symbol). Receive only; encrypted traffic is recognised
-# and never decrypted. Direct mode (DMO) is not decoded: osmo-tetra has no DMO support.
+# and never decrypted. Direct mode (DMO) is received by the adapter itself, without tetra-rx (which has
+# no DMO support): direct calls, calls through a repeater or gateway, short data (ADR-0041).
 # Config keys (all optional):
+#   mode = "auto"            # "tmo" or "dmo" to receive only one of them
 #   audio = true             # false: signalling only, the codec is not started
 #   mute_encrypted = true    # do not play the audio of calls flagged as encrypted
 #   invert = false           # conjugate the input (a receiver chain that mirrors the spectrum)
@@ -21,7 +23,7 @@ version = "0.1.0"
 protocol = 1
 license = "AGPL-3.0-only"
 type = "decoder"
-description = "TETRA trunked radio (TMO downlink): cell identity (MCC, MNC, colour code, LA), neighbour cells, calls with SSI / GSSI, SDS and status messages, encryption flags, and clear-mode voice through a user-installed ETSI codec"
+description = "TETRA radio: trunked mode (TMO downlink) cell identity and neighbour cells, direct mode (DMO) also through repeaters and gateways; calls with SSI / GSSI, SDS and status messages, encryption flags, and clear-mode voice through a user-installed ETSI codec"
 homepage = "https://github.com/BxnnyG/superhet"
 
 [runtime]
@@ -47,4 +49,4 @@ channels = 1
 schema = "schema/config.json"
 
 [install]
-acknowledge = { text = "Receive only. Runs tetra-rx from osmo-tetra (AGPL-3.0) as a separate process. Voice needs the ETSI TETRA speech codec (EN 300 395-2), which you obtain from ETSI and install yourself: it is not part of Superhet, never downloaded or built by it, and published under ETSI's own IPR terms (check them for your use). Whether listening to TETRA radio is allowed depends on the country and on what is received (in Germany, for example, the eavesdropping ban of section 5 TDDDG, formerly TTDSG, forbids listening to or passing on the content of radio traffic not meant for you or the public, and the networks of public safety and other organisations are not yours to listen to); you are responsible for that. Encrypted traffic is recognised and, by default, not played; nothing is decrypted and no keys are handled. Subscriber numbers, group numbers, call times and short messages of stations are kept in the decoder history until the retention period ends.", url = "https://github.com/sq5bpf/osmo-tetra-sq5bpf" }
+acknowledge = { text = "Receive only. Trunked mode runs tetra-rx from osmo-tetra (AGPL-3.0) as a separate process. Voice needs the ETSI TETRA speech codec (EN 300 395-2), which you obtain from ETSI and install yourself: it is not part of Superhet, never downloaded or built by it, and published under ETSI's own IPR terms (check them for your use). Whether listening to TETRA radio is allowed depends on the country and on what is received (in Germany, for example, the eavesdropping ban of section 5 TDDDG, formerly TTDSG, forbids listening to or passing on the content of radio traffic not meant for you or the public, and the networks of public safety and other organisations are not yours to listen to); you are responsible for that. Encrypted traffic is recognised and, by default, not played; nothing is decrypted and no keys are handled. Subscriber numbers, group numbers, call times and short messages of stations are kept in the decoder history until the retention period ends.", url = "https://github.com/sq5bpf/osmo-tetra-sq5bpf" }

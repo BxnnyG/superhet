@@ -158,6 +158,25 @@ impl Demod {
         self.sample(bits);
     }
 
+    /// [`Demod::process`] that also appends the new matched filter output to `filtered`, for the
+    /// direct mode burst search on the same samples.
+    pub fn process_tapped(
+        &mut self,
+        iq: &[Complex32],
+        bits: &mut Vec<u8>,
+        filtered: &mut Vec<Complex32>,
+    ) {
+        if self.invert {
+            self.pending.extend(iq.iter().map(Complex32::conj));
+        } else {
+            self.pending.extend_from_slice(iq);
+        }
+        let from = self.filtered.len();
+        self.filter();
+        filtered.extend_from_slice(&self.filtered[from..]);
+        self.sample(bits);
+    }
+
     /// Run the matched filter over everything that has enough history.
     fn filter(&mut self) {
         let n = self.taps.len();

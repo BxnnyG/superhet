@@ -11,11 +11,15 @@
 //!  host <-- audio (48 kHz) <-- resampler <-- sdecoder <-- cdecoder <-- voice blocks (same UDP)
 //! ```
 //!
+//! Direct mode (DMO) does not go through `tetra-rx`, which has none: the `dmo` module receives it
+//! from the same samples (`mode` = `auto` or `dmo`, ADR-0041, `docs/tetra-dmo-notes.md`).
+//!
 //! Without the codec the plugin still decodes everything else and says so in its status
 //! document (`codec.state = "missing"`; the web UI shows "voice needs the ETSI codec"). Without
 //! `tetra-rx` it stays idle (`tool.state = "missing"`).
 
 pub mod call;
+pub mod dmo;
 pub mod phy;
 pub mod tetmon;
 
@@ -25,7 +29,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,9 +59,26 @@ const KEEP_LINES: usize = 6;
 /// The status document is refreshed this often while in sync (carrier offset).
 const STATUS_REFRESH: Duration = Duration::from_secs(5);
 
+/// After a direct mode synchronisation burst, `tetra-rx`'s reports are ignored this long in
+/// `auto` mode: it takes a direct mode burst for a cell's.
+const DMO_HOLD_MS: u64 = 10_000;
+
+/// Which of the two air interfaces to receive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Both; whichever is on the channel.
+    #[default]
+    Auto,
+    /// Trunked mode only (through `tetra-rx`).
+    Tmo,
+    /// Direct mode only; `tetra-rx` is not started.
+    Dmo,
+}
+
 /// Instance configuration (`plugins/tetra/schema/config.json`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub mode: Mode,
     /// Decode voice when the codec is installed. `false`: signalling only.
     pub audio: bool,
     /// Do not play the audio of encrypted calls.
@@ -69,6 +90,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mode: Mode::Auto,
             audio: true,
             mute_encrypted: true,
             invert: false,
@@ -89,6 +111,15 @@ impl Config {
             };
         };
         for (key, value) in object {
+            if key == "mode" {
+                config.mode = match value.as_str() {
+                    Some("auto") => Mode::Auto,
+                    Some("tmo") => Mode::Tmo,
+                    Some("dmo") => Mode::Dmo,
+                    _ => return Err("config.mode must be \"auto\", \"tmo\" or \"dmo\"".to_owned()),
+                };
+                continue;
+            }
             let flag = value
                 .as_bool()
                 .ok_or_else(|| format!("config.{key} must be true or false"));
@@ -234,6 +265,10 @@ fn codec_status(
 struct Shared {
     link: Arc<Link>,
     tracker: Mutex<Tracker>,
+    /// Direct mode calls and messages; `None` in `tmo` mode. Lock order: `tracker`, then this.
+    dmo: Option<Mutex<dmo::Receiver>>,
+    /// Time (ms since `epoch`, plus one) of the last direct mode synchronisation burst; 0: none.
+    dmo_synced_at: AtomicU64,
     tool: Value,
     codec: Mutex<Value>,
     /// Blocks for the codec; `None` without a (working) codec.
@@ -257,19 +292,38 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn dmo(&self) -> Option<std::sync::MutexGuard<'_, dmo::Receiver>> {
+        self.dmo.as_ref().map(|dmo| {
+            dmo.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+
+    /// Direct mode was received lately, so what `tetra-rx` says about this channel is not to be
+    /// believed.
+    fn dmo_holds_the_channel(&self) -> bool {
+        let at = self.dmo_synced_at.load(Ordering::SeqCst);
+        at != 0 && self.now().saturating_sub(at - 1) < DMO_HOLD_MS
+    }
+
     fn status_doc(&self, tracker: &Tracker) -> Value {
         let codec = self.codec.lock().map(|c| c.clone()).unwrap_or(Value::Null);
-        tracker.status(
+        let mut status = tracker.status(
             &self.tool,
             &codec,
             Some(self.offset_hz.load(Ordering::Relaxed)),
-        )
+        );
+        if let Some(dmo) = self.dmo() {
+            dmo.describe(&mut status, self.now());
+        }
+        status
     }
 
     /// Send events and, when anything changed, the new status. Called with the tracker lock held
     /// so the host sees the events in the order they happened.
     fn publish(&self, tracker: &mut Tracker, emits: &[Emit]) {
-        let dirty = tracker.take_dirty();
+        let dmo_dirty = self.dmo().is_some_and(|mut dmo| dmo.tracker.take_dirty());
+        let dirty = tracker.take_dirty() | dmo_dirty;
         if emits.is_empty() && !dirty {
             return;
         }
@@ -329,40 +383,37 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     } else {
         Err(codec_status("disabled", None, &[], None))
     };
-    let program = match locate_tool(
-        std::env::var(TOOL_PATH_ENV).ok().as_deref(),
-        std::env::var_os("PATH").as_deref(),
-    ) {
-        Ok(program) => program,
-        Err(searched) => {
+    let program = if config.mode == Mode::Dmo {
+        Err(Vec::new())
+    } else {
+        locate_tool(
+            std::env::var(TOOL_PATH_ENV).ok().as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        )
+    };
+    let tool = match &program {
+        Ok(program) => tool_status("ready", Some(program), &[], None),
+        Err(_) if config.mode == Mode::Dmo => tool_status("unused", None, &[], None),
+        Err(searched) => tool_status("missing", None, searched, None),
+    };
+    if let Err(searched) = &program
+        && config.mode != Mode::Dmo
+    {
+        if config.mode == Mode::Tmo {
             let codec = codec_state
                 .as_ref()
                 .map_or_else(Clone::clone, |_| codec_status("ready", None, &[], None));
-            return idle_without_tool(&link, &mut incoming, &config, &searched, &codec);
+            return idle_without_tool(&link, &mut incoming, &config, searched, &codec);
         }
-    };
-    let socket_udp = match UdpSocket::bind(("127.0.0.1", 0)) {
-        Ok(socket) => socket,
-        Err(err) => {
-            eprintln!("cannot open the datagram socket for {TOOL}: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let port = socket_udp.local_addr().map_or(0, |a| a.port());
-    let tool = tool_status("ready", Some(&program), &[], None);
-    let mut child = match spawn_decoder(&program, port) {
-        Ok(child) => child,
-        Err(err) => {
-            let _ = link.log(&err);
-            eprintln!("{err}");
-            return ExitCode::from(127);
-        }
-    };
-    let (Some(stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        let _ = child.kill();
-        return ExitCode::FAILURE;
+        // Direct mode does not need the decoder.
+        report_missing_tool(&link, searched);
+    }
+    let decoder = match &program {
+        Ok(program) => match start_decoder(program, &link) {
+            Ok(decoder) => Some(decoder),
+            Err(code) => return code,
+        },
+        Err(_) => None,
     };
     let codec_json = match &codec_state {
         Ok((channel, _)) => codec_status("ready", channel.parent(), &[], None),
@@ -371,6 +422,9 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     let shared = Arc::new(Shared {
         link: Arc::clone(&link),
         tracker: Mutex::new(Tracker::new(config.mute_encrypted)),
+        dmo: (config.mode != Mode::Tmo)
+            .then(|| Mutex::new(dmo::Receiver::new(config.mute_encrypted))),
+        dmo_synced_at: AtomicU64::new(0),
         tool,
         codec: Mutex::new(codec_json),
         voice_tx: Mutex::new(None),
@@ -406,22 +460,32 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     }
 
     let (input, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
+    let (mut child, stdin, mut readers) = match decoder {
+        Some(decoder) => {
+            let datagrams = {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || listen(&decoder.socket, &shared))
+            };
+            let console = {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || watch_stdout(decoder.stdout, &shared))
+            };
+            let errors = {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || watch_stderr(decoder.stderr, &shared))
+            };
+            (
+                Some(decoder.child),
+                Some(decoder.stdin),
+                vec![datagrams, console, errors],
+            )
+        }
+        None => (None, None, Vec::new()),
+    };
     let demodulator = {
         let shared = Arc::clone(&shared);
         let invert = config.invert;
         std::thread::spawn(move || demodulate(&input_rx, stdin, invert, &shared))
-    };
-    let datagrams = {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || listen(&socket_udp, &shared))
-    };
-    let console = {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || watch_stdout(stdout, &shared))
-    };
-    let errors = {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || watch_stderr(stderr, &shared))
     };
     {
         let shared = Arc::clone(&shared);
@@ -437,7 +501,10 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
                     last_beat = Instant::now();
                 }
                 let mut tracker = shared.tracker();
-                let emits = tracker.tick(shared.now());
+                let mut emits = tracker.tick(shared.now());
+                if let Some(mut dmo) = shared.dmo() {
+                    emits.extend(dmo.tracker.tick(shared.now()));
+                }
                 if last_status.elapsed() >= STATUS_REFRESH {
                     last_status = Instant::now();
                     let _ = shared.link.status(&shared.status_doc(&tracker));
@@ -466,7 +533,7 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     shared.stopping.store(true, Ordering::SeqCst);
     drop(input);
     // Before joining the demodulator: it blocks for good while a decoder that hangs does not read.
-    let status = wait_or_kill(&mut child);
+    let status = child.as_mut().and_then(wait_or_kill);
     let _ = demodulator.join();
     if let Ok(mut tx) = shared.voice_tx.lock() {
         *tx = None;
@@ -474,15 +541,18 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     for c in &mut codec_children {
         let _ = wait_or_kill(c);
     }
-    let _ = datagrams.join();
-    let _ = console.join();
-    let _ = errors.join();
+    for t in readers.drain(..) {
+        let _ = t.join();
+    }
     for t in codec_threads {
         let _ = t.join();
     }
     {
         let mut tracker = shared.tracker();
-        let emits = tracker.shutdown(shared.now());
+        let mut emits = tracker.shutdown(shared.now());
+        if let Some(mut dmo) = shared.dmo() {
+            emits.extend(dmo.tracker.shutdown(shared.now()));
+        }
         shared.publish(&mut tracker, &emits);
     }
     if shared.tool_died.load(Ordering::SeqCst) {
@@ -515,6 +585,41 @@ fn wait_or_kill(child: &mut Child) -> Option<std::process::ExitStatus> {
     }
 }
 
+/// A running `tetra-rx` and the ends the adapter holds.
+struct Decoder {
+    child: Child,
+    socket: UdpSocket,
+    stdin: ChildStdin,
+    stdout: std::process::ChildStdout,
+    stderr: std::process::ChildStderr,
+}
+
+fn start_decoder(program: &Path, link: &Link) -> Result<Decoder, ExitCode> {
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).map_err(|err| {
+        eprintln!("cannot open the datagram socket for {TOOL}: {err}");
+        ExitCode::FAILURE
+    })?;
+    let port = socket.local_addr().map_or(0, |a| a.port());
+    let mut child = spawn_decoder(program, port).map_err(|err| {
+        let _ = link.log(&err);
+        eprintln!("{err}");
+        ExitCode::from(127)
+    })?;
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        return Err(ExitCode::FAILURE);
+    };
+    Ok(Decoder {
+        child,
+        socket,
+        stdin,
+        stdout,
+        stderr,
+    })
+}
+
 /// Start `tetra-rx`: bits on stdin, datagrams to `port` on the loopback interface. The console is
 /// piped for the system information line; `stdbuf -oL` makes it arrive line by line.
 fn spawn_decoder(program: &Path, port: u16) -> Result<Child, String> {
@@ -542,28 +647,92 @@ fn spawn_decoder(program: &Path, port: u16) -> Result<Child, String> {
     attempt(command).map_err(|err| format!("cannot start {TOOL}: {err}"))
 }
 
-/// IQ from the host to bits for the decoder.
+/// Samples that are not finite or absurdly large are a fault of the source; they would poison
+/// the demodulators' running estimates for good, so they are read as zero.
+fn drop_unsound(iq: &mut [num_complex::Complex32]) {
+    for x in iq {
+        // Also false for NaN.
+        if !(x.re.abs() <= 1e6 && x.im.abs() <= 1e6) {
+            *x = num_complex::Complex32::new(0.0, 0.0);
+        }
+    }
+}
+
+/// IQ from the host to the direct mode receiver and, as bits, to the decoder.
 fn demodulate(
     input: &mpsc::Receiver<Vec<u8>>,
-    mut stdin: ChildStdin,
+    mut stdin: Option<ChildStdin>,
     invert: bool,
     shared: &Shared,
 ) {
     let mut demod = phy::Demod::new(invert);
     let (mut carry, mut iq, mut bits) = (Vec::new(), Vec::new(), Vec::new());
+    let mut filtered = Vec::new();
+    let mut scanner = shared
+        .dmo
+        .is_some()
+        .then(|| dmo::burst::Scanner::new(invert));
+    let mut bursts = Vec::new();
     for chunk in input {
         iq.clear();
         bits.clear();
+        filtered.clear();
+        bursts.clear();
         phy::parse_cf32(&mut carry, &chunk, &mut iq);
-        demod.process(&iq, &mut bits);
+        drop_unsound(&mut iq);
+        let pipe = stdin.as_mut();
+        // With both modes on, the direct mode search reads the demodulator's filter output.
+        match (pipe.is_some(), scanner.as_mut()) {
+            (true, Some(scanner)) => {
+                demod.process_tapped(&iq, &mut bits, &mut filtered);
+                scanner.process_filtered(&filtered, &mut bursts);
+            }
+            (true, None) => demod.process(&iq, &mut bits),
+            (false, Some(scanner)) => scanner.process(&iq, &mut bursts),
+            (false, None) => {}
+        }
+        // Direct mode first: a burst it recognises is then already marked when the decoder's
+        // report about the same samples arrives.
+        if !bursts.is_empty()
+            && let Some(scanner) = scanner.as_ref()
+        {
+            direct_mode(&bursts, scanner.position(), shared);
+        }
+        let Some(pipe) = pipe else {
+            continue;
+        };
         shared
             .offset_hz
             .store(demod.offset_hz().round() as i32, Ordering::Relaxed);
-        if stdin.write_all(&bits).is_err() {
+        if pipe.write_all(&bits).is_err() {
             break;
         }
     }
     // The input ended or the decoder is gone; either way its stdin is closed now.
+}
+
+fn direct_mode(bursts: &[dmo::burst::Burst], position: i64, shared: &Shared) {
+    let (now, wall) = (shared.now(), unix_ms());
+    let tx = shared.voice_tx.lock().ok().and_then(|tx| tx.clone());
+    // A full queue drops the block: audio must not lag behind the air.
+    let mut play = |block: Vec<u8>| tx.as_ref().is_some_and(|tx| tx.try_send(block).is_ok());
+    let Some(output) = shared
+        .dmo()
+        .map(|mut dmo| dmo.process(bursts, position, now, wall, &mut play))
+    else {
+        return;
+    };
+    if !output.synced && output.emits.is_empty() {
+        return;
+    }
+    if output.synced {
+        shared.dmo_synced_at.store(now + 1, Ordering::SeqCst);
+    }
+    let mut tracker = shared.tracker();
+    if output.first_sync {
+        tracker.forget_cell();
+    }
+    shared.publish(&mut tracker, &output.emits);
 }
 
 /// Datagrams of the decoder: cell and call news, and voice.
@@ -578,6 +747,9 @@ fn listen(socket: &UdpSocket, shared: &Shared) {
             continue;
         };
         let (now, wall) = (shared.now(), unix_ms());
+        if shared.dmo_holds_the_channel() {
+            continue;
+        }
         match message {
             Message::Voice { usage, block } => {
                 let mut tracker = shared.tracker();
@@ -616,7 +788,9 @@ fn watch_stdout(stdout: impl Read, shared: &Shared) {
             Ok(_) => {}
         }
         let text = String::from_utf8_lossy(&raw);
-        if let Some(info) = parse_sysinfo_line(&text) {
+        if let Some(info) = parse_sysinfo_line(&text)
+            && !shared.dmo_holds_the_channel()
+        {
             let mut tracker = shared.tracker();
             let emits = tracker.sysinfo(info, shared.now());
             shared.publish(&mut tracker, &emits);
@@ -734,6 +908,13 @@ fn play(mut speech: impl Read, shared: &Shared) {
     }
 }
 
+fn report_missing_tool(link: &Link, searched: &[String]) {
+    let _ = link.log(&format!(
+        "{TOOL} is not installed (looked for: {}); see docs/plugins-tetra.md",
+        searched.join(", ")
+    ));
+}
+
 /// `tetra-rx` is not installed: report it and wait to be stopped. The plugin does not exit, so
 /// the host's supervisor does not restart it in a loop.
 fn idle_without_tool(
@@ -743,10 +924,7 @@ fn idle_without_tool(
     searched: &[String],
     codec: &Value,
 ) -> ExitCode {
-    let _ = link.log(&format!(
-        "{TOOL} is not installed (looked for: {}); see docs/plugins-tetra.md",
-        searched.join(", ")
-    ));
+    report_missing_tool(link, searched);
     let tracker = Tracker::new(config.mute_encrypted);
     let status = tracker.status(&tool_status("missing", None, searched, None), codec, None);
     let _ = link.status(&status);
@@ -794,6 +972,11 @@ mod tests {
         assert!(config.audio && config.mute_encrypted && !config.invert);
         let config = Config::from_json(&json!({"audio": false, "invert": true})).expect("valid");
         assert!(!config.audio && config.invert);
+        assert_eq!(Config::default().mode, Mode::Auto);
+        for (name, mode) in [("auto", Mode::Auto), ("tmo", Mode::Tmo), ("dmo", Mode::Dmo)] {
+            let config = Config::from_json(&json!({ "mode": name })).expect("valid");
+            assert_eq!(config.mode, mode);
+        }
     }
 
     #[test]
@@ -801,6 +984,8 @@ mod tests {
         for bad in [
             json!({"audio": "yes"}),
             json!({"gain": 2}),
+            json!({"mode": "DMO"}),
+            json!({"mode": true}),
             json!({"codec": "/bin/sh"}),
             json!([1]),
         ] {

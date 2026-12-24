@@ -39,6 +39,8 @@ import {
   cellLabel,
   channelLabel as tetraChannel,
   formatDuration as tetraDuration,
+  parseRoute as tetraRoute,
+  routeLabel as tetraRouteLabel,
   networkLabel,
   parseCall as parseTetraCall,
   parseCell,
@@ -729,6 +731,7 @@ function tetraCall(e: DecoderEvent, d: Rec): EventView | null {
   put(fields, "Calling party (SSI)", call.src, true);
   put(fields, "Called party / group (SSI)", call.dst, true);
   put(fields, "Last talker (SSI)", call.talker, true);
+  put(fields, "Direct mode", call.dmo === null ? null : tetraRouteLabel(call.dmo));
   put(fields, "Traffic channel", call.usage);
   put(fields, "Call identifier", call.cid);
   put(fields, "Encryption", call.encrypted ? "encrypted" : "clear");
@@ -744,7 +747,11 @@ function tetraCall(e: DecoderEvent, d: Rec): EventView | null {
     tone: call.encrypted ? "warn" : ended ? "success" : "accent",
     title: ended ? "TETRA call ended" : "TETRA call started",
     headline: `${tetraSource(call)} → ${tetraTarget(call)}`,
-    tags: [...(channel === "" ? [] : [channel]), ...(call.encrypted ? ["encrypted"] : [])],
+    tags: [
+      ...(call.dmo === null ? [] : [tetraRouteLabel(call.dmo)]),
+      ...(channel === "" ? [] : [channel]),
+      ...(call.encrypted ? ["encrypted"] : []),
+    ],
     detail: detailParts.length > 0 ? detailParts.join(" · ") : ended ? null : "on the air",
     fields,
     link: null,
@@ -766,6 +773,8 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
       put(fields, "Protocol", str(d.protocol), true);
       put(fields, "Text", text);
       put(fields, "Decoder description", str(d.info), true);
+      const route = tetraRoute(d);
+      put(fields, "Direct mode", route === null ? null : tetraRouteLabel(route));
       return {
         label: "TETRA SDS",
         tone: "accent",
@@ -784,6 +793,8 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
       put(fields, "From (SSI)", num(d.src), true);
       put(fields, "To (SSI)", num(d.dst), true);
       put(fields, "Status value", num(d.status), true);
+      const route = tetraRoute(d);
+      put(fields, "Direct mode", route === null ? null : tetraRouteLabel(route));
       return {
         label: "TETRA status",
         tone: "neutral",

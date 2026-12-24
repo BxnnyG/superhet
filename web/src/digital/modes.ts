@@ -206,7 +206,7 @@ export const DIGITAL_MODES: readonly DigitalMode[] = [
     id: "tetra",
     label: "TETRA",
     title:
-      "TETRA trunked radio, TMO downlink: cell, calls, SSI / GSSI, short messages, encryption flags; voice with your own ETSI codec",
+      "TETRA trunked (TMO downlink) and direct mode (DMO): cell, calls, SSI / GSSI, short messages, encryption flags; voice with your own ETSI codec",
     pluginId: TETRA_PLUGIN_ID,
     eventKinds: [TETRA_CALL_START, TETRA_CALL_END, TETRA_SDS, TETRA_STATUS],
     // One 25 kHz carrier. The plugin takes the VFO's complex baseband; the receiver's own NFM audio
@@ -216,7 +216,7 @@ export const DIGITAL_MODES: readonly DigitalMode[] = [
     hints: [],
     noun: "calls and messages",
     expect:
-      "Tune onto the downlink carrier of a TETRA cell you may listen to (25 kHz raster; an RTL-SDR with an uncorrected clock can be a few kHz off at 400 MHz, which is the limit of the decoder). The cell shows as soon as it is in sync; voice needs the ETSI speech codec that you install yourself (the panel says when it is missing). Encrypted calls are flagged and never decrypted. Direct mode (DMO) is not decoded.",
+      "Tune onto a direct mode channel or the downlink carrier of a TETRA cell you may listen to (25 kHz raster; an RTL-SDR with an uncorrected clock can be a few kHz off at 400 MHz, which is the limit of the decoder). The cell shows as soon as it is in sync; voice needs the ETSI speech codec that you install yourself (the panel says when it is missing). Encrypted calls are flagged and never decrypted. Direct mode appears while somebody transmits, also through a repeater or gateway.",
   },
   {
     id: "drm",

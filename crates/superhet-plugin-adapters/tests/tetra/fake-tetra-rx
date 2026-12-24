@@ -66,6 +66,10 @@ while True:
         done += 1
         for line in step:
             if line.startswith("console:"):
+                # The console and the datagrams are read by different threads of the adapter, which
+                # ignores system information before it knows the cell: let the datagrams sent so
+                # far be read first.
+                time.sleep(0.25)
                 sys.stdout.write(line[len("console:"):].lstrip() + "\n")
                 sys.stdout.flush()
             elif line.startswith("TRA "):

@@ -5,6 +5,7 @@ import {
   cellLabel,
   channelLabel,
   formatDuration,
+  routeLabel,
   sourceLabel,
   targetLabel,
   type TetraCall,
@@ -83,7 +84,11 @@ export function NeedsCodec({ status }: { status: TetraStatus }) {
  * decoder or the ETSI codec is missing.
  */
 export function TetraNow({ status, stale, running }: Props) {
-  if (!stale && (status.tool.state === "missing" || status.tool.state === "failed")) {
+  // Direct mode does not need tetra-rx, so what it receives is shown without it.
+  const direct =
+    status.dmoSync || status.presence !== null || status.now.some((c) => c.dmo !== null);
+  const needsTool = status.tool.state === "missing" || status.tool.state === "failed";
+  if (!stale && !direct && needsTool) {
     return status.tool.state === "missing" ? (
       <NeedsTool status={status} />
     ) : (
@@ -117,12 +122,21 @@ export function TetraNow({ status, stale, running }: Props) {
           <Badge tone={stale ? "neutral" : status.sync ? "success" : "neutral"} dot>
             {stale
               ? "Status unavailable"
-              : status.sync
-                ? "Cell in sync"
-                : running
-                  ? "Searching for a cell"
-                  : "Waiting for the decoder"}
+              : status.dmoSync
+                ? "Direct mode in sync"
+                : status.sync
+                  ? "Cell in sync"
+                  : running
+                    ? status.tool.state === "unused"
+                      ? "Listening for direct mode"
+                      : "Searching for a cell"
+                    : "Waiting for the decoder"}
           </Badge>
+          {status.presence !== null && !stale && (
+            <span className="text-xs text-fg-muted" data-testid="tetra-presence">
+              {routeLabel(status.presence)}: channel {status.presence.state}
+            </span>
+          )}
           {cell !== null && !stale && (
             <span className="num text-xs text-fg-muted" data-testid="tetra-cell">
               {cellLabel(cell)}
@@ -172,10 +186,15 @@ function Talking({ call }: { call: TetraCall }) {
         On air
       </Badge>
       <span className="font-mono text-base font-semibold text-fg" data-testid="tetra-now-src">
-        {call.talker !== null ? String(call.talker) : sourceLabel(call)}
+        {call.talker !== null
+          ? String(call.talker)
+          : call.dmo !== null
+            ? "talker unknown"
+            : sourceLabel(call)}
       </span>
       <span className="text-fg-muted">→</span>
       <span className="font-mono text-fg">{targetLabel(call)}</span>
+      {call.dmo !== null && <Badge tone="neutral">{routeLabel(call.dmo)}</Badge>}
       {channel !== "" && <span className="num text-xs text-fg-muted">{channel}</span>}
       {call.encrypted && (
         <Badge tone="warn" title="The audio of encrypted calls is not played">
