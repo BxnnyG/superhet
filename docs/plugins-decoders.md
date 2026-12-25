@@ -88,7 +88,8 @@ protocol reference; the schema is `plugins/aprs/schema/events.json`):
 
 `emergency: true` marks the Mic-E emergency code and the text `!EMERGENCY!`. `device` comes from
 the Mic-E type bytes or an unambiguous destination address (aprs-deviceid database, a small
-subset); it is left out otherwise. A third-party frame (`}SRC>DEST:...`, usually gated from the
+subset); it is left out otherwise. Base-91 telemetry is read only at the end of a comment, and a
+pressure outside 500 to 1100 hPa (stations without a sensor send zeros) is left out. A third-party frame (`}SRC>DEST:...`, usually gated from the
 internet) is decoded as its inner packet and names the original sender in `third_party`.
 Weather values are metric (`temperature_c`, `wind_kmh`, `gust_kmh`, `wind_dir_deg`,
 `humidity_pct`, `pressure_hpa`, `rain_*_mm`, `snow_24h_mm`, `luminosity_wm2`); values a station

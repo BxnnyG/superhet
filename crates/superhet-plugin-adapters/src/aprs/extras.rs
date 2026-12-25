@@ -199,11 +199,17 @@ fn base91_pair(pair: &[u8]) -> Option<u16> {
     Some(digit(pair[0])? * 91 + digit(pair[1])?)
 }
 
-/// Base-91 telemetry `|ssaa...|` in a comment: the sequence, one to five analog values and, after
-/// five, the eight digital ones. Removes it from the comment.
+/// Base-91 telemetry `|ssaa...|` at the end of a comment (only a `!DAO!` group may follow): the
+/// sequence, one to five analog values and, after five, the eight digital ones. Removes it from
+/// the comment. Elsewhere, bars are just text.
 pub fn comment_telemetry(comment: &mut Vec<u8>) -> Option<Value> {
-    let start = comment.iter().position(|&b| b == b'|')?;
-    let len = comment[start + 1..].iter().position(|&b| b == b'|')?;
+    let mut end = comment.trim_ascii_end().len();
+    if let [.., b'!', _, _, _, b'!'] = comment[..end] {
+        end = comment[..end - 5].trim_ascii_end().len();
+    }
+    let close = end.checked_sub(1).filter(|&at| comment[at] == b'|')?;
+    let start = comment[..close].iter().rposition(|&b| b == b'|')?;
+    let len = close - start - 1;
     if !(4..=14).contains(&len) || len % 2 != 0 {
         return None;
     }

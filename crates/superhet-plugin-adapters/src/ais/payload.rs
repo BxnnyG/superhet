@@ -274,8 +274,8 @@ impl Bits {
         self.u(start, len).and_then(|v| u16::try_from(v).ok())
     }
 
-    /// 6-bit text of up to `chars` characters, trailing `@` padding and blanks removed; `None`
-    /// when nothing is left. A field cut short by the end of the message reads as far as it goes.
+    /// 6-bit text of up to `chars` characters, ending at the first `@` (the terminator and
+    /// padding), blanks removed; `None` when nothing is left. A field cut short by the end of the message reads as far as it goes.
     pub fn text(&self, start: usize, chars: usize) -> Option<String> {
         let mut out = String::new();
         for n in 0..chars {
@@ -285,7 +285,7 @@ impl Bits {
             let v = u8::try_from(v).ok()?;
             out.push(char::from(if v < 32 { v + 64 } else { v }));
         }
-        let trimmed = out.trim_end_matches(['@', ' ']).trim_start();
+        let trimmed = out.split('@').next().unwrap_or_default().trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
@@ -1161,6 +1161,24 @@ mod tests {
     }
 
     #[test]
+    fn text_ends_at_the_first_terminator() {
+        let mut b = Vec::new();
+        push(&mut b, 14, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, 211_000_001, 30);
+        push(&mut b, 0, 2);
+        push_text(&mut b, "STOP@JUNK", 9);
+        let m = decode_one(&sentences(&b, "", 60)[0]).expect("message");
+        assert_eq!(
+            m.extra,
+            Some(Extra::Safety {
+                dest: None,
+                text: "STOP".into()
+            })
+        );
+    }
+
+    #[test]
     fn persons_on_board() {
         let m = joined(&["!AIVDM,1,1,,B,63KtJ`80b=Ch050M20,4*37"]);
         assert_eq!(m.mmsi, 230_628_000);
@@ -1176,7 +1194,8 @@ mod tests {
             &json!({
                 "eni": "02103547", "length_m": 39, "beam_m": 5, "draught_m": 2.04,
                 "eri_type": 8010, "eri_type_text": "Motor freighter",
-                "hazard": "No blue cones", "load": "Unloaded"
+                // Load status 1 is "loaded" in EU 2019/838 (gpsd prints "Unloaded").
+                "hazard": "No blue cones", "load": "Loaded"
             })
         );
     }

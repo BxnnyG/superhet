@@ -40,8 +40,11 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
   data (`met`; DAC 1, FI 31 of IMO SN.1/Circ.289 and the older FI 11), inland ship static data
   (`inland`; DAC 200, FI 10) or persons on board (`persons`; DAC 1, FI 16, addressed). Every other
   payload stays visible as `data` (hex) with `data_bits`. A safety text repeats at most once a
-  minute, an unchanged or raw payload at most every `event_interval_s`. A weather station that
-  sends nothing else is put on the map by its own report.
+  minute, an unchanged or raw payload at most every `event_interval_s`. Weather is kept per
+  measuring position: a sender that reports from elsewhere keeps its own place, the site is a
+  small ring on the map and the panel names its position. A sender with nothing but reports
+  from one position is put there. Inland load status follows the Inland AIS standard (EU
+  2019/838: 1 loaded, 2 unloaded), not gpsd's table.
 - **Map and list.** In the output dock of the receiver, **List / Map**. The map has one symbol per
   vessel: an arrow in the heading (else the course) for vessels under way, a dot for vessels at
   rest, a diamond for aids to navigation, a square for base stations, a small aircraft for SAR
@@ -54,8 +57,8 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
   anchored** (a status of "at anchor" or "moored" counts as moored whatever the speed); sort by
   last heard, name or speed. Every row shows the flag, name, type, destination, speed and age. The
   map draws what the list shows.
-- **Alerts, distance.** Distress (navigational status 14, or the MMSI of a SART, MOB or EPIRB
-  beacon) and safety texts of the last half hour are listed above the map. With a receiver position
+- **Alerts, distance.** Distress (navigational status 14, or a SART, MOB or EPIRB
+  beacon that sends no status; status 15 is shown as a beacon test) and safety texts of the last half hour are listed above the map. With a receiver position
   (the one of the ADS-B view, or entered here) every row and the panel show distance and bearing,
   and the list can be sorted by distance.
 - **Vessel panel.** Pick a vessel in the list or on the map; the panel replaces the list until

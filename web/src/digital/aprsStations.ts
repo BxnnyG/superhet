@@ -85,6 +85,22 @@ export function aprsStations(
   events: readonly DecoderEvent[],
   nowMs: number = Date.now(),
 ): AprsStation[] {
+  return allStations(events)
+    .filter((s) => !Number.isNaN(s.lat) && nowMs - s.lastHeardMs <= DROP_AFTER_MS)
+    .sort((a, b) => b.lastHeardMs - a.lastHeardMs);
+}
+
+/** Stations in an emergency, newest first, with or without a position (`lat` is NaN then). */
+export function aprsEmergencies(
+  events: readonly DecoderEvent[],
+  nowMs: number = Date.now(),
+): AprsStation[] {
+  return allStations(events)
+    .filter((s) => s.emergencyMs !== null && nowMs - s.lastHeardMs <= DROP_AFTER_MS)
+    .sort((a, b) => b.lastHeardMs - a.lastHeardMs);
+}
+
+function allStations(events: readonly DecoderEvent[]): AprsStation[] {
   const sorted = events
     .filter((e) => e.kind === "aprs.packet")
     .sort((a, b) => a.tsMs - b.tsMs || a.id - b.id);
@@ -188,9 +204,7 @@ export function aprsStations(
       if (s.track.length > MAX_TRACK) s.track.shift();
     }
   }
-  return [...byId.values()]
-    .filter((s) => !Number.isNaN(s.lat) && nowMs - s.lastHeardMs <= DROP_AFTER_MS)
-    .sort((a, b) => b.lastHeardMs - a.lastHeardMs);
+  return [...byId.values()];
 }
 
 /** 1 for a station heard recently, 0.45 once it is stale. */

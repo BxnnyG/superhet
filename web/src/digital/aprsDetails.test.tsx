@@ -115,6 +115,20 @@ describe("APRS station details", () => {
     expect(within(details).getByRole("region", { name: "Messages" })).toHaveTextContent("hello");
   });
 
+  it("raises the alarm for a station that has no position", async () => {
+    const sos = packet(1000, {
+      source: "NOPOS-1",
+      type: "status",
+      status: "!EMERGENCY! engine fire",
+      emergency: true,
+    });
+    render(<AprsMapView events={[...EVENTS, sos]} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const banner = screen.getAllByTestId("aprs-emergency").map((b) => b.textContent);
+    expect(banner[0]).toContain("NOPOS-1");
+    expect(banner[0]).toContain("No position: !EMERGENCY! engine fire");
+  });
+
   it("asks for the receiver position when none is known", async () => {
     render(<AprsMapView events={EVENTS} />);
     await act(() => vi.advanceTimersByTimeAsync(0));

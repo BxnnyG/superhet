@@ -829,6 +829,15 @@ mod tests {
     }
 
     #[test]
+    fn implausible_weather_values_are_not_measurements() {
+        let d = info("APRS", "_10090556c220s004g005t077b00000");
+        assert!(d["weather"].get("pressure_hpa").is_none());
+        let d = info("APRS", "!4903.50N/07201.75W_220/004g005t077l4.2V");
+        assert!(d["weather"].get("luminosity_wm2").is_none());
+        assert_eq!(d["comment"], "l4.2V");
+    }
+
+    #[test]
     fn weather_in_a_position_comment() {
         let d = info(
             "APRS",
@@ -936,9 +945,12 @@ mod tests {
     #[test]
     fn base91_comment_telemetry() {
         // Base-91 pairs: "!!" is 0, "\"!" is 91.
-        let d = info("APRS", "!4903.50N/07201.75W>hi|\"!\"!| there");
+        let d = info("APRS", "!4903.50N/07201.75W>hi there|\"!\"!|");
         assert_eq!(d["telemetry"], json!({ "seq": "91", "analog": [91] }));
         assert_eq!(d["comment"], "hi there");
+        let d = info("APRS", "!4903.50N/07201.75W>QRV |ECHO| on 145.500");
+        assert!(d.get("telemetry").is_none());
+        assert_eq!(d["comment"], "QRV |ECHO| on 145.500");
         let d = info("APRS", "!4903.50N/07201.75W>a|b");
         assert!(d.get("telemetry").is_none());
         assert_eq!(d["comment"], "a|b");

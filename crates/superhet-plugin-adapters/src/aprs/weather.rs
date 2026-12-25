@@ -73,6 +73,10 @@ pub fn fields(data: &[u8], wind_given: bool, out: &mut Map<String, Value>) -> us
             break;
         };
         let Ok(v) = value(field) else { break };
+        // Luminosity is digits only: "l4.2V" is a comment about a battery, not a measurement.
+        if matches!(tag, b'l' | b'L') && v.is_some() && !field.iter().all(u8::is_ascii_digit) {
+            break;
+        }
         match tag {
             b'c' if !wind_given => {
                 wind_direction = v;
@@ -99,7 +103,11 @@ pub fn fields(data: &[u8], wind_given: bool, out: &mut Map<String, Value>) -> us
                         b'P' => put(out, "rain_midnight_mm", v * MM_PER_HUNDREDTH_INCH),
                         // Two digits: "00" is 100 %.
                         b'h' => put(out, "humidity_pct", if v == 0.0 { 100.0 } else { v }),
-                        b'b' => put(out, "pressure_hpa", v / 10.0),
+                        // Stations without a sensor send zeros; nothing outside this range is
+                        // an air pressure.
+                        b'b' if (5_000.0..=11_000.0).contains(&v) => {
+                            put(out, "pressure_hpa", v / 10.0);
+                        }
                         b'L' => put(out, "luminosity_wm2", v),
                         b'l' => put(out, "luminosity_wm2", v + 1000.0),
                         b'#' => put(out, "rain_counter", v),

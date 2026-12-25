@@ -280,9 +280,11 @@ fn inland_static(mut out: Out<'_>) -> Map<String, Value> {
             "B flag",
         ],
     );
+    // The Inland AIS standard (Commission Implementing Regulation (EU) 2019/838, earlier
+    // 415/2007, and CESNI): 1 = loaded, 2 = unloaded. gpsd's table has them the other way round.
     match out.bits.u(155, 2) {
-        Some(1) => out.set("load", json!("Unloaded")),
-        Some(2) => out.set("load", json!("Loaded")),
+        Some(1) => out.set("load", json!("Loaded")),
+        Some(2) => out.set("load", json!("Unloaded")),
         _ => {}
     }
     out.map

@@ -7,7 +7,7 @@
 // (docs/plugins-ais.md says why there are no online photos).
 
 import type { ReactNode } from "react";
-import { compassName, type Point } from "../adsb/geo";
+import { compassName, distanceKm, type Point } from "../adsb/geo";
 import { fromReceiver } from "../map/receiver";
 import { formatCoords, mapLink } from "../decoders/render";
 import { Badge, CloseIcon, IconButton, SegmentedControl } from "../ui";
@@ -31,6 +31,8 @@ import {
   groupOf,
   heardAgo,
   inDistress,
+  isBeaconTest,
+  remoteSites,
   type Vessel,
 } from "./model";
 import { SPEED_UNITS, SPEED_UNIT_LABEL, speedLegend, speedText, type SpeedUnit } from "./units";
@@ -137,7 +139,8 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api, receiver = n
   const cargo = cargoClassText(v.shipType);
   const size = formatSize(v);
   const yesNo = (b: boolean | null, yes: string, no: string) => (b === null ? null : b ? yes : no);
-  const weather = metRows(v.met);
+  const sites = v.weather.filter((w) => metRows(w.data).length > 0);
+  const away = new Set(remoteSites(v));
   const inland = inlandRows(v.inland);
 
   return (
@@ -175,6 +178,7 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api, receiver = n
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge tone="accent">{CLASS_TEXT[v.cls]}</Badge>
         {inDistress(v) && <Badge tone="danger">Distress</Badge>}
+        {isBeaconTest(v) && <Badge tone="warn">Beacon test</Badge>}
         {v.virtualAton === true && <Badge tone="warn">Virtual aid (not physically there)</Badge>}
         {v.offPosition === true && <Badge tone="danger">Off position</Badge>}
         {v.statusText !== null && <Badge title="Navigational status">{v.statusText}</Badge>}
@@ -216,11 +220,29 @@ export function VesselPanel({ v, nowMs, unit, onUnit, onClose, api, receiver = n
         </Section>
       )}
 
-      {weather.length > 0 && (
-        <Section title="Weather and water">
-          <Rows rows={weather.map(([name, value]) => row(name, value))} />
-        </Section>
-      )}
+      {sites.map((w) => {
+        const at = w.lat !== null && w.lon !== null ? { lat: w.lat, lon: w.lon } : null;
+        // Data measured elsewhere is not the station's own weather: say where.
+        const remote = away.has(w);
+        const title =
+          remote && at !== null
+            ? `Weather at ${formatCoords(at.lat, at.lon) ?? "another site"}`
+            : "Weather and water";
+        return (
+          <Section key={`${w.lat},${w.lon}`} title={title}>
+            {remote && at !== null && (
+              <p className="text-xs text-fg-muted">
+                Measured away from this station
+                {v.lat !== null &&
+                  v.lon !== null &&
+                  ` (${distanceKm({ lat: v.lat, lon: v.lon }, at).toFixed(1)} km)`}
+                {receiver !== null && `, ${fromReceiver(receiver, at)} from the receiver`}
+              </p>
+            )}
+            <Rows rows={metRows(w.data).map(([name, value]) => row(name, value))} />
+          </Section>
+        );
+      })}
 
       {(inland.length > 0 || v.persons !== null) && (
         <Section title="Binary messages">

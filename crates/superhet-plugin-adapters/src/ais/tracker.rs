@@ -34,6 +34,10 @@ const MAX_MESSAGE_KEYS: usize = 4096;
 /// An unchanged safety text is reported again after this long.
 const SAFETY_REPEAT: Duration = Duration::from_secs(60);
 
+/// MMSI, message type, DAC, FID and what tells apart payloads a station sends in turns: the
+/// safety text and its recipient, or the place a weather report was measured.
+type MessageKey = (u32, u8, u16, u8, String);
+
 /// Everything known about one vessel.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Record {
@@ -253,8 +257,8 @@ pub struct Tracker {
     interval: Duration,
     fragments: Fragments,
     vessels: HashMap<u32, Vessel>,
-    /// What was last reported per (MMSI, message type, DAC, FID) and when.
-    messages: HashMap<(u32, u8, u16, u8), (Value, Instant)>,
+    /// What was last reported per station and payload, and when.
+    messages: HashMap<MessageKey, (Value, Instant)>,
 }
 
 impl Tracker {
@@ -356,8 +360,8 @@ impl Tracker {
                     d.insert("dest_mmsi".into(), json!(dest));
                 }
                 (
-                    (m.mmsi, m.msg_type, 0, 0),
-                    json!([dest, text]),
+                    (m.mmsi, m.msg_type, 0, 0, json!([dest, text]).to_string()),
+                    Value::Null,
                     SAFETY_REPEAT,
                     format!("SAFETY {who}: {text}"),
                 )
@@ -390,8 +394,9 @@ impl Tracker {
                         )
                     }
                 };
+                let site = json!([content.get("lat"), content.get("lon")]).to_string();
                 (
-                    (m.mmsi, m.msg_type, *dac, *fid),
+                    (m.mmsi, m.msg_type, *dac, *fid, site),
                     content,
                     self.interval,
                     summary,
@@ -585,6 +590,56 @@ mod tests {
         assert!(t.is_empty());
         assert!(feed(&mut t, SAFETY, t0 + Duration::from_secs(10)).is_none());
         assert!(feed(&mut t, SAFETY, t0 + SAFETY_REPEAT).is_some());
+    }
+
+    fn safety(mmsi: u32, text: &str) -> String {
+        use super::super::payload::testing::{push, push_text, sentences};
+        let mut b = Vec::new();
+        push(&mut b, 14, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, u64::from(mmsi), 30);
+        push(&mut b, 0, 2);
+        push_text(&mut b, text, text.len());
+        sentences(&b, "", 60).remove(0)
+    }
+
+    /// A DAC 1, FI 31 report measured at `lat`/`lon`, everything else "not available".
+    fn weather_at(lat: f64, lon: f64) -> String {
+        use super::super::payload::testing::{push, push_signed, sentences};
+        let mut b = Vec::new();
+        push(&mut b, 8, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, 2_655_000, 30);
+        push(&mut b, 0, 2);
+        push(&mut b, 1, 10);
+        push(&mut b, 31, 6);
+        push_signed(&mut b, (lon * 60_000.0).round() as i64, 25);
+        push_signed(&mut b, (lat * 60_000.0).round() as i64, 24);
+        while b.len() < 360 {
+            b.push(1);
+        }
+        sentences(&b, "", 80).remove(0)
+    }
+
+    #[test]
+    fn alternating_texts_and_sites_stay_rationed() {
+        let mut t = Tracker::new(INTERVAL);
+        let t0 = Instant::now();
+        let lines = [
+            safety(211_000_001, "ONE"),
+            safety(211_000_001, "TWO"),
+            weather_at(57.0, 11.0),
+            weather_at(58.0, 12.0),
+        ];
+        for line in &lines {
+            assert!(feed(&mut t, line, t0).is_some(), "{line}");
+        }
+        for line in &lines {
+            assert!(
+                feed(&mut t, line, t0 + Duration::from_secs(5)).is_none(),
+                "{line}"
+            );
+        }
     }
 
     #[test]

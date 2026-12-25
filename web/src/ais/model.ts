@@ -4,6 +4,7 @@
 // event per MMSI is the picture and the older ones give the track. `ais.message` events add the
 // weather, inland data and safety texts. Pure; the map draws what comes out.
 
+import { distanceKm } from "../adsb/geo";
 import type { DecoderEvent } from "../decoders/events";
 import { eventData } from "../decoders/render";
 import { rec } from "../digital/aprsText";
@@ -14,6 +15,10 @@ export { AIS_PLUGIN_ID, AIS_VESSEL, KMH_PER_KN, formatSpeed };
 
 /** Positions kept per vessel for its track. */
 export const MAX_TRACK = 60;
+/** Weather sites kept per sender. */
+export const MAX_SITES = 8;
+/** A weather report measured this close to the sender is the sender's own. */
+export const OWN_SITE_KM = 0.5;
 /** Safety texts kept per vessel. */
 export const MAX_SAFETY = 5;
 /** A vessel not heard for this long is drawn faded. */
@@ -102,6 +107,15 @@ export interface SafetyText {
   tsMs: number;
 }
 
+/** The latest weather and water data a station sent from one measuring position. */
+export interface WeatherSite {
+  /** Where it was measured; null when the report does not say. */
+  lat: number | null;
+  lon: number | null;
+  data: Record<string, unknown>;
+  tsMs: number;
+}
+
 export interface Vessel {
   mmsi: number;
   cls: VesselClass;
@@ -155,8 +169,8 @@ export interface Vessel {
   offPosition: boolean | null;
   /** Level of the last message, dB relative to the receiver's full scale. */
   signalDb: number | null;
-  /** Latest weather and water data this station sent. */
-  met: Record<string, unknown> | null;
+  /** Weather and water data it sent, one per measuring position, newest first. */
+  weather: WeatherSite[];
   inland: Record<string, unknown> | null;
   persons: number | null;
   /** Sent or addressed to it, newest first. */
@@ -217,10 +231,8 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
     v.raim = bool(d.raim) ?? v.raim;
     v.epfd = str(d.epfd) ?? v.epfd;
     v.aisVersion = num(d.ais_version) ?? v.aisVersion;
-    v.maneuver = bool(d.maneuver) ?? v.maneuver;
     v.utc = str(d.utc) ?? v.utc;
     v.virtualAton = bool(d.virtual_aton) ?? v.virtualAton;
-    v.offPosition = bool(d.off_position) ?? v.offPosition;
     v.signalDb = num(d.signal_db) ?? v.signalDb;
     v.mothershipMmsi = num(d.mothership_mmsi) ?? v.mothershipMmsi;
     if (Array.isArray(d.msg_types)) {
@@ -238,6 +250,9 @@ export function vessels(events: readonly DecoderEvent[], nowMs: number = Date.no
       v.cogDeg = num(d.cog_deg);
       v.headingDeg = num(d.heading_deg);
       v.rotDegMin = num(d.rot_deg_min);
+      // Flags of the latest report: a report without them says they are over.
+      v.maneuver = bool(d.maneuver);
+      v.offPosition = bool(d.off_position);
       v.lastPositionMs = e.tsMs;
       const last = v.track[v.track.length - 1];
       if (last === undefined || last.lat !== lat || last.lon !== lon) {
@@ -293,7 +308,7 @@ function emptyVessel(mmsi: number, cls: VesselClass, tsMs: number): Vessel {
     virtualAton: null,
     offPosition: null,
     signalDb: null,
-    met: null,
+    weather: [],
     inland: null,
     persons: null,
     safety: [],
@@ -323,6 +338,8 @@ function addMessages(events: readonly DecoderEvent[], byMmsi: Map<number, Vessel
   const sorted = events
     .filter((e) => e.kind === AIS_MESSAGE)
     .sort((a, b) => a.tsMs - b.tsMs || a.id - b.id);
+  /** Senders known by their messages only. */
+  const messageOnly = new Set<Vessel>();
   for (const e of sorted) {
     const d = eventData(e);
     const mmsi = num(d.mmsi);
@@ -331,27 +348,37 @@ function addMessages(events: readonly DecoderEvent[], byMmsi: Map<number, Vessel
     const met = rec(d.met);
     const lat = num(met?.lat);
     const lon = num(met?.lon);
-    // A weather station that sends nothing else is placed by its own report.
+    // A weather station that sends nothing else is listed for its reports.
     if (v === undefined && lat !== null && lon !== null) {
       const kind = mmsiKind(mmsi).text;
       v = emptyVessel(mmsi, kind === "Aid to navigation" ? "aton" : "base", e.tsMs);
       v.name = str(d.name);
       byMmsi.set(mmsi, v);
+      messageOnly.add(v);
     }
     if (v === undefined) continue;
     v.lastHeardMs = Math.max(v.lastHeardMs, e.tsMs);
     if (met !== null) {
       // A station known only by its weather reports counts those.
       if (v.msgTypes.length === 0) v.reports += 1;
-      v.met = met;
-      if (v.lat === null && lat !== null && lon !== null) {
-        v.lat = lat;
-        v.lon = lon;
-        v.lastPositionMs = e.tsMs;
-      }
+      const site = { lat, lon, data: met, tsMs: e.tsMs };
+      v.weather = [site, ...v.weather.filter((w) => w.lat !== lat || w.lon !== lon)].slice(
+        0,
+        MAX_SITES,
+      );
     }
     v.inland = rec(d.inland) ?? v.inland;
     v.persons = num(d.persons) ?? v.persons;
+  }
+  // One measuring position places such a station; with several, where it stands is unknown and
+  // only the sites are drawn.
+  for (const v of messageOnly) {
+    const [site, ...others] = v.weather;
+    if (site !== undefined && others.length === 0) {
+      v.lat = site.lat;
+      v.lon = site.lon;
+      v.lastPositionMs = site.tsMs;
+    }
   }
   for (const text of safetyTexts(events)) {
     for (const mmsi of new Set([text.from, text.dest])) {
@@ -361,9 +388,31 @@ function addMessages(events: readonly DecoderEvent[], byMmsi: Map<number, Vessel
   }
 }
 
-/** A vessel or beacon in distress: navigational status 14 or the MMSI of a SART, MOB or EPIRB. */
+/** The MMSI of an AIS-SART, man-overboard device or EPIRB beacon. */
+const isBeacon = (mmsi: number): boolean => /^97[024]/.test(String(mmsi).padStart(9, "0"));
+
+/**
+ * A vessel or beacon in distress: navigational status 14, or a beacon that has not said what it
+ * is doing. A beacon under test sends status 15.
+ */
 export function inDistress(v: Pick<Vessel, "status" | "mmsi">): boolean {
-  return v.status === 14 || /^97[024]/.test(String(v.mmsi).padStart(9, "0"));
+  return v.status === 14 || (v.status === null && isBeacon(v.mmsi));
+}
+
+export function isBeaconTest(v: Pick<Vessel, "status" | "mmsi">): boolean {
+  return v.status === 15 && isBeacon(v.mmsi);
+}
+
+/** Weather sites away from the sender's own position (all of them when it has none). */
+export function remoteSites(v: Pick<Vessel, "lat" | "lon" | "weather">): WeatherSite[] {
+  return v.weather.filter(
+    (w) =>
+      w.lat !== null &&
+      w.lon !== null &&
+      (v.lat === null ||
+        v.lon === null ||
+        distanceKm({ lat: v.lat, lon: v.lon }, { lat: w.lat, lon: w.lon }) > OWN_SITE_KM),
+  );
 }
 
 /** The hull's reference point from an event: the four distances, else length and beam amidships. */

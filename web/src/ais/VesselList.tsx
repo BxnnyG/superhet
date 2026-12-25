@@ -22,6 +22,7 @@ import {
   groupOf,
   heardAgo,
   inDistress,
+  isBeaconTest,
   vesselOpacity,
   type Vessel,
   type VesselGroup,
@@ -184,6 +185,7 @@ function VesselRow({
           )}
           <span className="min-w-0 truncate font-medium text-fg">{displayName(v)}</span>
           {inDistress(v) && <Badge tone="danger">Distress</Badge>}
+          {isBeaconTest(v) && <Badge tone="warn">Test</Badge>}
           <span className="num ml-auto shrink-0 text-xs text-fg-subtle" title={speed?.other}>
             {speed?.text ?? ""}
           </span>

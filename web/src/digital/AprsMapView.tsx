@@ -10,7 +10,13 @@ import { useMapConfig } from "../map/mapConfig";
 import { fromReceiver, ReceiverPrompt, useReceiverPosition } from "../map/receiver";
 import { Badge, Button, CloseIcon, IconButton, PlainButton, cn } from "../ui";
 import { ambiguityText, phgText, telemetryRows, weatherRows, type Row } from "./aprsText";
-import { aprsStations, heardAgo, stationOpacity, type AprsStation } from "./aprsStations";
+import {
+  aprsEmergencies,
+  aprsStations,
+  heardAgo,
+  stationOpacity,
+  type AprsStation,
+} from "./aprsStations";
 
 const AprsMap = lazy(() => import("./AprsMap").then((m) => ({ default: m.AprsMap })));
 
@@ -37,7 +43,7 @@ export function AprsMapView({
   // The event log changes with every packet; `now` only moves the fading along.
   const stations = useMemo(() => aprsStations(events, now), [events, now]);
   const chosen = stations.find((s) => s.id === selected) ?? null;
-  const emergencies = stations.filter((s) => s.emergencyMs !== null);
+  const emergencies = useMemo(() => aprsEmergencies(events, now), [events, now]);
 
   return (
     <div
@@ -84,11 +90,17 @@ export function AprsMapView({
         {emergencies.map((s) => (
           <PlainButton
             key={s.id}
-            onClick={() => setSelected(s.id)}
+            // Without a position there are no details to open; the banner says what was sent.
+            onClick={() => setSelected(Number.isNaN(s.lat) ? null : s.id)}
             className="focus-ring shrink-0 bg-danger px-3 py-1.5 text-left text-sm font-semibold text-white max-phone:min-h-11"
             data-testid="aprs-emergency"
           >
             Emergency: <span className="num">{s.id}</span> · {heardAgo(s, now)}
+            {Number.isNaN(s.lat) && (
+              <span className="block font-normal break-words">
+                No position{s.status !== null && `: ${s.status}`}
+              </span>
+            )}
           </PlainButton>
         ))}
         {chosen !== null ? (
