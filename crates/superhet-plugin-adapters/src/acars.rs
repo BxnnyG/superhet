@@ -284,6 +284,25 @@ mod tests {
     }
 
     #[test]
+    fn oooi_times_and_sublabels_are_kept_and_absent_ones_left_out() {
+        let e = parse_line(
+            r#"{"label":"QT","sublabel":"DF","mfi":"B6","depa":"EDDM","dsta":"EDDF","eta":"1215","gtout":"1000","gtin":"1300","wloff":"1010","wlin":"1250"}"#,
+        )
+        .expect("event");
+        for key in [
+            "sublabel", "mfi", "depa", "dsta", "eta", "gtout", "gtin", "wloff", "wlin",
+        ] {
+            assert!(e["data"][key].is_string(), "{key}");
+        }
+        let bare = parse_line(r#"{"label":"Q0"}"#).expect("event");
+        for key in [
+            "eta", "gtout", "gtin", "wloff", "wlin", "sublabel", "mfi", "noise",
+        ] {
+            assert!(bare["data"].get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
     fn uplink_without_registration_text() {
         let e = parse_line(
             r#"{"channel":1,"freq":131.825,"level":-30,"error":1,"mode":"2","label":"Q0","block_id":"A","ack":"A","tail":"-------"}"#,

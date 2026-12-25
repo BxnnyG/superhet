@@ -57,6 +57,15 @@ import {
   labelText,
   type AircraftRef,
 } from "../datalink/model";
+import {
+  adscFields,
+  adscPosition,
+  frameFields,
+  messageFields,
+  radioFields,
+  xidFields,
+  xidPosition,
+} from "../datalink/fields";
 import type { BadgeTone } from "../ui";
 import {
   M17_CALL_END,
@@ -964,12 +973,8 @@ function acars(d: Rec): EventView {
   put(fields, "Frequency", mhz(d.freq_mhz));
   put(fields, "Level", num(d.level) === null ? null : `${num(d.level)} dB`);
   put(fields, "Message no.", str(d.msgno), true);
-  put(
-    fields,
-    "From / to",
-    str(d.depa) || str(d.dsta) ? `${str(d.depa) ?? "?"} → ${str(d.dsta) ?? "?"}` : null,
-    true,
-  );
+  fields.push(...messageFields(d), ...radioFields(d), ...adscFields(d));
+  const position = adscPosition(d);
   put(fields, "Text", text);
   const decoded = decodedJson(d);
   put(fields, "Decoded content", decoded, true);
@@ -985,7 +990,7 @@ function acars(d: Rec): EventView {
     ],
     detail: text === null ? (meaning ?? null) : oneLine(text),
     fields,
-    link: null,
+    link: position === null ? null : mapLink(position.lat, position.lon),
     mono: true,
     raw: rawJson(d),
     aircraft: aircraftRef(d),
@@ -1031,6 +1036,14 @@ function vdl2(d: Rec): EventView {
   put(fields, "Frequency", mhz(d.freq_mhz));
   put(fields, "Level", num(d.level) === null ? null : `${num(d.level)} dB`);
   put(fields, "Message no.", str(d.msgno), true);
+  fields.push(
+    ...frameFields(d),
+    ...messageFields(d),
+    ...radioFields(d),
+    ...xidFields(d),
+    ...adscFields(d),
+  );
+  const position = adscPosition(d) ?? xidPosition(d);
   put(fields, "Text", text);
   put(fields, "Decoded content", decodedJson(d), true);
   return {
@@ -1044,7 +1057,7 @@ function vdl2(d: Rec): EventView {
     ],
     detail: text === null ? (kind === "acars" ? null : (str(d.summary) ?? null)) : oneLine(text),
     fields,
-    link: null,
+    link: position === null ? null : mapLink(position.lat, position.lon),
     mono: true,
     raw: rawJson(d),
     aircraft: aircraftRef(d),
