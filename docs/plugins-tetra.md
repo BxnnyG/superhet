@@ -31,33 +31,63 @@ decodes everything else and the panel says "voice needs the ETSI codec".
   event, `docs/api-decoder-events.md`):
   - `tetra.cell`: MCC, MNC, colour code, location area, downlink and uplink carrier, `encryption`
     (`none`, `air-interface`, `unknown`: what the system information announces),
-    `encrypted_traffic_seen`, the BS `services` (voice, circuit-mode data, air interface encryption,
+    `encrypted_traffic_seen`, `encryption_modes` (the MAC modes 1..3 that were seen), the CCK
+    identifier when broadcast, the BS `services` (voice, circuit-mode data, air interface encryption,
     ...). Sent when the cell is first seen and whenever something about it changes.
-  - `tetra.neighbour`: neighbour cells from the network broadcast (carrier, MCC, MNC, LA).
+  - `tetra.neighbour`: neighbour cells from the network broadcast (carrier, uplink, MCC, MNC, LA, the
+    serving cell's number for it). Sent when a neighbour is new or its identity changes.
   - `tetra.call.start` / `tetra.call.end`: `cid` (call identifier), `usage` (traffic channel), `dst`
     (called party: the group (GSSI) of a group call), `src` (calling party named by the set-up),
-    `talker` (who got the right to transmit last), `encrypted`; the end event adds `duration_ms`,
-    `voice_ms` (voice on the air, 60 ms per traffic slot), `audio_ms` (voice handed to the codec),
-    `muted`, `reason` (`release`, `lost` after 12 s without a sign of life, `new-call`, `stop`) and the
-    network's notice text.
+    `talker` (who got the right to transmit last), `encrypted`; when known also `call_type`
+    (individual, group, acknowledged group, broadcast), `priority`, `duplex`, `end_to_end`,
+    `encryption_mode`, `call_owner`, `tx_grant`, `tx_request_allowed`, `encryption_control`,
+    `notification`, `carrier_hz` and `slots` of the channel allocation. The end event adds
+    `duration_ms`, `voice_ms` (voice on the air, 60 ms per traffic slot), `audio_ms` (voice handed to
+    the codec), `muted`, `reason` (`release`, `lost` after 12 s without a sign of life, `new-call`,
+    `stop`) and the network's notice text.
   - `tetra.sds`: short data messages (source, destination, protocol identifier, text of text
-    messages, the decoder's one-line description). `tetra.status`: status values.
+    messages, the decoder's one-line description; `lat`, `lon` and `speed_kmh` of a location report).
+    `tetra.status`: status values.
   - Repeats of the same SDS or status within 5 s are one event (the cell repeats them).
 - **Voice.** The traffic-channel blocks `tetra-rx` sends go through the ETSI `cdecoder` and
   `sdecoder` (two processes joined by a pipe); the 8 kHz speech is resampled to 48 kHz mono and goes out
   as an ordinary plugin audio stream (pseudo VFO `InstanceInfo.audio_vfo`, `docs/protocol-audio.md`,
   "Plugin audio"). Listeners can hear it like M17/DMR (`GET /api/v1/plugin-streams`).
 - **Encryption.** A call is flagged `encrypted` when the MAC header of one of its PDUs carries an
-  encryption mode other than clear. By default (`mute_encrypted`) its audio is **not played**. **Nothing
+  encryption mode other than clear, or its set-up announces end-to-end encryption. By default (`mute_encrypted`) its audio is **not played**. **Nothing
   is decrypted, no keys are handled, no TEA code is present**, and the content of encrypted PDUs is not
   interpreted (`tetra-rx` runs without `-e`), so the parties of an encrypted call are often unknown.
   What the cell broadcasts about encryption is shown as it is (air interface encryption on or off);
   the *class* (1/2/3) and the algorithm (TEA1..4) are **not** distinguished: the decoder does not
   expose them.
-- **Status document** (`GET /api/v1/plugin-instances/{id}/status`): `tool` (`tetra-rx`: `ready`,
-  `missing`, `failed`), `codec` (`ready`, `missing` with the places searched, `failed`, `disabled`),
-  `signal` (`sync`, the measured `offset_hz`), `cell`, `neighbours`, `now` (calls on the air), `last`,
-  `calls`, `messages`. The UI polls it once a second.
+- **Status document** (`GET /api/v1/plugin-instances/{id}/status`, schema
+  `plugins/tetra/schema/status.json`), below. The UI polls it once a second.
+
+## Status document
+
+Members are only ever added, so an older document still reads. Absent means unknown; nothing is
+guessed. Every list is capped and ages out, which bounds the document to a few tens of kilobytes.
+
+| Member | Content | Cap, age |
+|---|---|---|
+| `tool`, `codec` | `tetra-rx` (`ready`, `missing`, `failed`, `unused`) and the codec (`ready`, `missing` with the places searched, `failed`, `disabled`) | |
+| `signal` | `sync`, `offset_hz`, `sync_since_unix_ms`, `burst_rate` (TMO bursts per second over 5 s; a continuous downlink has about 71); in DMO `channel`, `slot`, `frame`, `level_dbfs` of the last synchronisation burst | |
+| `cell` | as `tetra.cell`, plus `load` (1 low, 2 medium, 3 high) | the serving cell |
+| `neighbours` | as `tetra.neighbour`, plus `load`, `synced`, `last_seen_unix_ms` | 32, 10 min |
+| `slots` | downlink use of the four timeslots of the carrier (`unallocated`, `assigned-control`, `common-control`, `reserved`, `traffic`), from the access assignment; a change counts when read twice | 4, 10 s |
+| `channels` | channel allocations: carrier, timeslots, SSI, usage marker, direction, count | 16, 60 s |
+| `ssis` | groups and radios heard: `kind` (`group`, `subscriber`, `unknown`), call and message counts, last partner, what was heard last, encrypted | 100 (the longest silent goes first), 1 h |
+| `pdus` | CMCE and mobility management PDUs by the decoder's name, with counts | 32 names |
+| `now`, `last`, `calls`, `messages`, `presence` | calls on the air (DMO ones with `channel` and `level_dbfs`), the last finished call, totals, the repeater's or gateway's presence signal | |
+
+When the cell changes (another MCC, MNC or colour code, another downlink carrier or location area)
+the neighbours, slots, allocations and PDU counts are dropped; `ssis` stays unless the network
+(MCC/MNC) changed. A direct mode synchronisation drops all of it.
+
+Where it comes from: the datagrams of `tetra-rx`, and for neighbour details, cell load, timeslot
+use, allocations, set-up details, the CCK identifier and mobility management PDUs its console output.
+An SSI is called a group only when a set-up said so. Encrypted MAC headers give no allocation and no
+mobility PDU.
 
 ## Direct mode (DMO)
 
@@ -141,9 +171,14 @@ points below). The output dock shows:
 - the **cell** (MCC/MNC, LA, colour code, carrier), whether it is **in sync**, the measured carrier
   offset, the number of neighbour cells and an encryption badge when the cell announces air interface
   encryption or encrypted traffic was seen;
+- views, chosen above the log: **Cell** (everything about the serving cell and the signal, the
+  services, the signalling seen), **Neighbours** (sortable, with load and last seen; **Tune here**
+  moves the selected receiver there, disabled with the reason when the tuning lock or your role
+  forbids it), **Channels** (the four timeslots and the allocations) and **SSIs** (groups and radios
+  with their activity);
 - the **calls on the air** with the talking party, the group, the traffic channel, encryption and a
   clock, and "voice needs the ETSI codec" while the codec is missing;
-- a **log** of finished calls, short messages and status values (cell and neighbour events are in the
+- the **Log** of finished calls (duration, channel, encryption), short messages and status values (cell and neighbour events are in the
   Decoders tab).
 
 API: start with `POST /api/v1/plugin-instances` (`plugin_id`, `device`, `vfo`, `freq_hz`, `config`);
@@ -187,9 +222,17 @@ running decoder between Auto, TMO and DMO:
   RTL-SDR with an uncorrected clock at 400 MHz can exceed (1 ppm is 400 Hz). Use the device's ppm
   setting. Weak signals fail without warning: there is no soft decision, the decisions are hard, and
   `tetra-rx` needs several error-free bursts to sync.
-- **Registrations are not reported as events.** The upper layers of `tetra-rx` print them to its
-  console, but the datagram interface the adapter uses does not carry them. Cell, neighbours, call
-  set-up and release, transmit grants, short data and status are what is reported.
+- **Registrations are not reported as events.** `tetra-rx` only prints the name of a mobility
+  management PDU and the address it went to; that is counted in the status document (`pdus`, `ssis`),
+  its content is not decoded.
+- **No bit error rate, and no usage marker per timeslot.** `tetra-rx` reports neither, and its access
+  assignment is not error corrected. A patch to `tetra-rx` could add a BER figure from the channel
+  decoder, a timeslot map with usage markers as a datagram, decoded registrations (location update,
+  group attachment), the disconnect cause and calling party's network in the datagrams, neighbour
+  details as datagrams instead of console text, and AFC (it only sends it for float input). It would
+  also fix a buffer overrun in its neighbour datagram. None of that is patched here.
+- **Console text is a weaker source than the datagrams.** It is formatted for people, buffered (it
+  can lag the datagrams) and contains message texts, so a crafted message could imitate a line.
 - **A call is known by its set-up.** If the receiver tunes in during a call the call starts from its
   first voice block, without parties until a late-entry set-up or transmit grant names them.
 - **Voice latency and tails depend on your codec build.** The ETSI programs use C stdio on the files
@@ -212,7 +255,8 @@ running decoder between Auto, TMO and DMO:
   scrambler, speech block), `pdu.rs`, `sds.rs`, `call.rs` (calls, slot timing, colour code),
   `mod.rs` (wires them; no I/O).
 - `tetmon.rs`: parser of the `tetra-rx` datagrams (`TETMON_begin FUNC:... TETMON_end`, the `TRA:` voice
-  datagram) and of the system information console line.
+  datagram) and of the console lines the datagrams leave out.
+- `survey.rs`: the capped, ageing lists of the status document and the burst rate.
 - `call.rs`: the pure state machine (cell, neighbours, calls by call identifier and traffic channel,
   encryption, repeat suppression, sync).
 - `mod.rs`: locates and starts the processes, wires them (bits to `tetra-rx`'s stdin, a loopback UDP
@@ -263,7 +307,10 @@ and was not checked:
 - **Checked against a real `tetra-rx`:** it builds on Debian bookworm, decodes osmo-tetra's own generator
   burst, and sends `NETINFO1` (MCC and MNC as hexadecimal of the decimal value, `0106` is 262) and `ENCINFO1`
   as parsed here. The demodulator reproduces that burst bit-exactly from synthetic IQ.
-- **Read from the sources only, never seen running:** the layouts of `DSETUPDEC`, `DCONNECTDEC`,
+- **Read from the sources only, never seen running:** every console line used (neighbour details,
+  cell load, access assignment, allocations, set-up details, CCK identifier, mobility PDUs), the
+  timeslot numbering derived from it, the bit layout of the basic service information, `FREQINFO2`,
+  the location report text, and the layouts of `DSETUPDEC`, `DCONNECTDEC`,
   `DTXGRANTDEC`, `DRELEASEDEC`, `DSTATUSDEC`, `SDSDEC`, `FREQINFO1`, the generic PDU line and the voice
   datagram, the meaning of the usage marker as traffic channel, and `ENCR` as the encryption flag. The
   hand-written transcripts follow those layouts; they are not captures.

@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TETRA status document",
+  "description": "The `status` member of GET /api/v1/plugin-instances/{id}/status. Every list is capped and ages out (docs/plugins-tetra.md). Absent means unknown. Members are only ever added.",
+  "type": "object",
+  "required": [
+    "tool",
+    "codec",
+    "signal",
+    "cell",
+    "now",
+    "last",
+    "calls",
+    "messages"
+  ],
+  "properties": {
+    "tool": {
+      "type": "object"
+    },
+    "codec": {
+      "type": "object"
+    },
+    "signal": {
+      "type": "object",
+      "properties": {
+        "sync": {
+          "type": "boolean"
+        },
+        "mode": {
+          "const": "dmo"
+        },
+        "offset_hz": {
+          "type": "integer"
+        },
+        "sync_since_unix_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Unix time in ms."
+        },
+        "burst_rate": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "TMO bursts per second, averaged over 5 s."
+        },
+        "channel": {
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18
+        },
+        "level_dbfs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sync"
+      ],
+      "additionalProperties": false
+    },
+    "cell": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "As the tetra.cell event, plus `load` of the serving cell (1 low, 2 medium, 3 high)."
+    },
+    "neighbours": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "dl_hz": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "ul_hz": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "mcc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1023
+          },
+          "mnc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16383
+          },
+          "la": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16383
+          },
+          "cell_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31
+          },
+          "load": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "synced": {
+            "type": "boolean"
+          },
+          "last_seen_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "dl_hz",
+          "last_seen_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Aged out after 10 min; cleared when the cell changes."
+    },
+    "slots": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "use": {
+            "enum": [
+              "unallocated",
+              "assigned-control",
+              "common-control",
+              "reserved",
+              "traffic"
+            ]
+          },
+          "last_seen_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "slot",
+          "use",
+          "last_seen_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Downlink use of the carrier's timeslots; aged out after 10 s."
+    },
+    "channels": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "properties": {
+          "dl_hz": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "ssi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          },
+          "usage": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "slots": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "description": "Timeslots."
+          },
+          "direction": {
+            "enum": [
+              "downlink",
+              "uplink",
+              "both"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "last_seen_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "dl_hz",
+          "count",
+          "last_seen_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Channel allocations; aged out after 60 s."
+    },
+    "ssis": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "ssi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          },
+          "kind": {
+            "enum": [
+              "group",
+              "subscriber",
+              "unknown"
+            ]
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "partner": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          },
+          "last": {
+            "type": "string"
+          },
+          "encrypted": {
+            "type": "boolean"
+          },
+          "last_heard_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "ssi",
+          "kind",
+          "calls",
+          "messages",
+          "last_heard_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Groups and subscribers; aged out after 1 h."
+    },
+    "pdus": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "last_seen_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "name",
+          "count",
+          "last_seen_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "CMCE and mobility management PDUs by the decoder's name."
+    },
+    "now": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "call",
+          "encrypted",
+          "started_unix_ms"
+        ]
+      }
+    },
+    "last": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "messages": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "presence": {
+      "type": "object"
+    }
+  }
+}

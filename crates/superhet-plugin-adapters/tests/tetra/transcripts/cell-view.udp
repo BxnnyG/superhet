@@ -1,0 +1,22 @@
+# What the console adds to the datagrams: neighbour details and serving load, slot use, a channel
+# allocation, set-up details, a registration, an extended neighbour carrier, a location report.
+# Hand-written from the formats in the sources of tetra-rx.
+TETMON_begin FUNC:BURST RX:0 TETMON_end
+TETMON_begin FUNC:NETINFO1 CCODE:01 MCC:0106 MNC:002a DLF:392012500 ULF:382012500 LA:1 CRYPT:1 RX:0 TETMON_end
+console: BNCH SYSINFO (DL 392012500 Hz, UL 382012500 Hz), service_details 0x0062 LA:1 CCK ID 3
+console: TMV-UNITDATA.ind 01/05/1/000 AACH CRC=1 ACCESS-ASSIGN
+console: ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic
+console: TMV-UNITDATA.ind 01/06/1/000 AACH CRC=1 ACCESS-ASSIGN
+console: ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic
+console: D_NWRK_BROADCAST:[ cell_reselect:0x0000 cell_load:2 num_cells:1 NCI:[cell_id:4 cell_resel:0 neigh_synced:1 cell_load:1 carrier:1001 392037500Hz MCC:262 MNC:42 LA:2] ] RX:0
+TETMON_begin FUNC:FREQINFO1 DLF:394012500TETMON_begin FUNC:FREQINFO1 DLF:394012500 ULF:384012500 MCC:0106 MNC:002a LA:5 RX:0 TETMON_end
+console: RESOURCE Encr=0, Length=9 Addr=SSI(2630009) TM-SDU(x,0,0): TL-SDU(MM): 01010101 D-LOCATION UPDATE ACCEPT
+console: Call identifier:88  Call timeout:3  Hookmethod:0  Duplex:0
+console: Basicinfo:0x04  Txgrant:0  TXperm:0  Callprio:15
+TETMON_begin FUNC:DSETUPDEC IDX:6 SSI:9001 SSI2:2630001 CID:88 NID:0 RX:0 TETMON_end
+console: RESOURCE Encr=0, Length=12 Addr=SSI + Usage Marker(9001/U6) ChanAlloc=Replace (TN4/Uplink + Downlink/392012500Hz) 
+TETMON_begin FUNC:FREQINFO2 DLF:392012500 RX:0 TETMON_end
+TRA 6
+TETMON_begin FUNC:SDSDEC [CPTI:1 CalledSSI:9001 CallingSSI:2630002 CallingEXT:0  UserData4: len:96 protoid:0A(LIP) LIP:[SHORT LOCATION REPORT: lat:52.500000N lon:13.400000E error<20m speed: 4.0km/h heading:N]] RX:0 TETMON_end
+TETMON_begin FUNC:DRELEASEDEC SSI:9001 CID:88 NID:12 [Call time-out] RX:0 TETMON_end
+---
