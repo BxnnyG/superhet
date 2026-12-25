@@ -21,6 +21,7 @@
 pub mod call;
 pub mod dmo;
 pub mod phy;
+pub mod survey;
 pub mod tetmon;
 
 use std::collections::VecDeque;
@@ -40,7 +41,7 @@ use superhet_dsp::resample::Resampler;
 use crate::dab::link::{self, Link};
 use crate::m17::{HEARTBEAT_EVERY, INPUT_QUEUE, TICK, handle, on_path, unix_ms};
 use call::{Emit, Tracker, Voice};
-use tetmon::{Message, parse_datagram, parse_sysinfo_line};
+use tetmon::{Console, Message, parse_datagram};
 
 /// Name of the decoder, looked up on `PATH`.
 pub const TOOL: &str = "tetra-rx";
@@ -732,6 +733,9 @@ fn direct_mode(bursts: &[dmo::burst::Burst], position: i64, shared: &Shared) {
     if output.first_sync {
         tracker.forget_cell();
     }
+    for emit in &output.emits {
+        tracker.observe(emit, now, wall);
+    }
     shared.publish(&mut tracker, &output.emits);
 }
 
@@ -777,10 +781,11 @@ fn listen(socket: &UdpSocket, shared: &Shared) {
     }
 }
 
-/// The decoder's console: the system information line carries the service details.
+/// The decoder's console carries what its datagrams leave out ([`Console`]).
 fn watch_stdout(stdout: impl Read, shared: &Shared) {
     let mut reader = BufReader::new(stdout);
     let mut raw = Vec::new();
+    let mut console = Console::default();
     loop {
         raw.clear();
         match reader.read_until(b'\n', &mut raw) {
@@ -788,11 +793,16 @@ fn watch_stdout(stdout: impl Read, shared: &Shared) {
             Ok(_) => {}
         }
         let text = String::from_utf8_lossy(&raw);
-        if let Some(info) = parse_sysinfo_line(&text)
-            && !shared.dmo_holds_the_channel()
-        {
+        let lines = console.line(text.trim_end());
+        // Timeslot readings come with every burst; publishing is left to the tracker, which
+        // only marks a change.
+        if !lines.is_empty() && !shared.dmo_holds_the_channel() {
+            let (now, wall) = (shared.now(), unix_ms());
             let mut tracker = shared.tracker();
-            let emits = tracker.sysinfo(info, shared.now());
+            let emits: Vec<Emit> = lines
+                .into_iter()
+                .flat_map(|line| tracker.console(line, now, wall))
+                .collect();
             shared.publish(&mut tracker, &emits);
         }
     }

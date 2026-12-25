@@ -60,6 +60,16 @@ pub struct Receiver {
     offset_hz: f32,
     /// Time of the last synchronisation burst, ms.
     last_sync: Option<u64>,
+    /// Channel, timeslot, frame and level of that burst.
+    last_burst: Option<BurstPlace>,
+}
+
+#[derive(Clone, Copy)]
+struct BurstPlace {
+    channel_b: bool,
+    tn: u8,
+    fnr: u8,
+    level: f32,
 }
 
 impl Receiver {
@@ -70,6 +80,7 @@ impl Receiver {
             fragments: None,
             offset_hz: 0.0,
             last_sync: None,
+            last_burst: None,
         }
     }
 
@@ -87,11 +98,20 @@ impl Receiver {
     /// Add what direct mode knows to the status document.
     pub fn describe(&self, status: &mut Value, now: u64) {
         if self.synced_within(SYNC_LOST_MS, now) {
-            status["signal"] = json!({
+            let mut signal = json!({
                 "sync": true,
                 "mode": "dmo",
                 "offset_hz": self.offset_hz.round() as i32,
             });
+            if let Some(place) = self.last_burst {
+                signal["channel"] = json!(call::channel_name(place.channel_b));
+                signal["slot"] = json!(place.tn);
+                signal["frame"] = json!(place.fnr);
+                if let Some(level) = call::level_dbfs(place.level) {
+                    signal["level_dbfs"] = json!(level);
+                }
+            }
+            status["signal"] = signal;
         }
         self.tracker.describe(status);
     }
@@ -147,6 +167,12 @@ impl Receiver {
                     .presence(comm, state, fields.map(|f| f.0), fields.map(|f| f.1), now);
             }
             Sch::Sync(info) => {
+                self.last_burst = Some(BurstPlace {
+                    channel_b: info.channel_b,
+                    tn: info.tn,
+                    fnr: info.fnr,
+                    level: burst.level,
+                });
                 let Some(signalling) = second.and_then(|bits| pdu::parse_sync_block(&bits, &info))
                 else {
                     return;
