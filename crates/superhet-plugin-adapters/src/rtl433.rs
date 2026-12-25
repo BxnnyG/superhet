@@ -58,14 +58,13 @@ pub fn protocols_from_config(config: &Value) -> Result<Vec<u32>, String> {
 /// samples, the reference of the reported signal frequencies.
 #[must_use]
 pub fn args(protocols: &[u32], centre_hz: Option<u64>) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-r", "cu8:-", "-s", "250k", "-F", "json", "-M", "level", "-M", "protocol",
-    ]
-    .map(String::from)
-    .into();
+    let mut args: Vec<String> = ["-r", "cu8:-"].map(String::from).into();
+    // `-f` has to precede `-s`: above 800 MHz rtl_433 raises a rate of exactly 250k that was set
+    // before the frequency to 1 MS/s, and then decodes nothing of the 250 kHz input.
     if let Some(hz) = centre_hz {
         args.extend(["-f".to_owned(), hz.to_string()]);
     }
+    args.extend(["-s", "250k", "-F", "json", "-M", "level", "-M", "protocol"].map(String::from));
     for protocol in protocols {
         args.extend(["-R".to_owned(), protocol.to_string()]);
     }
@@ -172,7 +171,7 @@ mod tests {
         );
         assert_eq!(
             args(&[], Some(868_300_000)).join(" "),
-            "-r cu8:- -s 250k -F json -M level -M protocol -f 868300000"
+            "-r cu8:- -f 868300000 -s 250k -F json -M level -M protocol"
         );
     }
 }

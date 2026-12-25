@@ -471,6 +471,19 @@ export const RECEPTION: readonly (readonly [
   ["protocol", "rtl_433 protocol", String],
 ];
 
+/** Below this fraction of a full battery the sensor is flagged. */
+const BATTERY_LOW = 0.25;
+
+/** rtl_433's `battery_ok`: 0 or 1, or for some models the charge as a fraction in between. */
+export function batteryState(v: unknown): { low: boolean; text: string } | null {
+  if (typeof v !== "number" && typeof v !== "boolean") return null;
+  const level = Number(v);
+  if (!Number.isFinite(level)) return null;
+  const low = level < BATTERY_LOW;
+  const percent = level > 0 && level < 1 ? ` ${Math.round(level * 100)} %` : "";
+  return { low, text: `${low ? "low" : "ok"}${percent}` };
+}
+
 function round(v: number): number {
   return Math.round(v * 100) / 100;
 }
@@ -504,10 +517,10 @@ function rtl433(e: DecoderEvent, d: Rec): EventView {
     parts.push(format(v));
     put(fields, label, format(v));
   }
-  if (typeof battery === "number" || typeof battery === "boolean") {
-    const ok = battery === true || battery === 1;
-    parts.push(ok ? "battery ok" : "battery low");
-    put(fields, "Battery", ok ? "ok" : "low");
+  const power = batteryState(battery);
+  if (power !== null) {
+    parts.push(`battery ${power.text}`);
+    put(fields, "Battery", power.text);
   }
   for (const [key, label, format] of RECEPTION) {
     const v = d[key];

@@ -32,7 +32,7 @@ describe("sensors", () => {
     expect(list).toHaveLength(1);
     const s = list[0];
     expect(s?.readings).toBe(3);
-    expect(s?.batteryOk).toBe(true);
+    expect(s?.battery).toEqual({ low: false, text: "ok" });
     expect([s?.rssi, s?.snr, s?.freqMhz]).toEqual([-3, 20, 433.9]);
     expect(s?.quantities.map((q) => [q.label, q.text, q.history.length])).toEqual([
       ["Temperature", "21.5 °C", 2],
@@ -57,6 +57,17 @@ describe("sensors", () => {
     const [s] = sensors([reading({ model: "Old", id: 3, humidity: 40 })], NOW);
     expect(s?.rssi).toBeNull();
     expect(s?.quantities[0]?.text).toBe("40 %");
+  });
+
+  it("reads a fraction as a charge level and warns only when it is low", () => {
+    const of = (battery_ok: unknown) =>
+      sensors([reading({ model: "B", battery_ok })], NOW)[0]?.battery;
+    expect(of(0.889)).toEqual({ low: false, text: "ok 89 %" });
+    expect(of(0.5)).toEqual({ low: false, text: "ok 50 %" });
+    expect(of(0.1)).toEqual({ low: true, text: "low 10 %" });
+    expect(of(0)).toEqual({ low: true, text: "low" });
+    expect(of(false)).toEqual({ low: true, text: "low" });
+    expect(of("?")).toBeNull();
   });
 
   it("drops old sensors and caps sensors and history", () => {

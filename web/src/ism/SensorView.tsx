@@ -41,7 +41,7 @@ export function SensorView({ events, nowMs }: { events: readonly DecoderEvent[];
                   {name(s)}
                 </span>
                 {s.channel !== null && <Badge tone="neutral">ch {s.channel}</Badge>}
-                {s.batteryOk === false && (
+                {s.battery?.low === true && (
                   <span className="shrink-0 whitespace-nowrap">
                     <Badge tone="warn">battery low</Badge>
                   </span>
@@ -71,6 +71,7 @@ export function SensorView({ events, nowMs }: { events: readonly DecoderEvent[];
 
 function SensorDetails({ s }: { s: Sensor }) {
   const facts: [string, string | null][] = [
+    ["Battery", s.battery?.text ?? null],
     ["RSSI", s.rssi === null ? null : `${s.rssi.toFixed(1)} dB`],
     ["SNR", s.snr === null ? null : `${s.snr.toFixed(1)} dB`],
     ["Noise", s.noise === null ? null : `${s.noise.toFixed(1)} dB`],

@@ -111,13 +111,15 @@ baseband, so a narrow VFO misses wideband FSK sensors and OOK edges.
 `temperature_C`, `humidity`, ... depending on the model) without `time`, plus `summary`. The
 adapter runs rtl_433 with `-M level -M protocol`, so events also carry `rssi`, `snr`, `noise` (dB,
 relative to full scale of the VFO's samples), `mod`, `protocol` and `freq` or `freq1` / `freq2`
-(MHz). The frequencies are relative to the VFO frequency at the time the decoder started (restart it
-after retuning) and are left out when the host names none. Events stored earlier lack these fields. rtl_433 reads its input in blocks of
+(MHz). The frequencies are computed from the VFO frequency at the time the decoder was started; the
+decoder is not told about later retuning, and a restart keeps that frequency, so after moving the VFO
+stop the decoder and start it again. They are left out when the host names no frequency. Events stored earlier lack these fields. rtl_433 reads its input in blocks of
 256 KiB, so a reading appears up to about 0.5 s after the transmission ended. Expect false
 positives on noisy bands; restrict `protocols` for a quiet history.
 
 In the web UI the output has a **Sensors** view (default) and the **Log**. Each sensor (model, id,
-channel) is a card with the latest value of every quantity, battery state and last seen; a click
+channel) is a card with the latest value of every quantity, battery state (a charge level where the sensor reports one; flagged
+below 25 %) and last seen; a click
 shows a history chart per quantity (up to 200 readings) and how it was received. Sensors that change
 their id after a battery change appear as new ones; nothing is merged by guessing. A card fades
 after an hour and leaves the dashboard after 7 days; at most 200 sensors are shown.

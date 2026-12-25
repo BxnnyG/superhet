@@ -3,7 +3,7 @@
 // sensor that picks a new id after a battery change is a new sensor, never merged by guessing.
 
 import type { DecoderEvent } from "../decoders/events";
-import { eventData, READINGS } from "../decoders/render";
+import { batteryState, eventData, READINGS } from "../decoders/render";
 
 /** Sensors kept (newest heard first). */
 export const MAX_SENSORS = 200;
@@ -36,7 +36,7 @@ export interface Sensor {
   channel: string | null;
   /** The latest value per quantity: sensors may split them over several message types. */
   quantities: Quantity[];
-  batteryOk: boolean | null;
+  battery: ReturnType<typeof batteryState>;
   /** Level and frequency of the latest transmission that carried them. */
   rssi: number | null;
   snr: number | null;
@@ -73,7 +73,7 @@ export function sensors(events: readonly DecoderEvent[], nowMs: number = Date.no
           id,
           channel,
           quantities: [],
-          batteryOk: null,
+          battery: null,
           rssi: null,
           snr: null,
           noise: null,
@@ -90,9 +90,7 @@ export function sensors(events: readonly DecoderEvent[], nowMs: number = Date.no
     const s = entry.sensor;
     s.readings += 1;
     s.lastSeenMs = e.tsMs;
-    if (typeof d.battery_ok === "boolean" || typeof d.battery_ok === "number") {
-      s.batteryOk = Number(d.battery_ok) === 1;
-    }
+    s.battery = batteryState(d.battery_ok) ?? s.battery;
     s.rssi = num(d.rssi) ?? s.rssi;
     s.snr = num(d.snr) ?? s.snr;
     s.noise = num(d.noise) ?? s.noise;
