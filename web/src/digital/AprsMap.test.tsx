@@ -2,6 +2,7 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MAP } from "../map/mapConfig";
 import { AprsMap } from "./AprsMap";
+import { NO_DEF } from "./aprsText";
 import type { AprsStation } from "./aprsStations";
 
 const HOSTILE = "<STYLE>*{DISPLAY:NONE}";
@@ -23,6 +24,19 @@ describe("AprsMap", () => {
       lastHeardMs: 1000,
       packets: 1,
       track: [],
+      status: null,
+      grid: null,
+      weather: null,
+      telemetry: null,
+      telemetryDef: NO_DEF,
+      messages: [],
+      device: null,
+      phg: null,
+      rangeKm: null,
+      ambiguity: null,
+      miceStatus: null,
+      emergencyMs: null,
+      gateway: null,
     };
     const { container } = render(
       <AprsMap

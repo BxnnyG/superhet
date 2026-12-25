@@ -1,55 +1,457 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "AIS events",
-  "description": "Validated against the complete event object (envelope included). One ais.vessel event carries everything known about a vessel at that moment (position reports and static data are merged by the adapter).",
+  "description": "Validated against the complete event object (envelope included). One ais.vessel event carries everything known about a vessel at that moment (position reports and static data are merged by the adapter). Binary and safety related messages are ais.message events.",
   "oneOf": [
     {
       "properties": {
-        "type": { "const": "ais.vessel" },
+        "type": {
+          "const": "ais.vessel"
+        },
         "data": {
           "type": "object",
           "properties": {
-            "mmsi": { "type": "integer", "minimum": 1, "maximum": 999999999 },
-            "class": { "enum": ["A", "B", "base", "aton", "sar"] },
-            "name": { "type": "string", "minLength": 1 },
-            "callsign": { "type": "string", "minLength": 1 },
-            "imo": { "type": "integer", "minimum": 1 },
-            "ship_type": { "type": "integer", "minimum": 1, "maximum": 99 },
-            "ship_type_text": { "type": "string" },
-            "aton_type": { "type": "integer", "minimum": 0, "maximum": 31 },
-            "aton_type_text": { "type": "string" },
-            "status": { "type": "integer", "minimum": 0, "maximum": 15 },
-            "status_text": { "type": "string" },
-            "lat": { "type": "number", "minimum": -90, "maximum": 90 },
-            "lon": { "type": "number", "minimum": -180, "maximum": 180 },
-            "sog_kn": { "type": "number", "minimum": 0 },
-            "sog_kmh": { "type": "number", "minimum": 0 },
-            "cog_deg": { "type": "number", "minimum": 0, "maximum": 360 },
-            "heading_deg": { "type": "integer", "minimum": 0, "maximum": 359 },
-            "altitude_m": { "type": "integer", "minimum": 0 },
-            "destination": { "type": "string" },
-            "eta": { "type": "string" },
-            "draught_m": { "type": "number", "minimum": 0 },
-            "length_m": { "type": "integer", "minimum": 1 },
-            "beam_m": { "type": "integer", "minimum": 1 },
-            "dim_bow_m": { "type": "integer", "minimum": 0, "maximum": 511 },
-            "dim_stern_m": { "type": "integer", "minimum": 0, "maximum": 511 },
-            "dim_port_m": { "type": "integer", "minimum": 0, "maximum": 63 },
-            "dim_starboard_m": { "type": "integer", "minimum": 0, "maximum": 63 },
-            "rot_deg_min": { "type": "number" },
-            "mothership_mmsi": { "type": "integer", "minimum": 1, "maximum": 999999999 },
+            "mmsi": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            },
+            "class": {
+              "enum": [
+                "A",
+                "B",
+                "base",
+                "aton",
+                "sar"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "callsign": {
+              "type": "string",
+              "minLength": 1
+            },
+            "imo": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ship_type": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 99
+            },
+            "ship_type_text": {
+              "type": "string"
+            },
+            "aton_type": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 31
+            },
+            "aton_type_text": {
+              "type": "string"
+            },
+            "status": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "status_text": {
+              "type": "string"
+            },
+            "lat": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "lon": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            "sog_kn": {
+              "type": "number",
+              "minimum": 0
+            },
+            "sog_kmh": {
+              "type": "number",
+              "minimum": 0
+            },
+            "cog_deg": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 360
+            },
+            "heading_deg": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 359
+            },
+            "altitude_m": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "destination": {
+              "type": "string"
+            },
+            "eta": {
+              "type": "string"
+            },
+            "draught_m": {
+              "type": "number",
+              "minimum": 0
+            },
+            "length_m": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "beam_m": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "dim_bow_m": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 511
+            },
+            "dim_stern_m": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 511
+            },
+            "dim_port_m": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "dim_starboard_m": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "rot_deg_min": {
+              "type": "number"
+            },
+            "mothership_mmsi": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            },
+            "accuracy_high": {
+              "type": "boolean",
+              "description": "Position accuracy better than 10 m."
+            },
+            "raim": {
+              "type": "boolean"
+            },
+            "epfd": {
+              "type": "string"
+            },
+            "ais_version": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "maneuver": {
+              "type": "boolean",
+              "description": "Special manoeuvre indicator."
+            },
+            "utc": {
+              "type": "string"
+            },
+            "virtual_aton": {
+              "type": "boolean"
+            },
+            "off_position": {
+              "type": "boolean"
+            },
+            "signal_db": {
+              "type": "number"
+            },
+            "ppm": {
+              "type": "number"
+            },
             "msg_types": {
               "type": "array",
-              "items": { "type": "integer", "minimum": 1, "maximum": 27 },
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 27
+              },
               "uniqueItems": true
             },
-            "messages": { "type": "integer", "minimum": 1 },
-            "summary": { "type": "string" }
+            "messages": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "summary": {
+              "type": "string"
+            }
           },
-          "required": ["mmsi", "class", "summary"]
+          "required": [
+            "mmsi",
+            "class",
+            "summary"
+          ]
         }
       },
-      "required": ["type", "data"]
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "ais.message"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "mmsi": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            },
+            "name": {
+              "type": "string"
+            },
+            "msg_type": {
+              "enum": [
+                6,
+                8,
+                12,
+                14
+              ]
+            },
+            "safety": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string"
+            },
+            "dest_mmsi": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            },
+            "dac": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1023
+            },
+            "fid": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 63
+            },
+            "app": {
+              "type": "string"
+            },
+            "met": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "lat": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "lon": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180
+                },
+                "time": {
+                  "type": "string"
+                },
+                "wind_kmh": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "gust_kmh": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "wind_dir_deg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 359
+                },
+                "gust_dir_deg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 359
+                },
+                "temperature_c": {
+                  "type": "number"
+                },
+                "humidity_pct": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "dew_point_c": {
+                  "type": "number"
+                },
+                "pressure_hpa": {
+                  "type": "number"
+                },
+                "pressure_trend": {
+                  "type": "string"
+                },
+                "visibility_km": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "visibility_greater": {
+                  "type": "boolean"
+                },
+                "water_level_m": {
+                  "type": "number"
+                },
+                "water_level_trend": {
+                  "type": "string"
+                },
+                "currents": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kmh": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "dir_deg": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 359
+                      },
+                      "depth_m": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "kmh"
+                    ]
+                  }
+                },
+                "wave_height_m": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "wave_period_s": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "wave_dir_deg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 359
+                },
+                "swell_height_m": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "swell_period_s": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "swell_dir_deg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 359
+                },
+                "sea_state_bf": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 12
+                },
+                "water_temp_c": {
+                  "type": "number"
+                },
+                "precipitation": {
+                  "type": "string"
+                },
+                "salinity_permille": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "ice": {
+                  "type": "string"
+                }
+              }
+            },
+            "inland": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "eni": {
+                  "type": "string"
+                },
+                "length_m": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "beam_m": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "draught_m": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "eri_type": {
+                  "type": "integer"
+                },
+                "eri_type_text": {
+                  "type": "string"
+                },
+                "hazard": {
+                  "type": "string"
+                },
+                "load": {
+                  "type": "string"
+                }
+              }
+            },
+            "persons": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "data": {
+              "type": "string",
+              "pattern": "^[0-9a-f]*$"
+            },
+            "data_bits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "signal_db": {
+              "type": "number"
+            },
+            "ppm": {
+              "type": "number"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mmsi",
+            "msg_type",
+            "summary"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
     }
   ]
 }

@@ -3,7 +3,7 @@
 // squelch on the VFO and starts the plugin on it; going back to an analog mode stops it. The
 // presets live here so the mode bar, the output dock and the tests share one table.
 
-import { AIS_PLUGIN_ID, AIS_VESSEL } from "../ais/format";
+import { AIS_MESSAGE, AIS_PLUGIN_ID, AIS_VESSEL } from "../ais/format";
 import { ACARS_MESSAGE, ACARS_PLUGIN_ID, VDL2_MESSAGE, VDL2_PLUGIN_ID } from "../datalink/model";
 import { formatMhz } from "../decoders/events";
 import {
@@ -263,7 +263,7 @@ export const DIGITAL_MODES: readonly DigitalMode[] = [
     label: "AIS",
     title: "AIS ships (161.975 / 162.025 MHz): position, speed, course, name, type on a map",
     pluginId: AIS_PLUGIN_ID,
-    eventKinds: [AIS_VESSEL],
+    eventKinds: [AIS_VESSEL, AIS_MESSAGE],
     // Both channels (25 kHz apart) fit into 150 kHz around 162.000 MHz; the plugin takes the VFO's
     // complex baseband, the receiver's own NFM audio is noise.
     vfo: { mode: "nfm", bandwidthHz: 150_000, squelchDbfs: null },

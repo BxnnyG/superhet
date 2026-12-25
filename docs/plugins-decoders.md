@@ -69,21 +69,41 @@ tested with a generated recording only.
 No config. The plugin runs direwolf receive-only with `plugins/aprs/direwolf.conf` (audio from
 stdin, `AGWPORT 0`, `KISSPORT 0`: no network ports, no transmit). `aprs.packet` data: `source`,
 `dest`, `path` (digipeaters, `*` marks the one that repeated it), `info` (raw information field,
-non-printable bytes as `<0x1c>`), `summary`, and by `type`:
+non-printable bytes as `<0x1c>`), `summary`, and by `type` (decoded after the APRS 1.0.1
+protocol reference; the schema is `plugins/aprs/schema/events.json`):
 
 - `position` (plain and compressed, with or without timestamp), `mic-e`, `object`, `item`: `lat`,
   `lon` (decimal degrees, 5 decimals), `symbol` (table + code), `comment`, optional `course`,
-  `speed_kn`, `altitude_m`; objects and items also `name`, `live`
-- `message`: `addressee`, `message`, optional `message_id`
-- `status`: `status`
-- `weather`, `telemetry`, `nmea`, `other`: the raw `info` only
+  `speed_kn`, `altitude_m`, `ambiguity` (blanked digits), `phg` (power, antenna height, gain,
+  direction, computed range), `range_km`, `telemetry` (base-91 `|...|` in the comment),
+  `weather` (only with the weather station symbol, whose course/speed field is the wind);
+  objects and items also `name`, `live`; Mic-E also `mice_status`, `device` and the altitude
+- `message`: `addressee`, `message`, optional `message_id`, `message_kind` (`ack`, `rej`,
+  `bulletin`, `weather alert`), `telemetry_def` (`PARM.`, `UNIT.`, `EQNS.`, `BITS.`)
+- `status`: `status`, `report_time` or `grid` and `symbol`
+- `weather` (positionless): `weather`, `report_time`
+- `telemetry` (`T#`): `telemetry` (`seq`, `analog`, `bits`)
+- `nmea` (`RMC`, `GGA` with a fix): `lat`, `lon`, `speed_kn`, `course`, `altitude_m`
+- `other`: the raw `info` only
+
+`emergency: true` marks the Mic-E emergency code and the text `!EMERGENCY!`. `device` comes from
+the Mic-E type bytes or an unambiguous destination address (aprs-deviceid database, a small
+subset); it is left out otherwise. Base-91 telemetry is read only at the end of a comment, and a
+pressure outside 500 to 1100 hPa (stations without a sensor send zeros) is left out. A third-party frame (`}SRC>DEST:...`, usually gated from the
+internet) is decoded as its inner packet and names the original sender in `third_party`.
+Weather values are metric (`temperature_c`, `wind_kmh`, `gust_kmh`, `wind_dir_deg`,
+`humidity_pct`, `pressure_hpa`, `rain_*_mm`, `snow_24h_mm`, `luminosity_wm2`); values a station
+sends as dots are absent. Not decoded: the `!DAO!` precision extension, frequency objects, queries,
+`DFS` and area objects, raw weather-station formats (`$ULTW`, `!!`).
 
 In the web UI, the APRS output of the digital dock has a List / Map switch. The map (the shared
 Leaflet map of ADS-B, `web/src/map/`, same tile source and proxy, `docs/plugins-adsb.md`) shows every
 station and object that sent a position, built from the stored history plus the live feed: last
 position, a track line of up to 60 distinct positions, faded after 30 minutes, dropped after six
-hours without a packet. A click shows last heard, speed, course, altitude, digipeater path and
-comment.
+hours without a packet. Status, weather, telemetry (scaled with the station's own equations) and
+messages join their station; a click shows them with the symbol name, device, PHG or range, and
+distance and bearing from the receiver (the position of the ADS-B view, or one entered there).
+Stations in an emergency are flagged above the list and on the map.
 
 Real hardware: 144.800 MHz (Europe, NFM, 12.5 kHz) or 144.390 MHz (North America); dense city
 areas give several packets per minute. A packet that direwolf cannot repair (CRC) is not reported.
