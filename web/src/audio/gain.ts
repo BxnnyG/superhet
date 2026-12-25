@@ -29,3 +29,19 @@ export function estimateLatency(
 ): LatencyEstimate {
   return { transitMs: transit, bufferMs, outputMs, totalMs: transit + bufferMs + outputMs };
 }
+
+/**
+ * Latency of the browser's audio output in ms, as far as it can be read safely.
+ *
+ * Firefox can deadlock in the `outputLatency` getter while an AudioWorklet runs: the main thread
+ * holds the lock of the audio graph and waits for the audio server, which waits for the graph
+ * (https://bugzilla.mozilla.org/show_bug.cgi?id=2096427). The tab then hangs for good, so there
+ * the getter is never called and only the fixed part is reported.
+ */
+export function outputLatencyMs(
+  ctx: Pick<AudioContext, "baseLatency" | "outputLatency">,
+  userAgent: string,
+): number {
+  const device = /\bFirefox\//.test(userAgent) ? 0 : ctx.outputLatency || 0;
+  return ((ctx.baseLatency || 0) + device) * 1000;
+}
