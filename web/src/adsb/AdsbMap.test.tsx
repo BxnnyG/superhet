@@ -152,6 +152,19 @@ describe("AdsbMap", () => {
     expect(container.querySelectorAll(".adsb-ring:not([hidden])")).toHaveLength(1);
   });
 
+  it("turns the symbol by the heading of an older plugin when there is no track", () => {
+    const status = parseStatus(
+      adsbStatusRaw({
+        aircraft: [{ icao: "3c6444", lat: 51.1, lon: 7, heading_deg: 90, seen_s: 0 }],
+      }),
+    );
+    if (!status) throw new Error("fixture");
+    const { container } = render(<AdsbMap aircraft={tracked(status, 0, 0)} {...props} />);
+    expect(container.querySelector<HTMLElement>(".adsb-plane")?.style.transform).toBe(
+      "rotate(90deg)",
+    );
+  });
+
   it("keeps the marker element when the aircraft moves and turns the short way", () => {
     const { container, rerender } = render(<AdsbMap aircraft={picture()} {...props} />);
     const icon = container.querySelector(".leaflet-marker-icon");
