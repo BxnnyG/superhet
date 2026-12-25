@@ -10,6 +10,7 @@ import {
   Button,
   ConfirmDialog,
   EmptyState,
+  PlainButton,
   PlayIcon,
   RowButton,
   Select,
@@ -29,6 +30,7 @@ import {
   type DabStatus,
   type SignalGrade,
 } from "./model";
+import { EnsembleDetails, ServiceDetails } from "./details";
 
 const GRADE_TONE: Record<SignalGrade, "success" | "warn" | "danger" | "neutral"> = {
   good: "success",
@@ -149,6 +151,7 @@ export function DabPanel({ r }: { r: Receiver }) {
               onScan={() => void act(() => r.dab.control({ cmd: "scan" }))}
             />
           )}
+          {status !== null && status.mode !== "scanning" && <EnsembleDetails status={status} />}
           {status !== null && (
             <Services
               status={status}
@@ -356,7 +359,7 @@ function Tuner({
               >
                 <span className="w-9 shrink-0 font-medium">{f.channel}</span>
                 <span className="min-w-0 flex-1 truncate">{f.label || f.eid}</span>
-                <span className="shrink-0 text-xs text-fg-subtle">{f.services} services</span>
+                <span className="num shrink-0 text-xs text-fg-subtle">{foundFacts(f)}</span>
               </RowButton>
             </li>
           ))}
@@ -367,6 +370,12 @@ function Tuner({
       )}
     </div>
   );
+}
+
+/** "D210 · 12 dB · 8 services" of an ensemble found. */
+function foundFacts(f: DabFound): string {
+  const snr = f.snr !== null ? `${f.snr.toFixed(0)} dB` : "";
+  return [f.eid, snr, `${f.services} services`].filter((x) => x !== "").join(" · ");
 }
 
 function ScanProgress({
@@ -409,7 +418,7 @@ function ScanProgress({
         <ul aria-label="Found so far" className="text-sm">
           {scan.found.map((f) => (
             <li key={f.channel}>
-              {f.channel} · {f.label || f.eid}
+              {f.channel} · {f.label || f.eid} · {foundFacts(f)}
             </li>
           ))}
         </ul>
@@ -473,9 +482,29 @@ function Services({
               playing={status.selected === s.sid}
               canPlay={canPlay}
               onPlay={onPlay}
+              ecc={status.ensemble?.ecc ?? null}
             />
           ))}
       </ul>
+      {status.services.some((s) => !s.audio) && (
+        <>
+          <h4 className="text-xs font-medium text-fg-muted">Data services</h4>
+          <ul aria-label="Data services" className="flex flex-col">
+            {status.services
+              .filter((s) => !s.audio)
+              .map((s) => (
+                <ServiceRow
+                  key={s.sid}
+                  service={s}
+                  playing={false}
+                  canPlay={false}
+                  onPlay={onPlay}
+                  ecc={status.ensemble?.ecc ?? null}
+                />
+              ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }
@@ -485,25 +514,43 @@ function ServiceRow({
   playing,
   canPlay,
   onPlay,
+  ecc,
 }: {
   service: DabService;
   playing: boolean;
   canPlay: boolean;
   onPlay: (sid: string | null) => void;
+  ecc: string | null;
 }) {
   const name = service.label || service.sid;
+  const [open, setOpen] = useState(false);
   return (
     <li
-      className={cn("flex items-center gap-2 rounded-md px-2 py-1.5", playing && "bg-accent-soft")}
+      className={cn(
+        "flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5",
+        playing && "bg-accent-soft",
+      )}
     >
-      <div className="min-w-0 flex-1">
+      <PlainButton
+        aria-expanded={open}
+        aria-label={`Details of ${name}`}
+        onClick={() => setOpen(!open)}
+        className="min-w-0 flex-1 rounded-md text-left"
+      >
         <div className="truncate text-sm font-medium">{name}</div>
         <div className="truncate text-xs text-fg-subtle">
-          {[service.pty, service.codec, service.bitrate !== null ? `${service.bitrate} kbit/s` : ""]
+          {[
+            service.pty,
+            service.codec,
+            service.bitrate !== null ? `${service.bitrate} kbit/s` : "",
+            service.protection,
+            service.language,
+            service.ca ? "scrambled" : "",
+          ]
             .filter((x) => x !== "")
             .join(" · ")}
         </div>
-      </div>
+      </PlainButton>
       {canPlay && (
         <Button
           size="sm"
@@ -515,6 +562,11 @@ function ServiceRow({
         />
       )}
       {!canPlay && playing && <Badge tone="success">Playing</Badge>}
+      {open && (
+        <div className="basis-full">
+          <ServiceDetails service={service} ecc={ecc} />
+        </div>
+      )}
     </li>
   );
 }

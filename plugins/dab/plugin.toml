@@ -4,6 +4,7 @@
 # request, e.g. 178352000 for 5C); scan, block and service changes go through `control`
 # messages (docs/plugins-dab.md). Config (optional):
 #   service = "D210"      # service id (hex) to play from the start
+#   tii = false           # no transmitter identification (saves some CPU)
 
 [plugin]
 id = "org.superhet.decoder.dab"

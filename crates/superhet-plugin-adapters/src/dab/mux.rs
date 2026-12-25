@@ -38,6 +38,8 @@ pub struct Ensemble {
     pub eid: String,
     /// Extended country code as two hex digits.
     pub ecc: String,
+    /// Short label of the ensemble, empty if none.
+    pub short_label: String,
 }
 
 impl Ensemble {
@@ -46,6 +48,51 @@ impl Ensemble {
     pub fn known(&self) -> bool {
         !self.eid.trim_start_matches('0').is_empty()
     }
+}
+
+/// One component of a service: the audio itself, or data riding along.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Component {
+    /// Component number as welle counts it.
+    pub nr: u64,
+    pub primary: bool,
+    /// Scrambled (conditional access).
+    pub ca: bool,
+    /// `audio`, `streamdata`, `packetdata` or `fidc`.
+    pub transport: String,
+    /// Audio or data service component type as welle names it, empty if unknown.
+    pub kind: String,
+    /// Component label, usually empty.
+    pub label: String,
+    /// Service component id of packet data.
+    pub scid: Option<u64>,
+    pub subchannel: Option<u64>,
+    /// kbit/s.
+    pub bitrate: Option<u64>,
+    /// Capacity units the sub-channel occupies (of 864), and where they start.
+    pub cu: Option<u64>,
+    pub start_cu: Option<u64>,
+    pub protection: String,
+}
+
+/// Transmitter identification: one main / sub id pair heard on the channel.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tii {
+    /// Main id (welle: `pattern`) and sub id (welle: `comb`).
+    pub main: u64,
+    pub sub: u64,
+    /// Arrival delay relative to the receiver's symbol timing, in samples and kilometres.
+    pub delay: Option<i64>,
+    pub delay_km: Option<f64>,
+}
+
+/// Date and time of the ensemble.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnsembleTime {
+    /// `YYYY-MM-DDTHH:MM`, UTC.
+    pub utc: String,
+    /// Local time offset in hours.
+    pub offset_h: f64,
 }
 
 /// One service (station).
@@ -75,6 +122,24 @@ pub struct Service {
     pub audio_errors: u64,
     /// Whether welle offers an MP3 stream for the service.
     pub has_stream: bool,
+    pub short_label: String,
+    /// The audio format welle decodes, only while the service is decoded.
+    pub audio_mode: String,
+    /// Hz, only while the service is decoded.
+    pub sample_rate: Option<u64>,
+    /// 1 mono, 2 stereo; only while the service is decoded.
+    pub channels: Option<u64>,
+    /// Peak sample values of the decoded audio (0..=32767), left and right.
+    pub level: Option<(u64, u64)>,
+    /// Frame, Reed-Solomon and AAC errors (their sum is `audio_errors`).
+    pub errors: (u64, u64, u64),
+    /// The X-PAD length announced by the station does not match the one received.
+    pub xpad_error: bool,
+    /// Unix seconds when the dynamic label was last received, 0 if never.
+    pub dls_time: i64,
+    /// A component is scrambled.
+    pub ca: bool,
+    pub components: Vec<Component>,
 }
 
 /// What `mux.json` says.
@@ -90,6 +155,10 @@ pub struct Mux {
     pub fic_crc_errors: u64,
     /// Frequency correction the demodulator applies (Hz).
     pub freq_correction_hz: f64,
+    /// Ensemble time, once received.
+    pub time: Option<EnsembleTime>,
+    /// Transmitters identified on the channel.
+    pub tii: Vec<Tii>,
 }
 
 fn text(value: &Value) -> String {
@@ -107,6 +176,67 @@ fn hex_upper(value: &Value) -> String {
         .as_str()
         .map(|s| s.trim().trim_start_matches("0x").to_ascii_uppercase())
         .unwrap_or_default()
+}
+
+/// More than a multiplex can carry; what comes over the air gets no more room than this.
+const MAX_COMPONENTS: usize = 16;
+const MAX_TII: usize = 32;
+
+fn plain(value: &Value) -> String {
+    value.as_str().unwrap_or_default().trim().to_owned()
+}
+
+fn short_label(value: &Value) -> String {
+    plain(&value["shortlabel"])
+}
+
+fn component(value: &Value) -> Component {
+    let sub = &value["subchannel"];
+    let kind = value["ascty"]
+        .as_str()
+        .or_else(|| value["dscty"].as_str())
+        .unwrap_or_default();
+    Component {
+        nr: value["componentnr"].as_u64().unwrap_or(0),
+        primary: value["primary"] == true,
+        ca: value["caflag"] == true,
+        transport: plain(&value["transportmode"]),
+        kind: kind.to_owned(),
+        label: text(&value["label"]),
+        scid: value["scid"].as_u64(),
+        subchannel: sub["subchid"].as_u64(),
+        bitrate: sub["bitrate"].as_u64().filter(|&b| b > 0),
+        cu: sub["cu"].as_u64(),
+        start_cu: sub["sad"].as_u64(),
+        protection: plain(&sub["protection"]),
+    }
+}
+
+fn ensemble_time(value: &Value) -> Option<EnsembleTime> {
+    let part = |key: &str| value[key].as_u64();
+    let (year, month, day) = (part("year")?, part("month")?, part("day")?);
+    let (hour, minute) = (part("hour")?, part("minutes")?);
+    if !(2000..10_000).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+    {
+        return None;
+    }
+    Some(EnsembleTime {
+        utc: format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}"),
+        offset_h: value["lto"].as_f64().unwrap_or(0.0),
+    })
+}
+
+fn tii(value: &Value) -> Option<Tii> {
+    Some(Tii {
+        main: value["pattern"].as_u64()?,
+        sub: value["comb"].as_u64()?,
+        delay: value["delay"].as_i64(),
+        delay_km: value["delay_km"].as_f64(),
+    })
 }
 
 fn service(value: &Value) -> Option<Service> {
@@ -142,7 +272,30 @@ fn service(value: &Value) -> Option<Service> {
         .filter(|s| !s.is_empty());
     let errors = &value["errorcounters"];
     let count = |key: &str| errors[key].as_u64().unwrap_or(0);
+    let components: Vec<Component> = value["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_COMPONENTS)
+        .map(component)
+        .collect();
+    let audio_mode = plain(&value["mode"]);
+    let level = &value["audiolevel"];
     Some(Service {
+        short_label: short_label(&value["label"]),
+        audio_mode: if audio_mode == "invalid" {
+            String::new()
+        } else {
+            audio_mode
+        },
+        sample_rate: value["samplerate"].as_u64().filter(|&r| r > 0),
+        channels: value["channels"].as_u64().filter(|&c| c > 0),
+        level: level["left"].as_u64().zip(level["right"].as_u64()),
+        errors: (count("frameerrors"), count("rserrors"), count("aacerrors")),
+        xpad_error: value["xpaderror"]["haserror"] == true,
+        dls_time: value["dls"]["time"].as_i64().unwrap_or(0),
+        ca: components.iter().any(|c| c.ca),
+        components,
         sid,
         sid_hex,
         label: text(&value["label"]),
@@ -180,6 +333,7 @@ pub fn parse(body: &[u8]) -> Result<Mux, String> {
             label: text(&doc["ensemble"]["label"]),
             eid: hex_upper(&doc["ensemble"]["id"]),
             ecc: hex_upper(&doc["ensemble"]["ecc"]),
+            short_label: short_label(&doc["ensemble"]["label"]),
         },
         services: doc["services"]
             .as_array()
@@ -194,6 +348,14 @@ pub fn parse(body: &[u8]) -> Result<Mux, String> {
         freq_correction_hz: doc["demodulator"]["frequencycorrection"]
             .as_f64()
             .unwrap_or(0.0),
+        time: ensemble_time(&doc["utctime"]),
+        tii: doc["tii"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(tii)
+            .take(MAX_TII)
+            .collect(),
     })
 }
 
@@ -240,6 +402,76 @@ mod tests {
         assert_eq!(mux.services[2].codec, Codec::Data);
         assert!(!mux.services[2].has_stream);
         assert_eq!(mux.services[2].sid_hex, "E0D2FF01");
+    }
+
+    #[test]
+    fn audio_format_level_and_error_details_are_read() {
+        let mux = parse(LOCKED).expect("parse");
+        let first = &mux.services[0];
+        assert_eq!(first.short_label, "Deutschl");
+        assert_eq!(first.audio_mode, "AAC");
+        assert_eq!(first.sample_rate, Some(48_000));
+        assert_eq!(first.channels, Some(2));
+        assert_eq!(first.level, Some((1200, 1100)));
+        assert_eq!(first.errors, (1, 2, 0));
+        assert!(!first.xpad_error && !first.ca);
+        assert_eq!(first.dls_time, 1_790_000_100);
+        // A service that is not decoded has no audio format.
+        let other = &mux.services[1];
+        assert_eq!(other.audio_mode, "");
+        assert_eq!(
+            (other.sample_rate, other.channels, other.level),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn components_carry_their_subchannel() {
+        let mux = parse(LOCKED).expect("parse");
+        assert_eq!(mux.ensemble.short_label, "DRDE");
+        let audio = &mux.services[0].components[0];
+        assert!(audio.primary && !audio.ca);
+        assert_eq!(
+            (audio.transport.as_str(), audio.kind.as_str()),
+            ("audio", "DAB+")
+        );
+        assert_eq!(
+            (audio.subchannel, audio.bitrate, audio.cu, audio.start_cu),
+            (Some(0), Some(72), Some(54), Some(0))
+        );
+        assert_eq!(audio.protection, "EEP 3-A");
+        let data = &mux.services[2].components[0];
+        assert_eq!(data.transport, "packetdata");
+        assert_eq!((data.scid, data.bitrate), (Some(7), None));
+    }
+
+    #[test]
+    fn ensemble_time_and_transmitter_ids_are_read() {
+        let mux = parse(LOCKED).expect("parse");
+        assert_eq!(
+            mux.time,
+            Some(EnsembleTime {
+                utc: "2026-10-27T12:03".to_owned(),
+                offset_h: 2.0
+            })
+        );
+        assert!(mux.tii.is_empty());
+        assert_eq!(parse(EMPTY).expect("parse").time, None);
+        // Key names as welle-cli writes them.
+        let body = br#"{"tii":[{"comb":3,"pattern":17,"delay":42,"delay_km":6.1},{"comb":1}],
+            "services":[{"sid":"0x1","xpaderror":{"haserror":true,"announcedlen":4},
+            "components":[{"caflag":true,"transportmode":"audio","ascty":"DAB+"}]}]}"#;
+        let odd = parse(body).expect("parse");
+        assert_eq!(
+            odd.tii,
+            [Tii {
+                main: 17,
+                sub: 3,
+                delay: Some(42),
+                delay_km: Some(6.1)
+            }]
+        );
+        assert!(odd.services[0].ca && odd.services[0].xpad_error);
     }
 
     #[test]

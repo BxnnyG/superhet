@@ -14,6 +14,11 @@ service, which reaches the browser as an ordinary Opus stream.
 - **Ensemble and services.** Ensemble label and id, services with label, programme type,
   language, DAB (MP2) or DAB+ (HE-AAC), bit rate and protection. Signal quality (SNR of the OFDM
   demodulator, FIC CRC errors) for aiming the antenna.
+- **Details.** Per service: SId, short label, programme type, language, protection level,
+  conditional access, components with sub-channel and capacity units, and for the played service
+  audio format, sample rate, mono/stereo, peak level, frame / Reed-Solomon / AAC errors and X-PAD
+  length errors. Per ensemble: ECC and country, ensemble time, SNR, FIC CRC errors, frequency
+  correction and the transmitters identified by TII. Data services are listed, not decoded.
 - **Now playing.** DLS text and the slideshow image of the selected service. Both are decoded
   only for the selected service (welle-cli decodes services on demand, which keeps CPU low).
 - **Audio.** The selected service as 48 kHz stereo Opus on `sh.v1.dev.<dev>.audio.<id>`
@@ -35,7 +40,8 @@ GET  /api/v1/plugin-instances/{id}/status
 ```
 
 `freq_hz` must be a block centre (the plugin names the block from it; within 50 kHz).
-Instance config (optional): `{"service":"D210"}` plays that service (hex id) from the start.
+Instance config (optional): `{"service":"D210"}` plays that service (hex id) from the start;
+`{"tii":false}` switches the transmitter identification off to save CPU.
 
 ### Control messages (operator)
 
@@ -53,13 +59,19 @@ A refused message (unknown block, bad id) becomes a `dab.error` event, never a c
 ```json
 {"v":1,"mode":"tuned","channel":"5C","freq_hz":178352000,"receiver_running":true,"synced":true,
  "snr":14.5,"fic_crc_errors":2,"iq_connected":true,
- "ensemble":{"label":"DR Deutschland","eid":"D210","ecc":"E0"},
+ "ensemble":{"label":"DR Deutschland","eid":"D210","ecc":"E0","short_label":"DRDE",
+   "time_utc":"2026-10-27T12:03","time_offset_h":2.0},
+ "freq_correction_hz":-310.0,"tii":[{"main":17,"sub":3,"delay":42,"delay_km":6.1}],
  "services":[{"sid":"D210","label":"Deutschlandfunk","pty":"Information","language":"German",
    "codec":"DAB+","bitrate":72,"protection":"EEP 3-A","audio":true,"dls":"...","audio_errors":1}],
  "selected":"D210","playing":true,
  "scan":null,"last_scan":{"finished_unix_ms":0,"found":[{"channel":"5C","freq_hz":178352000,
    "label":"DR Deutschland","eid":"D210","ecc":"E0","services":8,"snr":14.5}]},"error":null}
 ```
+
+Each service also carries `short_label`, `ca`, `components` (`transport`, `type`, `subchannel`,
+`bitrate`, `cu`, `start_cu`, `protection`, `scid`, `ca`), `dls_time`, and, only while it is played,
+`audio_mode`, `sample_rate`, `channels`, `level` `[left, right]`, `errors` and `xpad_error`.
 
 `mode` is `idle`, `tuned` or `scanning`; during a scan `scan` is `{"active":true,"index","total",
 "channel","started_unix_ms","found":[...]}`. The slide of the selected service is the media object
@@ -100,7 +112,9 @@ the old block reach the new decoder).
   instance runs. It binds every address on its own; the image preloads a shim
   (`plugins/dab/loopback-bind.c`) that makes it listen on 127.0.0.1 only, also with host
   networking. Outside the image (development host) the adapter logs a warning instead.
-- **Not covered.** TII (transmitter id) is switched off, no EPG/Journaline, no data services, no
+- **TII.** Needs a good signal; welle.io reports only ids and the relative delay, not transmitter
+  names or positions. It costs some CPU (config `tii`).
+- **Not covered.** No EPG/Journaline, no data service contents, no
   recording of the DAB stream yet (it is an ordinary audio stream, so recording and Instant Replay
   can use it later).
 
