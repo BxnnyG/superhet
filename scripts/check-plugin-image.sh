@@ -20,10 +20,20 @@ cases=(
 
 for entry in "${cases[@]}"; do
     read -r plugin mode name <<<"$entry"
-    actual="$(docker run --rm -i --entrypoint superhet-plugin-adapter \
+    # The host names the frequency of the receiver; rtl_433 reports signal frequencies from it.
+    raw="$(docker run --rm -i -e SUPERHET_FREQ_HZ=433920000 --entrypoint superhet-plugin-adapter \
         -w "/usr/share/superhet/plugins/$plugin" "$image" "$mode" \
         <"$rec/$name.sigmf-data" | jq -S -c '{type, data}')"
-    expected="$(jq -S -c . "$rec/$name.expected.jsonl")"
+    # rtl_433's level and frequency estimates differ between versions: they must be numbers, the
+    # values are not compared (as in tests/golden.rs).
+    if ! printf '%s\n' "$raw" | jq -e -s 'all(.[] | select(.type == "rtl433.reading") | .data;
+        [.rssi, .snr, .noise, .freq] | all(type == "number"))' >/dev/null; then
+        echo "FAIL $name: level or frequency fields missing"
+        fail=1
+    fi
+    unmeasured='if .type == "rtl433.reading" then del(.data.rssi, .data.snr, .data.noise, .data.freq) else . end'
+    actual="$(printf '%s\n' "$raw" | jq -S -c "$unmeasured")"
+    expected="$(jq -S -c "$unmeasured" "$rec/$name.expected.jsonl")"
     if [ "$actual" = "$expected" ]; then
         echo "ok   $name ($(printf '%s\n' "$actual" | wc -l) events)"
     else
