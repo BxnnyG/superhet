@@ -42,6 +42,41 @@ export interface Aircraft {
   mach: number | null;
   /** Where the nose points (true, else magnetic heading), degrees; differs from the track in wind. */
   headingDeg: number | null;
+  trueHeadingDeg: number | null;
+  magHeadingDeg: number | null;
+  /** Geometric climb rate, feet per minute. */
+  geomRateFpm: number | null;
+  /** readsb's message source (`adsb_icao`, `mlat`, `tisb_other`, `mode_s`, ...). */
+  source: string | null;
+  /** ADS-B emergency state (`general`, `lifeguard`, ...); null when none. */
+  emergency: string | null;
+  rollDeg: number | null;
+  trackRateDps: number | null;
+  /** What the crew selected on the autopilot and the altimeter. */
+  navQnhHpa: number | null;
+  navHeadingDeg: number | null;
+  navAltMcpFt: number | null;
+  navAltFmsFt: number | null;
+  navModes: string[];
+  /** Wind and temperatures: computed by the decoder, not sent by the aircraft. */
+  windDirDeg: number | null;
+  windSpeedKt: number | null;
+  oatC: number | null;
+  tatC: number | null;
+  /** Position and velocity quality figures (DO-260B). */
+  nic: number | null;
+  rcM: number | null;
+  nacP: number | null;
+  nacV: number | null;
+  nicBaro: number | null;
+  sil: number | null;
+  silType: string | null;
+  gva: number | null;
+  sda: number | null;
+  adsbVersion: number | null;
+  /** Flight status bits: squawk recently changed, and "ident" pressed. */
+  alert: boolean;
+  spi: boolean;
   lat: number | null;
   lon: number | null;
   /** Mean signal level, dBFS. */
@@ -103,7 +138,41 @@ function parseAircraft(raw: unknown): Aircraft | null {
     iasKt: numOrNull(raw.ias_kt),
     tasKt: numOrNull(raw.tas_kt),
     mach: numOrNull(raw.mach),
-    headingDeg: numOrNull(raw.heading_deg),
+    // `heading_deg` is what earlier plugin versions sent.
+    headingDeg:
+      numOrNull(raw.true_heading_deg) ??
+      numOrNull(raw.heading_deg) ??
+      numOrNull(raw.mag_heading_deg),
+    trueHeadingDeg: numOrNull(raw.true_heading_deg),
+    magHeadingDeg: numOrNull(raw.mag_heading_deg),
+    geomRateFpm: numOrNull(raw.geom_rate_fpm),
+    source: strOrNull(raw.source),
+    emergency: raw.emergency === "none" ? null : strOrNull(raw.emergency),
+    rollDeg: numOrNull(raw.roll_deg),
+    trackRateDps: numOrNull(raw.track_rate_dps),
+    navQnhHpa: numOrNull(raw.nav_qnh_hpa),
+    navHeadingDeg: numOrNull(raw.nav_heading_deg),
+    navAltMcpFt: numOrNull(raw.nav_altitude_mcp_ft),
+    navAltFmsFt: numOrNull(raw.nav_altitude_fms_ft),
+    navModes: Array.isArray(raw.nav_modes)
+      ? raw.nav_modes.filter((m): m is string => typeof m === "string")
+      : [],
+    windDirDeg: numOrNull(raw.wind_dir_deg),
+    windSpeedKt: numOrNull(raw.wind_speed_kt),
+    oatC: numOrNull(raw.oat_c),
+    tatC: numOrNull(raw.tat_c),
+    nic: numOrNull(raw.nic),
+    rcM: numOrNull(raw.rc_m),
+    nacP: numOrNull(raw.nac_p),
+    nacV: numOrNull(raw.nac_v),
+    nicBaro: numOrNull(raw.nic_baro),
+    sil: numOrNull(raw.sil),
+    silType: strOrNull(raw.sil_type),
+    gva: numOrNull(raw.gva),
+    sda: numOrNull(raw.sda),
+    adsbVersion: numOrNull(raw.adsb_version),
+    alert: raw.alert === true,
+    spi: raw.spi === true,
     lat: located ? lat : null,
     lon: located ? lon : null,
     rssi: numOrNull(raw.rssi),
@@ -264,9 +333,81 @@ export const EMERGENCY_SQUAWKS: Readonly<Record<string, string>> = {
   "7700": "General emergency",
 };
 
-/** The meaning of an emergency squawk, or null for any other code. */
-export const emergencyOf = (a: Pick<Aircraft, "squawk">): string | null =>
-  a.squawk === null ? null : (EMERGENCY_SQUAWKS[a.squawk] ?? null);
+/**
+ * The ADS-B emergency / priority states of readsb (DO-260B) in words. Not all of them are
+ * emergencies: lifeguard is a medical priority and minimum fuel an advisory.
+ */
+export const EMERGENCY_STATES: Readonly<Record<string, string>> = {
+  general: "General emergency",
+  lifeguard: "Lifeguard",
+  minfuel: "Minimum fuel",
+  nordo: "No radio",
+  unlawful: "Unlawful interference",
+  downed: "Downed aircraft",
+  reserved: "Reserved state",
+};
+
+/** The state that says the same as an emergency squawk. */
+const SQUAWK_STATE: Readonly<Record<string, string>> = {
+  "7500": "unlawful",
+  "7600": "nordo",
+  "7700": "general",
+};
+
+type Signals = Pick<Aircraft, "squawk"> & Partial<Pick<Aircraft, "emergency">>;
+
+/** What an aircraft signals: by its emergency squawk, else its emergency state; null if neither. */
+export function emergencyOf(a: Signals): string | null {
+  const bySquawk = a.squawk === null ? undefined : EMERGENCY_SQUAWKS[a.squawk];
+  if (bySquawk !== undefined) return bySquawk;
+  const state = a.emergency ?? null;
+  return state === null ? null : (EMERGENCY_STATES[state] ?? state);
+}
+
+/** The raw mark: the emergency squawk, else the state's key (for `data-` attributes). */
+export function emergencyCode(a: Signals): string | null {
+  if (a.squawk !== null && a.squawk in EMERGENCY_SQUAWKS) return a.squawk;
+  return a.emergency ?? null;
+}
+
+/** The short form for badges and lists: the emergency squawk, else the state in words. */
+export function emergencyBadge(a: Signals): string | null {
+  if (a.squawk !== null && a.squawk in EMERGENCY_SQUAWKS) return a.squawk;
+  const state = a.emergency ?? null;
+  return state === null ? null : (EMERGENCY_STATES[state] ?? state);
+}
+
+/**
+ * The one line that explains an alert: the emergency squawk, plus the reported state only where it
+ * says something else; without such a squawk, the state.
+ */
+export function emergencyText(a: Signals): string | null {
+  const state = a.emergency ?? null;
+  const words = state === null ? null : (EMERGENCY_STATES[state] ?? state);
+  const meaning = a.squawk === null ? undefined : EMERGENCY_SQUAWKS[a.squawk];
+  if (a.squawk === null || meaning === undefined) {
+    return words === null ? null : `Reported state: ${words}`;
+  }
+  const bySquawk = `Squawk ${a.squawk}: ${meaning}`;
+  return words === null || SQUAWK_STATE[a.squawk] === state
+    ? bySquawk
+    : `${bySquawk}. Reported state: ${words}`;
+}
+
+/** Name of a message source; null for plain ADS-B (or unknown to us). */
+export function sourceName(source: string | null): string | null {
+  if (source === null) return null;
+  if (source.startsWith("adsb")) return "ADS-B";
+  if (source.startsWith("adsr")) return "ADS-R";
+  if (source.startsWith("tisb")) return "TIS-B";
+  const names: Record<string, string> = {
+    adsc: "ADS-C",
+    mlat: "MLAT",
+    mode_s: "Mode S",
+    mode_ac: "Mode A/C",
+  };
+  return names[source] ?? "Other";
+}
 
 const DASH: Measure = { text: "\u2013", other: "" };
 

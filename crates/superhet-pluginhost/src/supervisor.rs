@@ -341,6 +341,13 @@ pub(crate) struct Mutable {
 }
 
 impl Shared {
+    /// Count a chunk of input that goes to the plugin (bytes, level and time).
+    pub(crate) fn record_input(&self, chunk: &[u8]) {
+        if let Some(request) = &self.input {
+            self.live.record(request.tap.format, chunk);
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Mutable> {
         self.info
             .lock()

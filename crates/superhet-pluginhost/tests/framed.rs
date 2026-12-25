@@ -258,6 +258,12 @@ async fn a_framed_plugin_exchanges_hello_samples_events_audio_status_and_media()
     assert_eq!(status["hello"]["config"]["mode"], "test");
     assert_eq!(status["first_seq"], 0, "numbering starts at zero");
 
+    // The host counts what it handed over, so the UI does not claim that no samples arrive.
+    let facts = rig.supervisor.get(&info.id).expect("instance");
+    assert!(facts.input_bytes >= 4 * BLOCK as u64);
+    assert!(facts.last_input_unix_ms.is_some());
+    assert!(facts.input_level_db.is_some());
+
     // The claim was requested for the chosen block and the instance is running.
     let request = rig.inputs.requests.lock().expect("lock")[0].clone();
     assert_eq!(request.claim.expect("claim").center_hz, 178_352_000);

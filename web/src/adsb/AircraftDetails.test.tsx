@@ -254,8 +254,8 @@ describe("local parts", () => {
     await settle();
     const details = screen.getByTestId("adsb-details");
     expect(details).toHaveAttribute("data-emergency", "7700");
-    expect(screen.getByTestId("adsb-squawk")).toHaveTextContent("Squawk 7700: General emergency");
-    expect(screen.getByTestId("adsb-squawk").className).toContain("text-danger");
+    expect(screen.getByTestId("adsb-alert")).toHaveTextContent("Squawk 7700: General emergency");
+    expect(screen.getByTestId("adsb-alert").className).toContain("text-danger");
   });
 
   it("explains an ordinary squawk quietly and stays silent about unknown ones", async () => {
@@ -341,5 +341,20 @@ describe("local parts", () => {
     expect(text).toContain("Route (database, may be wrong): FRA to JFK");
     expect(text).toContain("https://globe.adsbexchange.com/?icao=3c6444");
     expect(text).not.toMatch(/bearing|distance|receiver/i);
+  });
+});
+
+describe("further aircraft data", () => {
+  it("shows the groups and the emergency state", () => {
+    setup({
+      a: aircraft({ emergency: "minfuel", nav_altitude_mcp_ft: 36000, source: "tisb_icao" }),
+    });
+    expect(screen.getByTestId("adsb-alert").textContent).toBe("Reported state: Minimum fuel");
+    expect(screen.getByTestId("adsb-details").dataset.emergency).toBe("minfuel");
+    expect(screen.getByRole("region", { name: "Autopilot and altimeter" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Source and quality" }).textContent).toContain(
+      "TIS-B",
+    );
+    expect(screen.queryByRole("region", { name: "Air data" })).toBeNull();
   });
 });

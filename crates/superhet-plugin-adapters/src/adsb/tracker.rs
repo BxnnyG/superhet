@@ -17,6 +17,8 @@ use super::aircraft::{Aircraft, Snapshot};
 pub const STALE_AFTER_S: f64 = 60.0;
 /// Aircraft listed in the status document at most (the freshest ones; the limit is 256 KiB).
 pub const MAX_LISTED: usize = 400;
+/// Size of the listed aircraft at most, leaving room under the protocol's 256 KiB status limit.
+const MAX_LISTED_BYTES: usize = 224 * 1024;
 /// Events one snapshot may produce at most (a burst after a restart must not flood the bus).
 const MAX_EVENTS_PER_UPDATE: usize = 100;
 
@@ -129,13 +131,17 @@ impl Tracker {
         error: Option<&str>,
     ) -> Value {
         let mut list: Vec<&Aircraft> = self.entries.values().map(|e| &e.aircraft).collect();
+        // Emergencies first: they must survive the cut below.
         list.sort_by(|a, b| {
-            a.seen_s
-                .total_cmp(&b.seen_s)
+            b.emergency()
+                .is_some()
+                .cmp(&a.emergency().is_some())
+                .then_with(|| a.seen_s.total_cmp(&b.seen_s))
                 .then_with(|| a.icao.cmp(&b.icao))
         });
         let with_position = list.iter().filter(|a| a.has_position()).count();
         let total = list.len();
+        let mut bytes = 0;
         let aircraft: Vec<Value> = list
             .into_iter()
             .take(MAX_LISTED)
@@ -148,6 +154,10 @@ impl Tracker {
                 fields.insert("messages".into(), json!(a.messages));
                 Value::Object(fields)
             })
+            .take_while(|entry| {
+                bytes += entry.to_string().len() + 1;
+                bytes <= MAX_LISTED_BYTES
+            })
             .collect();
         json!({
             "v": 1,
@@ -159,7 +169,7 @@ impl Tracker {
             "messages_per_s": self.messages_per_s.map(round1),
             "total": total,
             "with_position": with_position,
-            "truncated": total > MAX_LISTED,
+            "truncated": total > aircraft.len(),
             "error": error,
             "aircraft": aircraft,
         })
@@ -258,6 +268,37 @@ mod tests {
         assert_eq!(list[0]["seen_s"], 0.1);
         assert_eq!(list[1]["callsign"], "RYR8QK");
         assert!(status["error"].is_null());
+    }
+
+    #[test]
+    fn a_full_sky_stays_within_the_size_limit_and_keeps_emergencies() {
+        let mut tracker = Tracker::new(Duration::from_secs(60));
+        let full = |i: usize, squawk: &str| {
+            format!(
+                r#"{{"hex":"{i:06x}","flight":"AB{i}","seen":{},"messages":123456,"type":"adsb_icao",
+                "squawk":"{squawk}","alt_baro":35000,"alt_geom":35525,"gs":451.3,"track":123.4,
+                "ias":281,"tas":468,"mach":0.812,"true_heading":124.8,"mag_heading":126.1,
+                "roll":-12.3,"nav_qnh":1013.2,"nav_altitude_mcp":36000,"nav_altitude_fms":36000,
+                "nav_modes":["autopilot","vnav","althold","lnav","tcas"],"wd":270,"ws":42,
+                "oat":-54,"tat":-27,"lat":51.12345,"lon":6.98765,"nic":8,"rc":186,"nac_p":9,
+                "nac_v":2,"sil":3,"sil_type":"perhour","version":2,"nic_baro":1,"gva":2,"sda":2}}"#,
+                if i == 399 { 30 } else { 1 }
+            )
+        };
+        let mut many: Vec<String> = (0..399).map(|i| full(i, "1000")).collect();
+        many.push(full(399, "7700"));
+        let text = format!(
+            r#"{{"now":1,"messages":9,"aircraft":[{}]}}"#,
+            many.join(",")
+        );
+        let _ = tracker.update(&snap(&text), Instant::now());
+        let status = tracker.status("running", None, 1, None);
+        let list = status["aircraft"].as_array().expect("list");
+        assert!(status.to_string().len() < 256 * 1024);
+        assert!(list.len() < 400 && list.len() > 100, "{}", list.len());
+        assert_eq!(status["truncated"], true);
+        assert_eq!(status["total"], 400);
+        assert_eq!(list[0]["squawk"], "7700");
     }
 
     #[test]

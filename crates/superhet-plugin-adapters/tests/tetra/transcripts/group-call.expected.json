@@ -69,9 +69,12 @@
       "dst": 9001,
       "duration_ms": 3100,
       "encrypted": false,
+      "encryption_control": 0,
       "reason": "release",
       "src": 2630001,
       "talker": 2630002,
+      "tx_grant": 0,
+      "tx_request_allowed": true,
       "usage": 5,
       "voice_ms": 480
     },

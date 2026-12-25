@@ -2,6 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "VDL Mode 2 events",
   "description": "Validated against the complete event object (envelope included). The aircraft side is identified by its 24-bit ICAO address (`icao`, six lower-case hex digits), the same address its ADS-B transponder sends.",
+  "$defs": {
+    "position": {
+      "type": "object",
+      "properties": {
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lon": { "type": "number", "minimum": -180, "maximum": 180 },
+        "alt_ft": { "type": "integer" }
+      },
+      "required": ["lat", "lon"]
+    }
+  },
   "oneOf": [
     {
       "properties": {
@@ -30,6 +41,42 @@
             "sublabel": { "type": "string" },
             "mfi": { "type": "string" },
             "text": { "type": "string" },
+            "freq_skew": { "type": "number" },
+            "burst_len_octets": { "type": "integer", "minimum": 0 },
+            "hdr_bits_fixed": { "type": "integer", "minimum": 0 },
+            "fec_corrections": { "type": "integer", "minimum": 0 },
+            "rseq": { "type": "integer", "minimum": 0 },
+            "sseq": { "type": "integer", "minimum": 0 },
+            "aircraft_status": { "type": "string" },
+            "cr": { "type": "string" },
+            "msgno_seq": { "type": "string" },
+            "reassembly": { "type": "string" },
+            "poll": { "const": true },
+            "pf": { "const": true },
+            "more": { "const": true },
+            "xid": {
+              "type": "object",
+              "properties": {
+                "type": { "type": "string" },
+                "descr": { "type": "string" },
+                "gs_location": { "$ref": "#/$defs/position" },
+                "ac_location": { "$ref": "#/$defs/position" },
+                "airport_coverage": { "type": "string" },
+                "nearest_airport_id": { "type": "string" },
+                "dst_airport": { "type": "string" },
+                "autotune_mhz": { "type": "number" },
+                "frequencies": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": { "gs": { "type": "string" }, "mhz": { "type": "number" } },
+                    "required": ["mhz"]
+                  }
+                },
+                "alternate_ground_stations": { "type": "array", "items": { "type": "string" } },
+                "replacement_ground_stations": { "type": "array", "items": { "type": "string" } }
+              }
+            },
             "decoded": {},
             "summary": { "type": "string" }
           },
