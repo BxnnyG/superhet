@@ -2,10 +2,11 @@
 //!
 //! AIS-catcher (GPL-3.0, a separate process) reads `cu8` baseband at 192 kHz from stdin
 //! (`-r cu8 .`, the `.` is its name for standard input) and prints one NMEA sentence per message
-//! (`-o 1`). [`payload`] decodes the sentences (ITU-R M.1371), [`tracker`] merges what the
+//! (`-o 2 -M D`: with the signal level appended). [`payload`] decodes the sentences (ITU-R M.1371), [`tracker`] merges what the
 //! messages of one MMSI tell and rations the `ais.vessel` events that go into the decoder
 //! history; the web map is drawn from those events, like the APRS map.
 
+mod binary;
 pub mod payload;
 pub mod tracker;
 
@@ -68,12 +69,12 @@ impl Config {
     }
 }
 
-/// AIS-catcher's command line: IQ from stdin, NMEA sentences on stdout.
+/// AIS-catcher's command line: IQ from stdin, NMEA sentences with the signal level on stdout.
 #[must_use]
 pub fn args() -> Vec<String> {
     // `-s` belongs to the input before it, so it comes after `-r`.
     let rate = SAMPLE_RATE.to_string();
-    ["-r", "cu8", ".", "-s", rate.as_str(), "-o", "1"]
+    ["-r", "cu8", ".", "-s", rate.as_str(), "-o", "2", "-M", "D"]
         .map(String::from)
         .into()
 }
@@ -103,7 +104,7 @@ mod tests {
 
     #[test]
     fn command_line_reads_stdin_and_prints_nmea() {
-        assert_eq!(args().join(" "), "-r cu8 . -s 192000 -o 1");
+        assert_eq!(args().join(" "), "-r cu8 . -s 192000 -o 2 -M D");
         assert_eq!(SAMPLE_RATE, 192_000);
     }
 }

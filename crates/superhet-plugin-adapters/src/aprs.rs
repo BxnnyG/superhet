@@ -8,12 +8,16 @@
 //! ```
 //!
 //! Bytes outside printable ASCII are shown as `<0x1c>`. The line is split into source,
-//! destination, digipeater path and information field; the information field is decoded as far
-//! as it is cheap and well defined: plain and compressed positions, objects and items, Mic-E,
-//! messages and status reports. Everything else is passed on as `type: "other"` with the raw
-//! text, so nothing is lost.
+//! destination, digipeater path and information field; the information field is decoded after
+//! the APRS 1.0.1 protocol reference: plain and compressed positions, objects and items, Mic-E
+//! (including its status and altitude), weather, telemetry, PHG and range, messages, status
+//! reports, NMEA sentences and third-party frames. Everything else is passed on as
+//! `type: "other"` with the raw text, so nothing is lost.
 
 use serde_json::{Map, Value, json};
+
+mod extras;
+mod weather;
 
 use crate::event::{MAX_TEXT, event, round5, truncate};
 
@@ -55,8 +59,25 @@ pub fn parse_line(line: &str) -> Option<Value> {
     data.insert("dest".into(), json!(dest));
     data.insert("path".into(), json!(path));
     data.insert("info".into(), json!(truncate(info_text, MAX_TEXT)));
-    let summary = decode_info(dest, &info, &mut data);
+    let summary = match info.first() {
+        Some(b'}') => third_party(&info[1..], &mut data),
+        _ => decode_info(dest, &info, &mut data),
+    };
+    if data.get("type") != Some(&json!("mic-e"))
+        && !data.contains_key("third_party")
+        && let Some(device) = extras::tocall_device(dest)
+    {
+        data.insert("device".into(), json!(device));
+    }
+    if ["comment", "status", "message"]
+        .iter()
+        .filter_map(|key| data.get(*key).and_then(Value::as_str))
+        .any(|text| text.contains("!EMERGENCY!"))
+    {
+        data.insert("emergency".into(), json!(true));
+    }
     let summary = match summary {
+        Some(text) if data.contains_key("emergency") => format!("{source}: EMERGENCY {text}"),
         Some(text) => format!("{source}: {text}"),
         None => format!("{source}: {}", truncate(info_text, 200)),
     };
@@ -111,26 +132,28 @@ fn decode_info(dest: &str, info: &[u8], data: &mut Map<String, Value>) -> Option
         b'/' | b'@' => position_report(info.get(8..)?, data),
         b'`' | b'\'' | 0x1c | 0x1d => mic_e(dest, info, data),
         b':' => message(info, data),
-        b'>' => {
-            data.insert("type".into(), json!("status"));
-            let text = lossy(&info[1..]);
-            data.insert("status".into(), json!(text));
-            Some(text)
-        }
+        b'>' => status(&info[1..], data),
         b';' => object(info, data),
         b')' => item(info, data),
-        b'_' => {
-            data.insert("type".into(), json!("weather"));
-            None
-        }
+        b'_' => positionless_weather(info, data),
         b'T' if info.get(1) == Some(&b'#') => {
             data.insert("type".into(), json!("telemetry"));
-            None
+            let report = extras::telemetry_report(&lossy(&info[2..]))?;
+            let values: Vec<String> = report["analog"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| v.as_f64().unwrap_or_default().to_string())
+                .collect();
+            let summary = format!(
+                "telemetry #{} {}",
+                report["seq"].as_str().unwrap_or_default(),
+                values.join(",")
+            );
+            data.insert("telemetry".into(), report);
+            Some(summary)
         }
-        b'$' => {
-            data.insert("type".into(), json!("nmea"));
-            None
-        }
+        b'$' => nmea(info, data),
         _ => {
             data.insert("type".into(), json!("other"));
             None
@@ -147,44 +170,225 @@ struct Position {
     rest: usize,
     /// Course/speed extension of a compressed position.
     course_speed: Option<(u16, f64)>,
+    /// Altitude in feet or radio range in miles from the compressed `cs` bytes.
+    altitude_ft: Option<f64>,
+    range_miles: Option<f64>,
+    /// Blanked digits (position ambiguity).
+    ambiguity: u8,
 }
 
 fn put_position(data: &mut Map<String, Value>, pos: &Position, rest: &[u8]) -> String {
     data.insert("lat".into(), json!(round5(pos.lat)));
     data.insert("lon".into(), json!(round5(pos.lon)));
     data.insert("symbol".into(), json!(format!("{}{}", pos.table, pos.code)));
+    if pos.ambiguity > 0 {
+        data.insert("ambiguity".into(), json!(pos.ambiguity));
+    }
     let mut comment = rest;
-    // Plain positions carry "ccc/sss" right after the symbol.
-    let mut extension = pos.course_speed;
-    if extension.is_none()
-        && let Some(ext) = comment.get(..7)
-        && ext[3] == b'/'
-        && ext[..3].iter().chain(&ext[4..]).all(u8::is_ascii_digit)
-    {
-        let number = |s: &[u8]| String::from_utf8_lossy(s).parse::<u16>().unwrap_or(0);
-        extension = Some((number(&ext[..3]), f64::from(number(&ext[4..]))));
-        comment = &comment[7..];
+    let mut altitude_ft = pos.altitude_ft;
+    if let Some(miles) = pos.range_miles {
+        data.insert("range_km".into(), json!((miles * 16.093_44).round() / 10.0));
     }
-    if let Some((course, speed)) = extension {
-        data.insert("course".into(), json!(course));
-        data.insert("speed_kn".into(), json!(speed));
+    // The weather station symbol turns the course/speed extension into wind and the comment
+    // into weather data.
+    let mut wx = Map::new();
+    if pos.code == '_' {
+        let mut wind_given = false;
+        if let Some((course, speed_kn)) = pos.course_speed {
+            wx.insert("wind_dir_deg".into(), json!(course));
+            wx.insert("wind_kmh".into(), json!((speed_kn * 18.52).round() / 10.0));
+            wind_given = true;
+        } else if weather::wind_extension(comment, &mut wx) {
+            comment = &comment[7..];
+            wind_given = true;
+        }
+        let used = weather::fields(comment, wind_given, &mut wx);
+        comment = &comment[used..];
+    } else {
+        // Plain positions carry "ccc/sss" right after the symbol.
+        let mut extension = pos.course_speed;
+        if extension.is_none()
+            && let Some(ext) = comment.get(..7)
+            && ext[3] == b'/'
+            && ext[..3].iter().chain(&ext[4..]).all(u8::is_ascii_digit)
+        {
+            let number = |s: &[u8]| String::from_utf8_lossy(s).parse::<u16>().unwrap_or(0);
+            extension = Some((number(&ext[..3]), f64::from(number(&ext[4..]))));
+            comment = &comment[7..];
+        }
+        if let Some((course, speed)) = extension {
+            data.insert("course".into(), json!(course));
+            data.insert("speed_kn".into(), json!(speed));
+        } else {
+            let used = extras::extension(comment, data);
+            comment = &comment[used..];
+        }
     }
-    if let Some(feet) = altitude_feet(comment) {
-        data.insert(
-            "altitude_m".into(),
-            json!((f64::from(feet) * 0.3048).round()),
-        );
+    let mut comment = comment.to_vec();
+    if let Some(telemetry) = extras::comment_telemetry(&mut comment) {
+        data.insert("telemetry".into(), telemetry);
     }
-    let comment = lossy(comment);
+    if let Some(feet) = altitude_feet(&comment) {
+        altitude_ft = Some(f64::from(feet));
+    }
+    if let Some(feet) = altitude_ft {
+        data.insert("altitude_m".into(), json!((feet * 0.3048).round()));
+    }
+    let comment = lossy(&comment);
     if !comment.is_empty() {
         data.insert("comment".into(), json!(comment));
     }
     let mut summary = format!("{:.5}, {:.5}", round5(pos.lat), round5(pos.lon));
+    if !wx.is_empty() {
+        summary.push(' ');
+        summary.push_str(&weather_summary(&wx));
+        data.insert("weather".into(), Value::Object(wx));
+    }
     if !comment.is_empty() {
         summary.push(' ');
         summary.push_str(&truncate(&comment, 200));
     }
     summary
+}
+
+fn weather_summary(wx: &Map<String, Value>) -> String {
+    let part = |key: &str, unit: &str| wx.get(key).map(|v| format!("{v}{unit}"));
+    [
+        part("temperature_c", " °C"),
+        part("wind_kmh", " km/h wind"),
+        part("humidity_pct", " % RH"),
+        part("pressure_hpa", " hPa"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// `_MDHMc220s004g005t077...` (APRS 1.0.1 chapter 12).
+fn positionless_weather(info: &[u8], data: &mut Map<String, Value>) -> Option<String> {
+    data.insert("type".into(), json!("weather"));
+    let time = info.get(1..9)?;
+    if !time.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let time = lossy(time);
+    data.insert(
+        "report_time".into(),
+        json!(format!(
+            "{}-{} {}:{} UTC",
+            &time[0..2],
+            &time[2..4],
+            &time[4..6],
+            &time[6..8]
+        )),
+    );
+    let mut wx = Map::new();
+    let body = &info[9..];
+    let used = weather::fields(body, false, &mut wx);
+    let comment = lossy(&body[used..]);
+    if !comment.is_empty() {
+        data.insert("comment".into(), json!(comment));
+    }
+    if wx.is_empty() {
+        return None;
+    }
+    let summary = format!("weather {}", weather_summary(&wx));
+    data.insert("weather".into(), Value::Object(wx));
+    Some(summary)
+}
+
+/// Status report: an optional `DDHHMMz` time or a Maidenhead locator with a symbol, then text.
+fn status(body: &[u8], data: &mut Map<String, Value>) -> Option<String> {
+    data.insert("type".into(), json!("status"));
+    let mut rest = body;
+    if rest.len() >= 7 && rest[6] == b'z' && rest[..6].iter().all(u8::is_ascii_digit) {
+        let t = lossy(&rest[..6]);
+        data.insert(
+            "report_time".into(),
+            json!(format!("day {} {}:{} UTC", &t[..2], &t[2..4], &t[4..])),
+        );
+        rest = &rest[7..];
+    } else {
+        for len in [6, 4] {
+            // "GGnn[ss]", symbol table and code, then a space or the end.
+            if rest.len() >= len + 2
+                && rest[..2].iter().all(|b| (b'A'..=b'R').contains(b))
+                && rest[2..4].iter().all(u8::is_ascii_digit)
+                && rest[4..len].iter().all(u8::is_ascii_alphabetic)
+                && matches!(rest[len], b'/' | b'\\')
+                && rest.get(len + 2).is_none_or(|&b| b == b' ')
+            {
+                data.insert("grid".into(), json!(lossy(&rest[..len])));
+                data.insert(
+                    "symbol".into(),
+                    json!(format!(
+                        "{}{}",
+                        char::from(rest[len]),
+                        char::from(rest[len + 1])
+                    )),
+                );
+                rest = &rest[len + 2..];
+                break;
+            }
+        }
+    }
+    let text = lossy(rest);
+    data.insert("status".into(), json!(text));
+    Some(text)
+}
+
+fn nmea(info: &[u8], data: &mut Map<String, Value>) -> Option<String> {
+    data.insert("type".into(), json!("nmea"));
+    let fix = extras::nmea(&lossy(info))?;
+    data.insert("lat".into(), json!(round5(fix.lat)));
+    data.insert("lon".into(), json!(round5(fix.lon)));
+    if let Some(speed) = fix.speed_kn {
+        data.insert("speed_kn".into(), json!(speed));
+    }
+    if let Some(course) = fix.course {
+        data.insert("course".into(), json!(course));
+    }
+    if let Some(altitude) = fix.altitude_m {
+        data.insert("altitude_m".into(), json!(altitude.round()));
+    }
+    Some(format!("{:.5}, {:.5}", round5(fix.lat), round5(fix.lon)))
+}
+
+/// A frame relayed from another network (`}SRC>DEST,PATH:info`), typically by an internet
+/// gateway: the inner frame is decoded and named in `third_party`.
+fn third_party(body: &[u8], data: &mut Map<String, Value>) -> Option<String> {
+    let inner = || -> Option<(String, String, Vec<String>, &[u8])> {
+        let at = body.iter().position(|&b| b == b':')?;
+        let header = std::str::from_utf8(&body[..at]).ok()?;
+        let (source, tail) = header.split_once('>')?;
+        let mut hops = tail.split(',');
+        let dest = hops.next()?;
+        let path: Vec<String> = hops.map(str::to_owned).collect();
+        // Internet gateway path elements (q constructs) are not callsigns.
+        let plausible = is_callsign(source) && is_callsign(dest.trim_end_matches('*'));
+        plausible.then(|| (source.to_owned(), dest.to_owned(), path, &body[at + 1..]))
+    };
+    let Some((source, dest, path, info)) = inner() else {
+        data.insert("type".into(), json!("other"));
+        return None;
+    };
+    data.insert(
+        "third_party".into(),
+        json!({ "source": source, "dest": dest, "path": path }),
+    );
+    if info.first() == Some(&b'}') {
+        data.insert("type".into(), json!("other"));
+        return None;
+    }
+    let text = decode_info(&dest, info, data);
+    if let Some(device) = extras::tocall_device(&dest) {
+        data.insert("device".into(), json!(device));
+    }
+    Some(match text {
+        Some(text) => format!("via gateway from {source}: {text}"),
+        None => format!("via gateway from {source}"),
+    })
 }
 
 /// `/A=001234` anywhere in the comment.
@@ -236,6 +440,7 @@ fn plain_position(body: &[u8]) -> Option<Position> {
     if latitude.abs() > 90.0 || longitude.abs() > 180.0 {
         return None;
     }
+    let blanks = lat[..7].iter().filter(|&&b| b == b' ').count();
     Some(Position {
         lat: latitude,
         lon: longitude,
@@ -243,6 +448,9 @@ fn plain_position(body: &[u8]) -> Option<Position> {
         code: char::from(code),
         rest: 19,
         course_speed: None,
+        altitude_ft: None,
+        range_miles: None,
+        ambiguity: u8::try_from(blanks).unwrap_or(0),
     })
 }
 
@@ -272,13 +480,22 @@ fn compressed_position(body: &[u8]) -> Option<Position> {
     let lon = -180.0 + base91(body.get(5..9)?)? / 190_463.0;
     let code = *body.get(9)?;
     let (c, s) = (*body.get(10)?, *body.get(11)?);
-    let course_speed = if (b'!'..=b'z').contains(&c) {
-        let course = u16::from(c - 33) * 4;
-        let speed = 1.08_f64.powi(i32::from(s) - 33) - 1.0;
-        Some((course, (speed * 10.0).round() / 10.0))
-    } else {
-        None
-    };
+    // The meaning of the two `cs` bytes depends on the compression type byte (APRS 1.0.1
+    // chapter 9): a GGA source means altitude, `{` a radio range, else course and speed.
+    let kind = *body.get(12)?;
+    let (mut course_speed, mut altitude_ft, mut range_miles) = (None, None, None);
+    let speed_byte = i32::from(s) - 33;
+    if c != b' ' && speed_byte >= 0 {
+        if kind >= 33 && (kind - 33) & 0x18 == 0x10 && (b'!'..=b'{').contains(&c) {
+            altitude_ft = Some(1.002_f64.powi(i32::from(c - 33) * 91 + speed_byte));
+        } else if c == b'{' {
+            range_miles = Some(2.0 * 1.08_f64.powi(speed_byte));
+        } else if (b'!'..=b'z').contains(&c) {
+            let course = u16::from(c - 33) * 4;
+            let speed = 1.08_f64.powi(speed_byte) - 1.0;
+            course_speed = Some((course, (speed * 10.0).round() / 10.0));
+        }
+    }
     // An uncompressed table character 'a'..'j' stands for overlay digits 0-9.
     let table = if (b'a'..=b'j').contains(&table) {
         char::from(b'0' + (table - b'a'))
@@ -292,6 +509,9 @@ fn compressed_position(body: &[u8]) -> Option<Position> {
         code: char::from(code),
         rest: 13,
         course_speed,
+        altitude_ft,
+        range_miles,
+        ambiguity: 0,
     })
 }
 
@@ -342,6 +562,29 @@ fn message(info: &[u8], data: &mut Map<String, Value>) -> Option<String> {
     data.insert("message".into(), json!(text));
     if let Some(id) = id.filter(|id| !id.is_empty()) {
         data.insert("message_id".into(), json!(id));
+    }
+    let acknowledged = |prefix: &str| {
+        text.strip_prefix(prefix)
+            .filter(|n| (1..=5).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric()))
+    };
+    let kind = if let Some(n) = acknowledged("ack") {
+        data.insert("message_id".into(), json!(n));
+        Some("ack")
+    } else if let Some(n) = acknowledged("rej") {
+        data.insert("message_id".into(), json!(n));
+        Some("rej")
+    } else if addressee.starts_with("BLN") {
+        Some("bulletin")
+    } else if addressee.starts_with("NWS") {
+        Some("weather alert")
+    } else {
+        None
+    };
+    if let Some(kind) = kind {
+        data.insert("message_kind".into(), json!(kind));
+    }
+    if let Some(definition) = extras::telemetry_definition(&text) {
+        data.insert("telemetry_def".into(), definition);
     }
     Some(format!("to {addressee}: {text}"))
 }
@@ -415,9 +658,44 @@ fn mic_e(dest: &str, info: &[u8], data: &mut Map<String, Value>) -> Option<Strin
         code: char::from(info[7]),
         rest: 0,
         course_speed: Some((u16::try_from(course).ok()?, f64::from(speed))),
+        altitude_ft: None,
+        range_miles: None,
+        ambiguity: u8::try_from(
+            dest[..6]
+                .iter()
+                .filter(|&&c| matches!(c, b'K' | b'L' | b'Z'))
+                .count(),
+        )
+        .unwrap_or(0),
     };
-    let text = put_position(data, &pos, info.get(9..).unwrap_or_default());
-    Some(text)
+    let status = extras::mic_e_status(dest);
+    let (device, mut rest) = extras::mic_e_device(info.get(9..).unwrap_or_default());
+    // "xxx}": altitude in metres above 10 km below sea level, base 91.
+    let mut altitude = None;
+    if rest.get(3) == Some(&b'}')
+        && let Some(value) = base91(&rest[..3])
+    {
+        altitude = Some(value - 10_000.0);
+        rest = &rest[4..];
+    }
+    let text = put_position(data, &pos, rest);
+    if let Some(altitude) = altitude {
+        data.insert("altitude_m".into(), json!(altitude));
+    }
+    if let Some(device) = device {
+        data.insert("device".into(), json!(device));
+    }
+    match status {
+        Some((status, emergency)) => {
+            data.insert("mice_status".into(), json!(status));
+            if emergency {
+                data.insert("emergency".into(), json!(true));
+                return Some(text);
+            }
+            Some(format!("{text} ({status})"))
+        }
+        None => Some(text),
+    }
 }
 
 #[cfg(test)]
@@ -518,6 +796,236 @@ mod tests {
         assert_eq!(d["course"], 251);
         assert_eq!(d["symbol"], "/>");
         assert_eq!(d["comment"], "Mic-E test");
+    }
+
+    // The examples below are the ones printed in the APRS 1.0.1 protocol reference, with the
+    // values it states (converted to metric units).
+
+    fn info(dest: &str, text: &str) -> Value {
+        data(&format!("[0.3] N0CALL>{dest}:{text}"))
+    }
+
+    #[test]
+    fn positionless_weather_report() {
+        let d = info("APRS", "_10090556c220s004g005t077r000p000P000h50b09900wRSW");
+        assert_eq!(d["type"], "weather");
+        assert_eq!(d["report_time"], "10-09 05:56 UTC");
+        assert_eq!(
+            d["weather"],
+            json!({
+                "wind_dir_deg": 220, "wind_kmh": 6.4, "gust_kmh": 8.0, "temperature_c": 25.0,
+                "rain_1h_mm": 0.0, "rain_24h_mm": 0.0, "rain_midnight_mm": 0.0,
+                "humidity_pct": 50.0, "pressure_hpa": 990.0
+            })
+        );
+        assert_eq!(d["comment"], "wRSW");
+    }
+
+    #[test]
+    fn unknown_weather_values_are_absent() {
+        let d = info("APRS", "_10090556c...s...g...t...P012Jim");
+        assert_eq!(d["weather"], json!({ "rain_midnight_mm": 3.0 }));
+        assert_eq!(d["comment"], "Jim");
+    }
+
+    #[test]
+    fn implausible_weather_values_are_not_measurements() {
+        let d = info("APRS", "_10090556c220s004g005t077b00000");
+        assert!(d["weather"].get("pressure_hpa").is_none());
+        let d = info("APRS", "!4903.50N/07201.75W_220/004g005t077l4.2V");
+        assert!(d["weather"].get("luminosity_wm2").is_none());
+        assert_eq!(d["comment"], "l4.2V");
+    }
+
+    #[test]
+    fn weather_in_a_position_comment() {
+        let d = info(
+            "APRS",
+            "@092345z4903.50N/07201.75W_220/004g005t-07r000p000P000h50b09900wRSW",
+        );
+        assert_eq!(d["weather"]["wind_dir_deg"], 220);
+        assert_eq!(d["weather"]["wind_kmh"], 6.4);
+        assert_eq!(d["weather"]["temperature_c"], -21.7);
+        assert_eq!(d["comment"], "wRSW");
+        assert!(d.get("course").is_none() && d.get("speed_kn").is_none());
+        let d = info("APRS", "=/5L!!<*e7_7P[g005t077r000p000P000h50b09900wRSW");
+        assert_eq!(d["weather"]["wind_dir_deg"], 88);
+        assert_eq!(d["weather"]["wind_kmh"], 67.0);
+        assert_eq!(d["weather"]["temperature_c"], 25.0);
+    }
+
+    #[test]
+    fn phg_and_range() {
+        let d = info("APRS", "=4903.50N/07201.75W#PHG5132");
+        assert_eq!(
+            d["phg"],
+            json!({
+                "power_w": 25, "height_m": 6.1, "gain_db": 3, "direction_deg": 90,
+                "range_km": 12.8
+            })
+        );
+        assert!(d.get("comment").is_none());
+        let d = info("APRS", "@092345z4903.50N/07201.75W>RNG0050");
+        assert_eq!(d["range_km"], 80.5);
+    }
+
+    #[test]
+    fn compressed_course_range_and_altitude() {
+        let d = info("APRS", "=/5L!!<*e7>7P[");
+        assert_eq!(d["course"], 88);
+        assert_eq!(d["speed_kn"], 36.2);
+        // "a radio range of 20 miles"
+        let d = info("APRS", "=/5L!!<*e7>{?!");
+        assert_eq!(d["range_km"], 32.4);
+        assert!(d.get("speed_kn").is_none());
+        // "an altitude of 10004 feet"
+        let d = info("APRS", "=/5L!!<*e7OS]S");
+        assert_eq!(d["altitude_m"], 3049.0);
+        assert!(d.get("course").is_none());
+    }
+
+    #[test]
+    fn mic_e_status_altitude_and_device() {
+        // Chapter 10: longitude 112 deg 7.74 min W, 20 kn, 251 deg, jeep; destination S32...
+        // is "M3: Returning". Latitude 33 deg 25.64 min N.
+        let d = info("S32UVT", "`(_fn\"Oj/]\"4T}=");
+        assert_eq!(d["lat"], 33.42733);
+        assert_eq!(d["lon"], -112.129);
+        assert_eq!(d["speed_kn"], 20.0);
+        assert_eq!(d["course"], 251);
+        assert_eq!(d["symbol"], "/j");
+        assert_eq!(d["mice_status"], "Returning");
+        // "200 feet = 61 meters" is encoded as "4T}
+        assert_eq!(d["altitude_m"], 61.0);
+        assert_eq!(d["device"], "Kenwood TM-D710");
+        assert!(d.get("comment").is_none() && d.get("emergency").is_none());
+    }
+
+    #[test]
+    fn mic_e_message_types() {
+        // Chapter 10 examples: S32 standard M3, F2D custom C2, 234 emergency.
+        let status = |dest: &str| extras::mic_e_status(dest.as_bytes());
+        assert_eq!(status("S32"), Some(("Returning".into(), false)));
+        assert_eq!(status("F2D"), Some(("Custom-2".into(), false)));
+        assert_eq!(status("234"), Some(("Emergency".into(), true)));
+        assert_eq!(status("PA2"), None);
+        let d = info("332UVT", "`(_fn\"Oj/");
+        assert_eq!(d["emergency"], true);
+        assert!(
+            d["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains("EMERGENCY"))
+        );
+    }
+
+    #[test]
+    fn telemetry_reports_and_definitions() {
+        let d = info("APRS", "T#005,199,000,255,073,123,01101001");
+        assert_eq!(
+            d["telemetry"],
+            json!({ "seq": "005", "analog": [199.0, 0.0, 255.0, 73.0, 123.0], "bits": "01101001" })
+        );
+        assert_eq!(
+            info("APRS", "T#MIC199,000,255,073,123,01101001")["telemetry"]["seq"],
+            "MIC"
+        );
+        let message = |body: &str| info("APRS", &format!(":N0QBF-11 :{body}"));
+        let d = message("PARM.Battery,Btemp,ATemp,Pres,Alt,Camra,Chut,Sun,10m,ATV");
+        assert_eq!(d["telemetry_def"]["names"][3], "Pres");
+        let d = message("UNIT.v/100,deg.F,deg.F,Mbar,Kft,Click,OPEN,on,on,hi");
+        assert_eq!(d["telemetry_def"]["units"][0], "v/100");
+        let d = message("EQNS.0,5.2,0,0,.53,-32,3,4.39,49,-32,3,18,1,2,3");
+        assert_eq!(d["telemetry_def"]["coefficients"][1], 5.2);
+        assert_eq!(d["telemetry_def"]["coefficients"][14], 3.0);
+        let d = message("BITS.10110000,N0QBF's Big Balloon");
+        assert_eq!(d["telemetry_def"]["sense"], "10110000");
+        assert_eq!(d["telemetry_def"]["project"], "N0QBF's Big Balloon");
+    }
+
+    #[test]
+    fn base91_comment_telemetry() {
+        // Base-91 pairs: "!!" is 0, "\"!" is 91.
+        let d = info("APRS", "!4903.50N/07201.75W>hi there|\"!\"!|");
+        assert_eq!(d["telemetry"], json!({ "seq": "91", "analog": [91] }));
+        assert_eq!(d["comment"], "hi there");
+        let d = info("APRS", "!4903.50N/07201.75W>QRV |ECHO| on 145.500");
+        assert!(d.get("telemetry").is_none());
+        assert_eq!(d["comment"], "QRV |ECHO| on 145.500");
+        let d = info("APRS", "!4903.50N/07201.75W>a|b");
+        assert!(d.get("telemetry").is_none());
+        assert_eq!(d["comment"], "a|b");
+    }
+
+    #[test]
+    fn status_time_and_locator() {
+        let d = info("APRS", ">092345zNet Control Center");
+        assert_eq!(d["report_time"], "day 09 23:45 UTC");
+        assert_eq!(d["status"], "Net Control Center");
+        let d = info("APRS", ">IO91SX/- My house");
+        assert_eq!((&d["grid"], &d["symbol"]), (&json!("IO91SX"), &json!("/-")));
+        assert_eq!(d["status"], "My house");
+        let d = info("APRS", ">IO91/G");
+        assert_eq!(d["grid"], "IO91");
+    }
+
+    #[test]
+    fn message_kinds() {
+        let d = info("APRS", ":KB2ICI-14:ack003");
+        assert_eq!(
+            (&d["message_kind"], &d["message_id"]),
+            (&json!("ack"), &json!("003"))
+        );
+        let d = info("APRS", ":BLN3     :Snow expected in Tampa RSN");
+        assert_eq!(d["message_kind"], "bulletin");
+        let d = info("APRS", ":N0CALL   :acknowledged, thanks");
+        assert!(d.get("message_kind").is_none());
+    }
+
+    #[test]
+    fn nmea_sentences() {
+        let d = info(
+            "APRS",
+            "$GPRMC,063909,A,3349.4302,N,11700.3721,W,43.022,89.3,291099,13.6,E*52",
+        );
+        assert_eq!(d["type"], "nmea");
+        assert_eq!(
+            (&d["lat"], &d["lon"]),
+            (&json!(33.82384), &json!(-117.00620))
+        );
+        assert_eq!((&d["speed_kn"], &d["course"]), (&json!(43.022), &json!(89)));
+        let d = info(
+            "APRS",
+            "$GPGGA,102705,5157.9762,N,00029.3256,W,1,04,2.0,75.7,M,47.6,M,,*62",
+        );
+        assert_eq!(d["altitude_m"], 76.0);
+        assert_eq!(d["lat"], 51.96627);
+        // A wrong checksum gives no position.
+        let d = info(
+            "APRS",
+            "$GPGGA,102705,5157.9762,N,00029.3256,W,1,04,2.0,75.7,M,47.6,M,,*63",
+        );
+        assert!(d.get("lat").is_none());
+    }
+
+    #[test]
+    fn third_party_frames_and_devices() {
+        let d = info(
+            "APDW16",
+            "}N0CALL-7>APDR16,TCPIP,GATE*:!4903.50N/07201.75W>Hi",
+        );
+        assert_eq!(d["third_party"]["source"], "N0CALL-7");
+        assert_eq!(d["type"], "position");
+        assert_eq!(d["lat"], 49.05833);
+        assert_eq!(d["device"], "APRSdroid");
+        assert_eq!(info("APDW16", ">x")["device"], "Dire Wolf");
+        assert!(info("APRS", ">x").get("device").is_none());
+        assert!(info("APZ123", ">x").get("device").is_none());
+    }
+
+    #[test]
+    fn position_ambiguity() {
+        let d = info("APRS", "!49  .  N/072  .  W>");
+        assert_eq!(d["ambiguity"], 4);
     }
 
     #[test]

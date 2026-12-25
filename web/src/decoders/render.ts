@@ -49,7 +49,9 @@ import {
   sourceLabel as tetraSource,
   targetLabel as tetraTarget,
 } from "../tetra/model";
-import { AIS_VESSEL, formatSpeed } from "../ais/format";
+import { AIS_MESSAGE, AIS_VESSEL, formatSpeed } from "../ais/format";
+import { inlandRows, metRows } from "../ais/messageText";
+import { ambiguityText, phgText, telemetryRows, weatherRows } from "../digital/aprsText";
 import {
   ACARS_MESSAGE,
   VDL2_MESSAGE,
@@ -324,14 +326,34 @@ function aprs(e: DecoderEvent, d: Rec): EventView {
   put(fields, "Message", str(d.message));
   put(fields, "Message id", str(d.message_id), true);
   put(fields, "Status", str(d.status));
+  put(fields, "Mic-E", str(d.mice_status));
+  put(fields, "Device", str(d.device));
+  put(fields, "Locator", str(d.grid), true);
+  put(fields, "Precision", ambiguityText(d.ambiguity));
+  put(fields, "Station", phgText(d.phg));
+  put(fields, "Range", num(d.range_km) === null ? null : `${num(d.range_km)} km`);
+  put(fields, "Station time", str(d.report_time));
+  put(fields, "Message kind", str(d.message_kind));
+  const weather = weatherRows(d.weather);
+  const telemetry = telemetryRows(d.telemetry);
+  for (const [label, value] of [...weather, ...telemetry]) put(fields, label, value);
   put(fields, "Raw", str(d.info), true);
+  const emergency = d.emergency === true;
+  if (weather.length > 0 && type === "weather")
+    detail = weather.map(([k, v]) => `${k} ${v}`).join(", ");
+  if (telemetry.length > 0 && type === "telemetry")
+    detail = telemetry.map(([k, v]) => `${k} ${v}`).join(", ");
 
   return {
     label: "APRS",
-    tone: "success",
+    tone: emergency ? "danger" : "success",
     title: "APRS packet",
     headline: name !== null ? `${name} (${from})` : from,
-    tags: [type, ...(path.length > 0 ? [`via ${path.join(",")}`] : [])],
+    tags: [
+      ...(emergency ? ["EMERGENCY"] : []),
+      type,
+      ...(path.length > 0 ? [`via ${path.join(",")}`] : []),
+    ],
     detail,
     fields,
     link: lat !== null && lon !== null ? mapLink(lat, lon) : null,
@@ -878,6 +900,49 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
 
 // ---------- AIS ----------
 
+/** Binary and safety related messages (AIS types 6, 8, 12, 14). */
+function aisMessage(e: DecoderEvent, d: Rec): EventView {
+  const mmsi = num(d.mmsi);
+  const name = str(d.name);
+  const safety = d.safety === true;
+  const text = str(d.text);
+  const app = str(d.app);
+  const dest = num(d.dest_mmsi);
+  const rows = [...metRows(d.met), ...inlandRows(d.inland)];
+  if (num(d.persons) !== null) rows.push(["Persons on board", String(num(d.persons))]);
+  const unknown = safety || app !== null ? null : `DAC ${num(d.dac)} FI ${num(d.fid)}`;
+  const fields: EventField[] = [];
+  put(fields, "MMSI", mmsi, true);
+  put(fields, "Name", name);
+  put(fields, "Message type", num(d.msg_type));
+  put(fields, "To (MMSI)", dest, true);
+  put(fields, "Text", text);
+  put(fields, "Content", app);
+  put(fields, "Application", unknown, true);
+  put(fields, "Data (hex)", str(d.data), true);
+  for (const [label, value] of rows) put(fields, label, value);
+  put(fields, "Signal", num(d.signal_db) === null ? null : `${num(d.signal_db)} dB`);
+  return {
+    label: safety ? "AIS safety" : "AIS data",
+    tone: safety ? "danger" : "accent",
+    title: safety ? "AIS safety related message" : "AIS binary message",
+    headline: name ?? (mmsi === null ? e.value : String(mmsi)),
+    tags: [
+      ...(mmsi !== null && name !== null ? [String(mmsi)] : []),
+      ...(dest === null ? [] : [`to ${dest}`]),
+    ],
+    detail:
+      text ??
+      (rows.length > 0
+        ? rows.map(([k, v]) => `${k} ${v}`).join(", ")
+        : `${unknown ?? app}: ${str(d.data) ?? ""}`),
+    fields,
+    link: null,
+    mono: false,
+    raw: rawJson(d),
+  };
+}
+
 function ais(e: DecoderEvent, d: Rec): EventView {
   const mmsi = num(d.mmsi);
   const name = str(d.name);
@@ -905,6 +970,8 @@ function ais(e: DecoderEvent, d: Rec): EventView {
   const beam = num(d.beam_m);
   put(fields, "Size", length === null ? null : `${length} m${beam === null ? "" : ` × ${beam} m`}`);
   put(fields, "Position", lat !== null && lon !== null ? formatCoords(lat, lon) : null, true);
+  put(fields, "Position device", str(d.epfd));
+  put(fields, "Signal", num(d.signal_db) === null ? null : `${num(d.signal_db)} dB`);
   return {
     label: cls === "aton" ? "AtoN" : cls === "base" ? "AIS base" : "AIS",
     tone: "accent",
@@ -1115,6 +1182,8 @@ export function describeEvent(e: DecoderEvent): EventView {
       return tetra(e, d) ?? generic(e, d);
     case "rtl433.reading":
       return rtl433(e, d);
+    case AIS_MESSAGE:
+      return aisMessage(e, d);
     case AIS_VESSEL:
       return ais(e, d);
     case ACARS_MESSAGE:

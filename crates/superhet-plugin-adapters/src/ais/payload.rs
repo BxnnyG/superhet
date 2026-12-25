@@ -3,12 +3,14 @@
 //! AIS-catcher prints one `!AIVDM,<count>,<number>,<seq>,<channel>,<payload>,<fill>*<checksum>`
 //! line per received message (several lines for long ones). [`parse_sentence`] checks and splits
 //! a line, [`Fragments`] joins the parts of a multi-sentence message, and [`decode`] turns the
-//! 6-bit armoured payload into a [`Message`]. Only what the map and the vessel list show is
-//! decoded: position reports of class A (1, 2, 3), class B (18, 19) and long range (27)
+//! 6-bit armoured payload into a [`Message`]. Decoded: position reports of class A (1, 2, 3), class B (18, 19) and long range (27)
 //! transponders, base stations (4, 11), search-and-rescue aircraft (9), aids to navigation (21)
-//! and the static data of ships (5, 24).
+//! the static data of ships (5, 24), binary messages (6, 8; [`super::binary`] knows some of
+//! their payloads, the rest stay raw) and safety related text (12, 14).
 
 use std::collections::HashMap;
+
+use super::binary::{self, Application};
 
 /// Kind of station behind an MMSI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +79,41 @@ pub struct Message {
     pub mothership_mmsi: Option<u32>,
     /// Rate of turn, degrees per minute (positive to starboard), from class A position reports.
     pub rot_deg_min: Option<f64>,
+    /// Position accuracy flag: true = better than 10 m.
+    pub accuracy: Option<bool>,
+    /// The position is checked by receiver autonomous integrity monitoring.
+    pub raim: Option<bool>,
+    /// Type of the position fixing device (EPFD), 1 to 15.
+    pub epfd: Option<u8>,
+    /// AIS version indicator of the static data (0 = ITU-R M.1371-1, 1 and 2 newer editions).
+    pub ais_version: Option<u8>,
+    /// Special manoeuvre indicator: true = engaged, false = not engaged.
+    pub maneuver: Option<bool>,
+    /// UTC of a base station report, `YYYY-MM-DD HH:MM:SS`.
+    pub utc: Option<String>,
+    /// An aid to navigation that does not physically exist.
+    pub virtual_aton: Option<bool>,
+    /// A floating aid to navigation that is away from its charted place.
+    pub off_position: Option<bool>,
+    /// Content of a binary or safety related message.
+    pub extra: Option<Extra>,
+}
+
+/// The content of the message types that carry text or application data.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Extra {
+    /// Safety related text, addressed (12) or broadcast (14, no destination).
+    Safety { dest: Option<u32>, text: String },
+    /// A binary message, addressed (6) or broadcast (8).
+    Binary {
+        dest: Option<u32>,
+        dac: u16,
+        fid: u8,
+        /// The application data as hex, and how many bits it has.
+        data: String,
+        bits: usize,
+        app: Option<Application>,
+    },
 }
 
 /// The four reference-point distances of the ship's dimensions, metres.
@@ -189,7 +226,7 @@ impl Fragments {
 }
 
 /// The payload as a bit string.
-struct Bits {
+pub struct Bits {
     bits: Vec<u8>,
 }
 
@@ -213,18 +250,18 @@ impl Bits {
         Some(Self { bits })
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn bit_count(&self) -> usize {
         self.bits.len()
     }
 
     /// Unsigned field `[start, start + len)`; a field that reaches past the end is `None`.
-    fn u(&self, start: usize, len: usize) -> Option<u64> {
+    pub fn u(&self, start: usize, len: usize) -> Option<u64> {
         let slice = self.bits.get(start..start.checked_add(len)?)?;
         Some(slice.iter().fold(0u64, |acc, b| (acc << 1) | u64::from(*b)))
     }
 
     /// Two's complement field.
-    fn i(&self, start: usize, len: usize) -> Option<i64> {
+    pub fn i(&self, start: usize, len: usize) -> Option<i64> {
         let raw = i64::try_from(self.u(start, len)?).ok()?;
         Some(if (raw >> (len - 1)) & 1 == 1 {
             raw - (1i64 << len)
@@ -237,9 +274,9 @@ impl Bits {
         self.u(start, len).and_then(|v| u16::try_from(v).ok())
     }
 
-    /// 6-bit text of up to `chars` characters, trailing `@` padding and blanks removed; `None`
-    /// when nothing is left. A field cut short by the end of the message reads as far as it goes.
-    fn text(&self, start: usize, chars: usize) -> Option<String> {
+    /// 6-bit text of up to `chars` characters, ending at the first `@` (the terminator and
+    /// padding), blanks removed; `None` when nothing is left. A field cut short by the end of the message reads as far as it goes.
+    pub fn text(&self, start: usize, chars: usize) -> Option<String> {
         let mut out = String::new();
         for n in 0..chars {
             let Some(v) = self.u(start + n * 6, 6) else {
@@ -248,8 +285,25 @@ impl Bits {
             let v = u8::try_from(v).ok()?;
             out.push(char::from(if v < 32 { v + 64 } else { v }));
         }
-        let trimmed = out.trim_end_matches(['@', ' ']).trim_start();
+        let trimmed = out.split('@').next().unwrap_or_default().trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    fn flag(&self, at: usize) -> Option<bool> {
+        self.u(at, 1).map(|v| v == 1)
+    }
+
+    /// Everything from `start` on as hex, the last digit padded with zeros.
+    fn hex(&self, start: usize) -> String {
+        self.bits
+            .get(start..)
+            .unwrap_or_default()
+            .chunks(4)
+            .map(|c| {
+                let v = c.iter().fold(0, |a, b| (a << 1) | u32::from(*b)) << (4 - c.len());
+                char::from_digit(v, 16).unwrap_or('0')
+            })
+            .collect()
     }
 }
 
@@ -334,6 +388,55 @@ fn eta(bits: &Bits, start: usize) -> Option<String> {
     Some(out)
 }
 
+fn epfd(raw: Option<u64>) -> Option<u8> {
+    // 0 is "undefined", 9 to 14 are reserved.
+    raw.and_then(|v| u8::try_from(v).ok())
+        .filter(|v| (1..=8).contains(v) || *v == 15)
+}
+
+/// The UTC of a base station report; year, month, day, hour, minute and second follow each other.
+fn utc(bits: &Bits) -> Option<String> {
+    let year = bits.u(38, 14)?;
+    let month = bits.u(52, 4)?;
+    let day = bits.u(56, 5)?;
+    let (hour, minute, second) = (bits.u(61, 5)?, bits.u(66, 6)?, bits.u(72, 6)?);
+    let valid = (1..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    valid.then(|| format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"))
+}
+
+fn destination_mmsi(bits: &Bits) -> Option<u32> {
+    bits.u(40, 30)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v != 0)
+}
+
+/// Types 6 and 8: the designated area code and function id start at `at`.
+fn binary_message(bits: &Bits, msg_type: u8, at: usize, dest: Option<u32>) -> Option<Extra> {
+    let dac = bits.small(at, 10)?;
+    let fid = u8::try_from(bits.u(at + 10, 6)?).ok()?;
+    let start = at + 16;
+    Some(Extra::Binary {
+        dest,
+        dac,
+        fid,
+        data: bits.hex(start),
+        bits: bits.bit_count().saturating_sub(start),
+        app: binary::decode(bits, msg_type, start, dac, fid),
+    })
+}
+
+/// Types 12 and 14: six-bit text from `start` to the end.
+fn safety_text(bits: &Bits, start: usize, dest: Option<u32>) -> Option<Extra> {
+    let chars = bits.bit_count().checked_sub(start)? / 6;
+    let text = bits.text(start, chars)?;
+    Some(Extra::Safety { dest, text })
+}
+
 /// Decode a complete payload. `None` for message types the plugin does not use, truncated
 /// messages and an MMSI of zero.
 #[must_use]
@@ -348,7 +451,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
     };
     match msg_type {
         1..=3 => {
-            if bits.len() < 137 {
+            if bits.bit_count() < 137 {
                 return None;
             }
             m.status = bits.small(38, 4).and_then(|v| u8::try_from(v).ok());
@@ -357,19 +460,30 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             (m.lon, m.lat) = position(&bits, 61, 89);
             m.cog_deg = tenths(bits.u(116, 12), 3600);
             m.heading_deg = heading(bits.small(128, 9));
+            m.accuracy = bits.flag(60);
+            m.maneuver = match bits.u(143, 2) {
+                Some(1) => Some(false),
+                Some(2) => Some(true),
+                _ => None,
+            };
+            m.raim = bits.flag(148);
         }
         // 11 is the UTC response of a mobile station: its position, but not what it is.
         4 | 11 => {
-            if bits.len() < 134 {
+            if bits.bit_count() < 134 {
                 return None;
             }
             if msg_type == 4 {
                 m.class = Class::Base;
+                m.utc = utc(&bits);
+                m.epfd = epfd(bits.u(134, 4));
             }
             (m.lon, m.lat) = position(&bits, 79, 107);
+            m.accuracy = bits.flag(78);
+            m.raim = bits.flag(148);
         }
         5 => {
-            if bits.len() < 420 {
+            if bits.bit_count() < 420 {
                 return None;
             }
             m.imo = bits
@@ -383,9 +497,11 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.eta = eta(&bits, 274);
             m.draught_m = tenths(bits.u(294, 8), 0);
             m.destination = bits.text(302, 20);
+            m.ais_version = bits.small(38, 2).and_then(|v| u8::try_from(v).ok());
+            m.epfd = epfd(bits.u(270, 4));
         }
         9 => {
-            if bits.len() < 133 {
+            if bits.bit_count() < 133 {
                 return None;
             }
             m.class = Class::Sar;
@@ -393,9 +509,11 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.sog_kn = bits.u(50, 10).filter(|v| *v != 1023).map(|v| v as f64);
             (m.lon, m.lat) = position(&bits, 61, 89);
             m.cog_deg = tenths(bits.u(116, 12), 3600);
+            m.accuracy = bits.flag(60);
+            m.raim = bits.flag(147);
         }
         18 | 19 => {
-            if bits.len() < 133 {
+            if bits.bit_count() < 133 {
                 return None;
             }
             m.class = Class::B;
@@ -403,14 +521,19 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             (m.lon, m.lat) = position(&bits, 57, 85);
             m.cog_deg = tenths(bits.u(112, 12), 3600);
             m.heading_deg = heading(bits.small(124, 9));
-            if msg_type == 19 && bits.len() >= 300 {
+            m.accuracy = bits.flag(56);
+            m.raim = bits.flag(if msg_type == 18 { 147 } else { 305 });
+            if msg_type == 19 && bits.bit_count() >= 305 {
+                m.epfd = epfd(bits.u(301, 4));
+            }
+            if msg_type == 19 && bits.bit_count() >= 300 {
                 m.name = bits.text(143, 20);
                 m.ship_type = ship_type(bits.small(263, 8));
                 m.set_dimensions(&bits, 271);
             }
         }
         21 => {
-            if bits.len() < 272 {
+            if bits.bit_count() < 272 {
                 return None;
             }
             m.class = Class::Aton;
@@ -418,11 +541,20 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.name = bits.text(43, 20);
             (m.lon, m.lat) = position(&bits, 164, 192);
             m.set_dimensions(&bits, 219);
+            m.accuracy = bits.flag(163);
+            m.epfd = epfd(bits.u(249, 4));
+            // The off position flag is only valid for floating aids with a time stamp.
+            m.off_position = bits
+                .u(253, 6)
+                .filter(|second| *second < 60)
+                .and_then(|_| bits.flag(259));
+            m.raim = bits.flag(268);
+            m.virtual_aton = bits.flag(269);
             // A name longer than 20 characters continues after the fixed part.
-            if bits.len() > 272
+            if bits.bit_count() > 272
                 && let Some(name) = m.name.as_mut()
                 && name.chars().count() == 20
-                && let Some(more) = bits.text(272, (bits.len() - 272) / 6)
+                && let Some(more) = bits.text(272, (bits.bit_count() - 272) / 6)
             {
                 name.push_str(&more);
             }
@@ -431,13 +563,13 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             m.class = Class::B;
             match bits.u(38, 2)? {
                 0 => {
-                    if bits.len() < 160 {
+                    if bits.bit_count() < 160 {
                         return None;
                     }
                     m.name = bits.text(40, 20);
                 }
                 1 => {
-                    if bits.len() < 162 {
+                    if bits.bit_count() < 162 {
                         return None;
                     }
                     m.ship_type = ship_type(bits.small(40, 8));
@@ -456,7 +588,7 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             }
         }
         27 => {
-            if bits.len() < 94 {
+            if bits.bit_count() < 94 {
                 return None;
             }
             m.status = bits.small(40, 4).and_then(|v| u8::try_from(v).ok());
@@ -469,7 +601,13 @@ pub fn decode(payload: &str, fill: u8) -> Option<Message> {
             }
             m.sog_kn = bits.u(79, 6).filter(|v| *v != 63).map(|v| v as f64);
             m.cog_deg = bits.u(85, 9).filter(|v| *v != 511).map(|v| v as f64);
+            m.accuracy = bits.flag(38);
+            m.raim = bits.flag(39);
         }
+        6 => m.extra = Some(binary_message(&bits, 6, 72, destination_mmsi(&bits))?),
+        8 => m.extra = Some(binary_message(&bits, 8, 40, None)?),
+        12 => m.extra = Some(safety_text(&bits, 72, destination_mmsi(&bits))?),
+        14 => m.extra = Some(safety_text(&bits, 40, None)?),
         _ => return None,
     }
     Some(m)
@@ -522,6 +660,23 @@ pub fn ship_type_text(code: u8) -> &'static str {
         70..=79 => "Cargo",
         80..=89 => "Tanker",
         _ => "Other",
+    }
+}
+
+/// Human text of the type of position fixing device (EPFD).
+#[must_use]
+pub fn epfd_text(code: u8) -> &'static str {
+    match code {
+        1 => "GPS",
+        2 => "GLONASS",
+        3 => "GPS and GLONASS",
+        4 => "Loran-C",
+        5 => "Chayka",
+        6 => "Integrated navigation system",
+        7 => "Surveyed",
+        8 => "Galileo",
+        15 => "Internal GNSS",
+        _ => "Undefined",
     }
 }
 
@@ -694,6 +849,7 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+    use serde_json::{Value, json};
 
     /// A class A position report as gpsd documents it (MMSI 477553000, moored in Seattle).
     const GPSD: &str = "!AIVDM,1,1,,B,177KQJ5000G?tO`K>RA1wUbN0TKH,0*5C";
@@ -942,7 +1098,7 @@ mod tests {
     fn truncated_and_unused_messages_are_dropped() {
         assert!(decode("15", 0).is_none());
         let mut b = Vec::new();
-        push(&mut b, 8, 6); // binary broadcast: not used
+        push(&mut b, 7, 6); // acknowledgement: not used
         push(&mut b, 0, 2);
         push(&mut b, 123_456_789, 30);
         push(&mut b, 0, 40);
@@ -953,5 +1109,105 @@ mod tests {
         push(&mut b, 0, 30); // MMSI 0
         push(&mut b, 0, 130);
         assert!(decode_one(&sentences(&b, "", 60)[0]).is_none());
+    }
+
+    // Sentences from gpsd's test/sample.aivdm (BSD licensed, real traffic); the expected values
+    // are gpsd's own decoding (test/sample.aivdm.ju.chk), converted to metric units.
+
+    fn joined(lines: &[&str]) -> Message {
+        let mut fragments = Fragments::default();
+        for line in lines {
+            let s = parse_sentence(line).expect("sentence");
+            if let Some((payload, fill)) = fragments.push(s) {
+                return decode(&payload, fill).expect("message");
+            }
+        }
+        panic!("incomplete");
+    }
+
+    fn application(m: &Message) -> &Value {
+        match m.extra.as_ref() {
+            Some(Extra::Binary { app: Some(app), .. }) => &app.value,
+            other => panic!("no application data: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn addressed_safety_text() {
+        let m = joined(&[
+            "!AIVDM,1,1,,A,<02:oP0kKcv0@<51C5PB5@?BDPD?P:?2?EB7PDB16693P381>>5<PikP,0*37",
+        ]);
+        assert_eq!((m.msg_type, m.mmsi), (12, 2_275_200));
+        assert_eq!(
+            m.extra,
+            Some(Extra::Safety {
+                dest: Some(215_724_000),
+                text: "PLEASE REPORT TO JOBOURG TRAFFIC CHANNEL 13".into()
+            })
+        );
+    }
+
+    #[test]
+    fn broadcast_safety_text() {
+        let m = joined(&["!AIVDM,1,1,,A,>5?Per18=HB1U:1@E=B0m<L,2*51"]);
+        assert_eq!((m.msg_type, m.mmsi), (14, 351_809_000));
+        assert_eq!(
+            m.extra,
+            Some(Extra::Safety {
+                dest: None,
+                text: "RCVD YR TEST MSG".into()
+            })
+        );
+    }
+
+    #[test]
+    fn text_ends_at_the_first_terminator() {
+        let mut b = Vec::new();
+        push(&mut b, 14, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, 211_000_001, 30);
+        push(&mut b, 0, 2);
+        push_text(&mut b, "STOP@JUNK", 9);
+        let m = decode_one(&sentences(&b, "", 60)[0]).expect("message");
+        assert_eq!(
+            m.extra,
+            Some(Extra::Safety {
+                dest: None,
+                text: "STOP".into()
+            })
+        );
+    }
+
+    #[test]
+    fn persons_on_board() {
+        let m = joined(&["!AIVDM,1,1,,B,63KtJ`80b=Ch050M20,4*37"]);
+        assert_eq!(m.mmsi, 230_628_000);
+        assert_eq!(application(&m), &json!(929));
+    }
+
+    #[test]
+    fn inland_static_data() {
+        let m = joined(&["!AIVDM,1,1,,B,83aDChPj2d<dL<uM=hhhI?a@6HP0,0*40"]);
+        assert_eq!(m.mmsi, 244_650_946);
+        assert_eq!(
+            application(&m),
+            &json!({
+                "eni": "02103547", "length_m": 39, "beam_m": 5, "draught_m": 2.04,
+                "eri_type": 8010, "eri_type_text": "Motor freighter",
+                // Load status 1 is "loaded" in EU 2019/838 (gpsd prints "Unloaded").
+                "hazard": "No blue cones", "load": "Loaded"
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_binary_payload_stays_raw() {
+        // DAC 366, FI 56: gpsd shows its 256 data bits as hex.
+        let m =
+            joined(&["!AIVDM,1,1,,A,85Mwp`1Kf3aCnsNvBWLi=wQuNhA5t43N`5nCuI=p<IBfVqnMgPGs,0*47"]);
+        let Some(Extra::Binary { dac, fid, app, .. }) = m.extra else {
+            panic!("not binary");
+        };
+        assert_eq!((dac, fid, app), (366, 56, None));
     }
 }
