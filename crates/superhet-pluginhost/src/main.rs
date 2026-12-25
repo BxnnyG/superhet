@@ -14,6 +14,7 @@ use axum::extract::State;
 use axum::{Router, routing::get};
 use superhet_pluginhost::ctl::{self, Host, QueueSink};
 use superhet_pluginhost::inputs::BusInputs;
+use superhet_pluginhost::orphans;
 use superhet_pluginhost::outputs::BusOutputs;
 use superhet_pluginhost::registry::Registry;
 use superhet_pluginhost::store::InstanceStore;
@@ -102,6 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let host = host.clone();
                     async move { ctl::restore(&host).await }
                 }),
+                tokio::spawn(orphans::run(client.clone(), host.clone())),
                 tokio::spawn(ctl::publish_events(client.clone(), events)),
                 tokio::spawn(ctl::publish_state(client.clone(), supervisor.clone())),
                 tokio::spawn({
