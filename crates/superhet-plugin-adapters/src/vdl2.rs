@@ -125,9 +125,22 @@ pub fn parse_line(line: &str, all_frames: bool) -> Option<Value> {
     if let Some(freq) = vdl2.get("freq").and_then(Value::as_f64) {
         d.insert("freq_mhz".into(), json!(freq / 1e6));
     }
-    for (from, to) in [("sig_level", "level"), ("noise_level", "noise")] {
+    for (from, to) in [
+        ("sig_level", "level"),
+        ("noise_level", "noise"),
+        ("freq_skew", "freq_skew"),
+    ] {
         if let Some(v) = vdl2.get(from).and_then(Value::as_f64) {
             d.insert(to.into(), json!((v * 10.0).round() / 10.0));
+        }
+    }
+    for (from, to) in [
+        ("burst_len_octets", "burst_len_octets"),
+        ("hdr_bits_fixed", "hdr_bits_fixed"),
+        ("octets_corrected_by_fec", "fec_corrections"),
+    ] {
+        if let Some(v) = vdl2.get(from).and_then(Value::as_u64) {
+            d.insert(to.into(), json!(v));
         }
     }
     let src = avlc.get("src");
@@ -152,6 +165,28 @@ pub fn parse_line(line: &str, all_frames: bool) -> Option<Value> {
         && let Some(icao) = address(station)
     {
         d.insert("icao".into(), json!(icao));
+    }
+    // Where the aircraft is, airborne or on the ground (from the address bits).
+    if let Some(status) = [src, dst]
+        .into_iter()
+        .flatten()
+        .filter(|s| is_aircraft(Some(s)))
+        .find_map(|s| s.get("status").and_then(text))
+    {
+        d.insert("aircraft_status".into(), json!(status));
+    }
+    if let Some(cr) = avlc.get("cr").and_then(text) {
+        d.insert("cr".into(), json!(cr));
+    }
+    for key in ["rseq", "sseq"] {
+        if let Some(v) = avlc.get(key).and_then(Value::as_u64) {
+            d.insert(key.into(), json!(v));
+        }
+    }
+    for key in ["poll", "pf"] {
+        if avlc.get(key).and_then(Value::as_bool) == Some(true) {
+            d.insert(key.into(), json!(true));
+        }
     }
     if let Some(frame) = avlc.get("frame_type").and_then(text) {
         d.insert("frame".into(), json!(frame));
@@ -178,9 +213,9 @@ pub fn parse_line(line: &str, all_frames: bool) -> Option<Value> {
         if let Some(icao) = d.get("icao").and_then(Value::as_str) {
             summary = format!("{} {summary}", icao.to_ascii_uppercase());
         }
-    } else if avlc.get("xid").is_some() {
+    } else if let Some(xid) = avlc.get("xid") {
         kind = "xid";
-        summary.push_str("XID link management");
+        xid_fields(xid, &mut d, &mut summary);
     } else {
         kind = "frame";
         summary.push_str("AVLC frame");
@@ -191,6 +226,118 @@ pub fn parse_line(line: &str, all_frames: bool) -> Option<Value> {
     d.insert("kind".into(), json!(kind));
     d.insert("summary".into(), json!(truncate(&summary, 256)));
     Some(event("vdl2.message", d))
+}
+
+/// The parameters of an XID (link management) frame: what kind of exchange it is, the ground
+/// station's and the aircraft's positions, airports and frequencies. dumpvdl2 lists each
+/// parameter as `{"name": ..., "value": ...}`.
+fn xid_fields(xid: &Value, d: &mut Map<String, Value>, summary: &mut String) {
+    let kind = xid.get("type").and_then(text);
+    let descr = xid.get("type_descr").and_then(text);
+    let mut out = Map::new();
+    if let Some(kind) = &kind {
+        out.insert("type".into(), json!(kind));
+    }
+    if let Some(descr) = &descr {
+        out.insert("descr".into(), json!(descr));
+    }
+    let parameters = ["pub_params", "vdl_params"]
+        .into_iter()
+        .filter_map(|key| xid.get(key).and_then(Value::as_array))
+        .flatten();
+    for parameter in parameters {
+        let (Some(name), Some(value)) = (
+            parameter.get("name").and_then(Value::as_str),
+            parameter.get("value"),
+        ) else {
+            continue;
+        };
+        match name {
+            "dst_airport" | "airport_coverage" | "nearest_airport_id" => {
+                if let Some(v) = text(value) {
+                    out.insert(name.into(), json!(truncate(&v, 64)));
+                }
+            }
+            "gs_location" => {
+                if let Some(place) = position(value) {
+                    out.insert(name.into(), Value::Object(place));
+                }
+            }
+            "ac_location" => {
+                if let Some(mut place) = value.get("loc").and_then(position) {
+                    if let Some(alt) = value.get("alt").and_then(Value::as_i64) {
+                        place.insert("alt_ft".into(), json!(alt));
+                    }
+                    out.insert(name.into(), Value::Object(place));
+                }
+            }
+            "autotune_freq" => {
+                if let Some(mhz) = value.get("freq_mhz").and_then(Value::as_f64) {
+                    out.insert("autotune_mhz".into(), json!(mhz));
+                }
+            }
+            "freq_support_list" => {
+                let list: Vec<Value> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let mhz = entry.get("gs_freq")?.get("freq_mhz")?.as_f64()?;
+                        let station = entry.get("gs_addr").and_then(text);
+                        Some(match station {
+                            Some(gs) => json!({"gs": gs, "mhz": mhz}),
+                            None => json!({"mhz": mhz}),
+                        })
+                    })
+                    .take(32)
+                    .collect();
+                if !list.is_empty() {
+                    out.insert("frequencies".into(), json!(list));
+                }
+            }
+            "alternate_ground_stations" | "replacement_ground_stations" => {
+                let list: Vec<String> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(text)
+                    .take(32)
+                    .collect();
+                if !list.is_empty() {
+                    out.insert(name.into(), json!(list));
+                }
+            }
+            _ => {}
+        }
+    }
+    summary.push_str("XID ");
+    summary.push_str(
+        descr
+            .as_deref()
+            .or(kind.as_deref())
+            .unwrap_or("link management"),
+    );
+    if !out.is_empty() {
+        d.insert("xid".into(), Value::Object(out));
+    }
+    // Everything else (timers, window sizes) stays in the decoded content.
+    let raw = json!({ "xid": xid });
+    if raw.to_string().len() <= MAX_DECODED {
+        d.insert("decoded".into(), raw);
+    }
+}
+
+/// A `{"lat": .., "lon": ..}` object with plausible coordinates.
+fn position(value: &Value) -> Option<Map<String, Value>> {
+    let lat = value.get("lat")?.as_f64()?;
+    let lon = value.get("lon")?.as_f64()?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    let mut m = Map::new();
+    m.insert("lat".into(), json!(lat));
+    m.insert("lon".into(), json!(lon));
+    Some(m)
 }
 
 /// The ACARS block inside a VDL2 frame (libacars' field names).
@@ -206,12 +353,17 @@ fn acars_fields(acars: &Value, d: &mut Map<String, Value>, summary: &mut String)
         ("mode", "mode"),
         ("blk_id", "block_id"),
         ("msg_num", "msgno"),
+        ("msg_num_seq", "msgno_seq"),
         ("sublabel", "sublabel"),
         ("mfi", "mfi"),
+        ("reassembly", "reassembly"),
     ] {
         if let Some(v) = acars.get(from).and_then(text) {
             d.insert(to.into(), json!(v));
         }
+    }
+    if acars.get("more").and_then(Value::as_bool) == Some(true) {
+        d.insert("more".into(), json!(true));
     }
     if let Some(ack) = acars.get("ack").and_then(text) {
         d.insert("ack".into(), json!(ack));
@@ -234,7 +386,7 @@ fn acars_fields(acars: &Value, d: &mut Map<String, Value>, summary: &mut String)
         d.insert("text".into(), json!(body));
     }
     // ARINC 622 content (ADS-C, CPDLC) that libacars decoded.
-    const PLAIN: [&str; 14] = [
+    const PLAIN: [&str; 15] = [
         "err",
         "crc_ok",
         "more",
@@ -249,6 +401,7 @@ fn acars_fields(acars: &Value, d: &mut Map<String, Value>, summary: &mut String)
         "sublabel",
         "mfi",
         "msg_text",
+        "reassembly",
     ];
     if let Value::Object(map) = acars {
         let extra: Map<String, Value> = map
@@ -339,6 +492,67 @@ mod tests {
         assert_eq!(e["data"]["kind"], "x25");
         assert_eq!(e["data"]["decoded"]["clnp"]["cpdlc"]["msg"], "x");
         assert_eq!(e["data"]["summary"], "3C6444 X.25 data");
+    }
+
+    #[test]
+    fn radio_figures_and_air_ground_state_are_kept() {
+        let d = parse_line(ACARS, false).expect("event")["data"].clone();
+        assert_eq!(d["freq_skew"], 1.2);
+        assert_eq!(d["burst_len_octets"], 60);
+        assert_eq!(d["hdr_bits_fixed"], 0);
+        assert_eq!(d["fec_corrections"], 0);
+        assert_eq!(d["aircraft_status"], "Airborne");
+        assert_eq!(d["cr"], "Command");
+        assert_eq!(d["rseq"], 1);
+        assert_eq!(d["sseq"], 2);
+        assert!(d.get("poll").is_none() && d.get("more").is_none());
+        assert!(
+            d.get("decoded").is_none(),
+            "no plain field counts as decoded content"
+        );
+    }
+
+    #[test]
+    fn absent_radio_figures_add_no_field() {
+        let line = r#"{"vdl2":{"avlc":{"src":{"addr":"3C6444","type":"Aircraft"},"acars":{"label":"Q0","reassembly":"skipped","msg_num_seq":"A","more":true}}}}"#;
+        let d = parse_line(line, false).expect("event")["data"].clone();
+        for key in [
+            "freq_skew",
+            "burst_len_octets",
+            "fec_corrections",
+            "aircraft_status",
+            "cr",
+            "rseq",
+        ] {
+            assert!(d.get(key).is_none(), "{key}");
+        }
+        assert_eq!(d["reassembly"], "skipped");
+        assert_eq!(d["msgno_seq"], "A");
+        assert_eq!(d["more"], true);
+        assert!(d.get("decoded").is_none());
+    }
+
+    #[test]
+    fn xid_parameters_are_read() {
+        let line = r#"{"vdl2":{"freq":136975000,"avlc":{"src":{"addr":"10902A","type":"Ground station"},"dst":{"addr":"3C6444","type":"Aircraft"},"frame_type":"U","cmd":"XID","xid":{"err":false,"type":"GSIF","type_descr":"Ground Station Information Frame","pub_params":[{"name":"param_set_id","value":"8885:1993"}],"vdl_params":[{"name":"gs_location","value":{"lat":50.0,"lon":8.5}},{"name":"airport_coverage","value":"EDDF"},{"name":"nearest_airport_id","value":"EDDF"},{"name":"dst_airport","value":"EGLL"},{"name":"ac_location","value":{"loc":{"lat":50.1,"lon":8.6},"alt":35000}},{"name":"autotune_freq","value":{"freq_mhz":136.875}},{"name":"freq_support_list","value":[{"gs_addr":"10902A","gs_freq":{"freq_mhz":136.975}}]},{"name":"alternate_ground_stations","value":["10902B"]}]}}}}"#;
+        let d = parse_line(line, true).expect("event")["data"].clone();
+        assert_eq!(d["summary"], "XID Ground Station Information Frame");
+        assert_eq!(
+            d["xid"],
+            json!({
+                "type": "GSIF",
+                "descr": "Ground Station Information Frame",
+                "gs_location": {"lat": 50.0, "lon": 8.5},
+                "airport_coverage": "EDDF",
+                "nearest_airport_id": "EDDF",
+                "dst_airport": "EGLL",
+                "ac_location": {"lat": 50.1, "lon": 8.6, "alt_ft": 35000},
+                "autotune_mhz": 136.875,
+                "frequencies": [{"gs": "10902A", "mhz": 136.975}],
+                "alternate_ground_stations": ["10902B"],
+            })
+        );
+        assert_eq!(d["decoded"]["xid"]["vdl_params"][0]["name"], "gs_location");
     }
 
     #[test]

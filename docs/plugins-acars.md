@@ -24,7 +24,8 @@ Both read IQ from stdin, so they fit the process model unchanged. Alternatives (
   retuning the receiver, restart the decoder.**
 - **`acars.message` events**: `tail` (registration), `flight`, `label` and `block_id`,
   `direction` (`downlink`: aircraft to ground, `uplink`), `mode`, `msgno`, `text`, `end`
-  (last block of the message), `freq_mhz`, `level`, OOOI fields of the standard labels
+  (last block of the message), `freq_mhz`, `level`, `noise`, `errors_corrected`, `ack`,
+  `sublabel`, `mfi`, OOOI fields of the standard labels
   (`depa`, `dsta`, `eta`, `gtout`, `gtin`, `wloff`, `wlin`), `decoded` (ARINC 622 content, ADS-C
   and CPDLC, as libacars decodes it) and a `summary`. Messages without text (acknowledgements)
   are left out unless `include_empty` is set.
@@ -32,8 +33,19 @@ Both read IQ from stdin, so they fit the process model unchanged. Alternatives (
   (`src_addr`, `src_type`, `dst_addr`, `dst_type`: 24-bit addresses as six hex digits, the type
   says aircraft or ground station), `icao` (the aircraft's address, whichever side it is on),
   and for `acars` the same fields as above; `x25` carries libacars' decoding in `decoded`.
+  Also: `aircraft_status` (airborne or on the ground), `frame`, `cmd`, `cr`, `rseq`, `sseq`,
+  `poll` / `pf`, the radio figures `noise`, `freq_skew`, `burst_len_octets`, `hdr_bits_fixed`,
+  `fec_corrections`, and for ACARS `msgno_seq`, `more`, `reassembly`. An `xid` frame carries `xid`
+  (type, ground station and aircraft position, destination and nearest airport, airport coverage,
+  offered and autotune frequencies, alternate ground stations) with all parameters in `decoded`.
   Link management (`xid`, supervisory frames) is dropped unless `all_frames` is set, as are ACARS
   blocks that failed their CRC.
+- **What is shown.** The detail dialog lists all of the above in readable form. From ADS-C reports
+  (ARINC 622) it reads position, speed, track, heading, waypoints, wind and temperature; a
+  position (ADS-C, or an XID aircraft location) gives the row a map link. SNR is derived from level
+  and noise and marked so. Label names cover the labels common to all airlines (sources in
+  `web/src/datalink/labels.ts`); an airline may use a label differently. VDL2 has no OOOI times:
+  dumpvdl2 does not extract them.
 - **Message list.** In the output dock of the receiver (pick **ACARS** or **VDL2** in the
   **Digital** select): newest first, aircraft (registration, else ICAO address), flight and label,
   the text on one line; the Decoders tab shows the same rows with all fields in the detail dialog
@@ -72,7 +84,8 @@ common signalling channel and always active near airports; Europe also 136.725, 
   another. Several channels of one band share one receiver.
 - **The events are what the tools print.** Fields can differ between acarsdec and dumpvdl2 versions;
   the adapter reads the keys of acarsdec 4.7 and dumpvdl2 2.7 and ignores what it does not know.
-  The decoded ARINC 622 / X.25 tree is passed on as it is, not interpreted.
+  The decoded ARINC 622 / X.25 tree is passed on as it is; the web UI reads only the ADS-C
+  figures from it (CPDLC and ATN content stays as decoded JSON).
 - **Bookmarks** save and restore both modes (migration 0021).
 - **Aircraft messages are third-party data** (see below). Do not feed them anywhere public.
 

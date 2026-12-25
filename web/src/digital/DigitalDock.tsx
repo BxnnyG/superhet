@@ -21,6 +21,9 @@ import { DSD_CALL_END, DSD_PLUGIN_ID, sourceLabel, type DsdStatus } from "../dsd
 import { useDsdStatus } from "../dsd/useDsdStatus";
 import { M17_CALL_END, M17_PLUGIN_ID, type M17Status } from "../m17/model";
 import { TetraNow } from "../tetra/TetraNow";
+import { TetraDetails, TetraViewTabs, type TetraTuning, type TetraView } from "../tetra/TetraViews";
+import { tuneBlockReason } from "../tetra/tune";
+import type { DeviceState } from "../spectrum/api";
 import {
   TETRA_CALL_END,
   TETRA_PLUGIN_ID,
@@ -80,6 +83,8 @@ interface Props {
   createEvents?: (device: string) => DecoderEventStore;
   /** The ADS-B picture, so a datalink message can show the aircraft it is about on the map. */
   adsb?: AdsbStore;
+  /** Tuning the selected receiver from a decoder's panel (TETRA neighbour cells). */
+  tune?: { device: DeviceState | null; onTune: (freqHz: number) => void };
 }
 
 /**
@@ -93,7 +98,15 @@ interface Props {
  * device, whichever receiver they have selected, with no start / stop / settings. The voice
  * itself plays through the normal audio mix.
  */
-export function DigitalDock({ plugins, device, vfos, selectedId, createEvents, adsb }: Props) {
+export function DigitalDock({
+  plugins,
+  device,
+  vfos,
+  selectedId,
+  createEvents,
+  adsb,
+  tune,
+}: Props) {
   const perms = usePermissions();
   const snap = useSyncExternalStore(plugins.subscribe, plugins.getSnapshot);
   useLeaveDigitalOnAnalog(plugins, device, vfos, perms.canUsePlugins ? snap.instances : []);
@@ -122,6 +135,7 @@ export function DigitalDock({ plugins, device, vfos, selectedId, createEvents, a
       device={device}
       createEvents={createEvents}
       adsb={adsb}
+      tune={tune}
     />
   );
 }
@@ -160,6 +174,7 @@ interface PanelProps {
   device: string;
   createEvents: Props["createEvents"];
   adsb: Props["adsb"];
+  tune: Props["tune"];
 }
 
 function DockPanel({
@@ -173,7 +188,9 @@ function DockPanel({
   device,
   createEvents,
   adsb,
+  tune,
 }: PanelProps) {
+  const perms = usePermissions();
   const [open, setOpenState] = useState(readOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -236,7 +253,12 @@ function DockPanel({
     <section
       aria-label={`${mode.label} decoder output`}
       data-testid="digital-dock"
-      className="flex max-h-[46%] min-h-0 shrink-0 flex-col border-t border-border bg-surface-1"
+      className={cn(
+        "flex min-h-0 shrink-0 flex-col border-t border-border bg-surface-1",
+        // TETRA's tables need the room. `overflow-hidden`: a tall banner must never paint over
+        // the bars below the dock.
+        mode.pluginId === TETRA_PLUGIN_ID ? "max-h-[62%] overflow-hidden" : "max-h-[46%]",
+      )}
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
         <PlainButton
@@ -342,7 +364,13 @@ function DockPanel({
         </div>
       )}
       {open && (
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col",
+            // TETRA scrolls as a whole: on a phone the banners alone would fill the dock.
+            mode.pluginId === TETRA_PLUGIN_ID && "overflow-y-auto",
+          )}
+        >
           {!readOnly && settingsOpen && (
             <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-3">
               <InstanceSettings instance={instance} store={plugins} />
@@ -362,6 +390,15 @@ function DockPanel({
             drm={mode.pluginId === DRM_PLUGIN_ID ? drm : null}
             tetra={mode.pluginId === TETRA_PLUGIN_ID ? tetra : null}
             adsb={adsb}
+            tetraTuning={
+              mode.pluginId === TETRA_PLUGIN_ID && !readOnly && vfo !== null && tune !== undefined
+                ? {
+                    freqHz: vfo.freqHz,
+                    blocked: (hz) => tuneBlockReason(perms, vfo, tune.device, hz),
+                    onTune: tune.onTune,
+                  }
+                : null
+            }
           />
         </div>
       )}
@@ -402,6 +439,7 @@ function Output({
   drm,
   tetra,
   adsb,
+  tetraTuning,
 }: {
   mode: DigitalMode;
   instance: PluginInstance;
@@ -421,6 +459,8 @@ function Output({
   tetra: { status: TetraStatus; stale: boolean } | null;
   /** ACARS / VDL2: the ADS-B picture the messages are linked to. */
   adsb: AdsbStore | undefined;
+  /** TETRA only: tuning to a neighbour cell; null when the viewer has no receiver to tune. */
+  tetraTuning: TetraTuning | null;
 }) {
   // A private event store for the panel: history of this plugin plus the live feed.
   const store = useMemo(
@@ -453,6 +493,7 @@ function Output({
     .slice(0, MAX_ROWS);
   const [h1, h2, h3] = COLUMNS[mode.id];
   const [view, setView] = useState<"list" | "map">("list");
+  const [tetraView, setTetraView] = useState<TetraView>("log");
   const hasMap = mode.id === "aprs" || mode.id === "ais";
   // Datalink messages that name an aircraft the ADS-B decoder currently sees get a button.
   const linkable = mode.id === "acars" || mode.id === "vdl2";
@@ -472,7 +513,12 @@ function Output({
   const healthy = readOnly ? instance.state === "running" : verdictTone === "success";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col border-t border-border">
+    <div
+      className={cn(
+        "flex flex-col border-t border-border",
+        tetra === null ? "min-h-0 flex-1" : "shrink-0",
+      )}
+    >
       {problem !== null && (
         <Alert tone={verdictTone === "danger" ? "danger" : "warn"}>
           <p>{problem}</p>
@@ -493,6 +539,7 @@ function Output({
           status={tetra.status}
           stale={tetra.stale}
           running={instance.state === "running" && verdictTone === "success"}
+          compact={tetraView !== "log"}
         />
       )}
       {drm !== null && (
@@ -523,7 +570,17 @@ function Output({
           />
         </div>
       )}
-      {hasMap && view === "map" && rows.length > 0 ? (
+      {tetra !== null && (
+        <TetraViewTabs status={tetra.status} value={tetraView} onChange={setTetraView} />
+      )}
+      {tetra !== null && tetraView !== "log" ? (
+        <TetraDetails
+          view={tetraView}
+          status={tetra.status}
+          stale={tetra.stale}
+          tuning={tetraTuning}
+        />
+      ) : hasMap && view === "map" && rows.length > 0 ? (
         <Suspense
           fallback={
             <p role="status" className="px-4 py-3 text-sm text-fg-muted">

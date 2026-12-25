@@ -18,6 +18,8 @@ interface Props {
   stale: boolean;
   /** The decoder is running and gets input; false shows "waiting" instead of "searching". */
   running: boolean;
+  /** Leave out the codec notice: another view needs the room (the dock's header still says it). */
+  compact?: boolean;
 }
 
 /** Milliseconds a call has been on the air, ticking while it is. */
@@ -83,7 +85,7 @@ export function NeedsCodec({ status }: { status: TetraStatus }) {
  * group, traffic channel, encryption, clock) and the last call. Explains what to install while the
  * decoder or the ETSI codec is missing.
  */
-export function TetraNow({ status, stale, running }: Props) {
+export function TetraNow({ status, stale, running, compact = false }: Props) {
   // Direct mode does not need tetra-rx, so what it receives is shown without it.
   const direct =
     status.dmoSync || status.presence !== null || status.now.some((c) => c.dmo !== null);
@@ -102,7 +104,7 @@ export function TetraNow({ status, stale, running }: Props) {
   }
   const calls = stale ? [] : status.now;
   const codecMissing =
-    !stale && (status.codec.state === "missing" || status.codec.state === "failed");
+    !compact && !stale && (status.codec.state === "missing" || status.codec.state === "failed");
   const cell = status.cell;
   const encryption = cell === null ? null : cellEncryptionLabel(cell);
   return (

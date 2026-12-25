@@ -14,19 +14,7 @@ export const VDL2_MESSAGE = "vdl2.message";
 export const isDatalinkKind = (kind: string): boolean =>
   kind === ACARS_MESSAGE || kind === VDL2_MESSAGE;
 
-/** What the label of an ACARS message says, for the labels that are the same everywhere. */
-const LABELS: Record<string, string> = {
-  Q0: "Link test",
-  SA: "Media advisory",
-  H1: "Message to or from a terminal",
-  "5Z": "Airline designated downlink",
-  "5U": "Weather request",
-  _d: "Demand mode response",
-};
-
-export function labelText(label: string | null): string | null {
-  return label === null ? null : (LABELS[label] ?? null);
-}
+export { labelText } from "./labels";
 
 /** Which aircraft a message is about: the 24-bit address (VDL2) and/or the registration. */
 export interface AircraftRef {

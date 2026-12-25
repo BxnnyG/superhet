@@ -382,7 +382,7 @@ describe("Now (TETRA)", () => {
 describe("TETRA in the output dock", () => {
   const flush = () => act(() => new Promise<void>((r) => setTimeout(r, 0)));
 
-  async function setup(events: DecoderEvent[]) {
+  async function setup(events: DecoderEvent[], tune?: Parameters<typeof DigitalDock>[0]["tune"]) {
     const fake = fakePluginApi(
       [tetraManifest],
       [instance({ id: "i-1", plugin_id: TETRA_ID, vfo: 1, config: null })],
@@ -404,6 +404,7 @@ describe("TETRA in the output dock", () => {
         vfos={[vfo(1, { freqHz: 392_012_500 })]}
         selectedId={1}
         createEvents={() => events$}
+        tune={tune}
       />,
     );
     store.start();
@@ -449,6 +450,20 @@ describe("TETRA in the output dock", () => {
     );
     expect(within(dock).queryByText("needs tetra-rx")).toBeNull();
     expect(screen.getByTestId("dock-empty")).toHaveTextContent("Listening");
+    store.stop();
+  });
+
+  it("switches to the neighbour view and tunes the selected receiver from it", async () => {
+    polled = { status: doc({ neighbours: [{ dl_hz: 392_037_500, la: 2 }] }), stale: false };
+    const onTune = vi.fn();
+    const store = await setup([], { device: null, onTune });
+    const dock = screen.getByTestId("digital-dock");
+    act(() => within(dock).getByRole("radio", { name: "Neighbours 1" }).click());
+    expect(screen.queryByTestId("dock-empty")).toBeNull();
+    act(() => within(dock).getByRole("button", { name: "Tune to 392.0375 MHz" }).click());
+    expect(onTune).toHaveBeenCalledWith(392_037_500);
+    act(() => within(dock).getByRole("radio", { name: "Log" }).click());
+    expect(screen.getByTestId("dock-empty")).toBeInTheDocument();
     store.stop();
   });
 
@@ -517,7 +532,13 @@ describe("TETRA direct mode", () => {
     });
     expect(status.dmoSync).toBe(true);
     expect(status.tool.state).toBe("unused");
-    expect(status.presence).toEqual({ via: "gateway", address: 42, state: "free" });
+    expect(status.presence).toEqual({
+      via: "gateway",
+      address: 42,
+      state: "free",
+      mcc: null,
+      mnc: null,
+    });
   });
 
   it("shows a direct mode call and its repeater, also without tetra-rx", () => {

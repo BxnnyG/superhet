@@ -181,6 +181,18 @@ impl Call {
     }
 }
 
+/// "A" or "B": the two channels of the frequency efficient mode.
+#[must_use]
+pub fn channel_name(channel_b: bool) -> &'static str {
+    if channel_b { "B" } else { "A" }
+}
+
+/// The amplitude of a burst as dB relative to full scale; `None` while unknown.
+#[must_use]
+pub fn level_dbfs(level: f32) -> Option<i32> {
+    (level.is_finite() && level > 0.0).then(|| (20.0 * level.log10()).round() as i32)
+}
+
 fn remember(end: &mut Vec<Address>, address: Address) {
     if !end.contains(&address) && end.len() < 8 {
         end.push(address);
@@ -650,6 +662,11 @@ impl Tracker {
             for call in &self.active {
                 let mut data = call.describe();
                 data.insert("started_unix_ms".into(), json!(call.started_unix_ms));
+                // Status only: the level moves with every burst.
+                data.insert("channel".into(), json!(channel_name(call.channel_b)));
+                if let Some(level) = level_dbfs(call.level) {
+                    data.insert("level_dbfs".into(), json!(level));
+                }
                 if self.mute_encrypted && call.encrypted() {
                     data.insert("muted".into(), json!(true));
                 }
@@ -722,6 +739,17 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channel_and_level_are_named() {
+        assert_eq!(
+            (super::channel_name(false), super::channel_name(true)),
+            ("A", "B")
+        );
+        assert_eq!(super::level_dbfs(0.5), Some(-6));
+        assert_eq!(super::level_dbfs(0.0), None);
+        assert_eq!(super::level_dbfs(f32::NAN), None);
+    }
+
     use super::*;
 
     const A: Address = Address::Ssi(100);

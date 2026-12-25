@@ -1,0 +1,129 @@
+[
+  {
+    "data": {
+      "cc": 1,
+      "dl_hz": 392012500,
+      "encrypted_traffic_seen": false,
+      "encryption": "none",
+      "la": 1,
+      "mcc": 262,
+      "mnc": 42,
+      "ul_hz": 382012500
+    },
+    "type": "tetra.cell",
+    "v": 1
+  },
+  {
+    "data": {
+      "cc": 1,
+      "dl_hz": 392012500,
+      "encrypted_traffic_seen": false,
+      "encryption": "none",
+      "la": 1,
+      "mcc": 262,
+      "mnc": 42,
+      "services": [
+        "system-wide-services",
+        "voice",
+        "air-interface-encryption"
+      ],
+      "ul_hz": 382012500
+    },
+    "type": "tetra.cell",
+    "v": 1
+  },
+  {
+    "data": {
+      "cc": 1,
+      "cck_id": 3,
+      "dl_hz": 392012500,
+      "encrypted_traffic_seen": false,
+      "encryption": "none",
+      "la": 1,
+      "mcc": 262,
+      "mnc": 42,
+      "services": [
+        "system-wide-services",
+        "voice",
+        "air-interface-encryption"
+      ],
+      "ul_hz": 382012500
+    },
+    "type": "tetra.cell",
+    "v": 1
+  },
+  {
+    "data": {
+      "cell_id": 4,
+      "dl_hz": 392037500,
+      "la": 2,
+      "mcc": 262,
+      "mnc": 42
+    },
+    "type": "tetra.neighbour",
+    "v": 1
+  },
+  {
+    "data": {
+      "dl_hz": 394012500,
+      "la": 5,
+      "mcc": 262,
+      "mnc": 42,
+      "ul_hz": 384012500
+    },
+    "type": "tetra.neighbour",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000002300-88",
+      "call_type": "group",
+      "cid": 88,
+      "dst": 9001,
+      "duplex": false,
+      "encrypted": false,
+      "priority": 15,
+      "src": 2630001,
+      "usage": 6
+    },
+    "type": "tetra.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "dst": 9001,
+      "info": "CPTI:1 CalledSSI:9001 CallingSSI:2630002 CallingEXT:0  UserData4: len:96 protoid:0A(LIP) LIP:[SHORT LOCATION REPORT: lat:52.500000N lon:13.400000E error<20m speed: 4.0km/h heading:N]",
+      "lat": 52.5,
+      "lon": 13.4,
+      "protocol": "0A(LIP)",
+      "speed_kmh": 4.0,
+      "src": 2630002
+    },
+    "type": "tetra.sds",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 60,
+      "call": "1700000002300-88",
+      "call_type": "group",
+      "carrier_hz": 392012500,
+      "cid": 88,
+      "detail": "Call time-out",
+      "dst": 9001,
+      "duplex": false,
+      "duration_ms": 500,
+      "encrypted": false,
+      "priority": 15,
+      "reason": "release",
+      "slots": [
+        2
+      ],
+      "src": 2630001,
+      "usage": 6,
+      "voice_ms": 60
+    },
+    "type": "tetra.call.end",
+    "v": 1
+  }
+]

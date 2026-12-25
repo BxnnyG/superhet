@@ -37,6 +37,7 @@ import {
   TETRA_STATUS,
   cellEncryptionLabel,
   cellLabel,
+  callFacts as tetraCallFacts,
   channelLabel as tetraChannel,
   formatDuration as tetraDuration,
   parseRoute as tetraRoute,
@@ -59,6 +60,15 @@ import {
   labelText,
   type AircraftRef,
 } from "../datalink/model";
+import {
+  adscFields,
+  adscPosition,
+  frameFields,
+  messageFields,
+  radioFields,
+  xidFields,
+  xidPosition,
+} from "../datalink/fields";
 import type { BadgeTone } from "../ui";
 import {
   M17_CALL_END,
@@ -757,6 +767,7 @@ function tetraCall(e: DecoderEvent, d: Rec): EventView | null {
   put(fields, "Traffic channel", call.usage);
   put(fields, "Call identifier", call.cid);
   put(fields, "Encryption", call.encrypted ? "encrypted" : "clear");
+  for (const [label, value] of tetraCallFacts(call)) put(fields, label, value);
   if (ended) {
     put(fields, "Duration", call.durationMs === null ? null : tetraDuration(call.durationMs));
     put(fields, "Voice on air", call.voiceMs === null ? null : tetraDuration(call.voiceMs));
@@ -794,6 +805,11 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
       put(fields, "To (SSI)", num(d.dst), true);
       put(fields, "Protocol", str(d.protocol), true);
       put(fields, "Text", text);
+      const lat = num(d.lat);
+      const lon = num(d.lon);
+      const position = lat === null || lon === null ? null : `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+      put(fields, "Position", position, true);
+      put(fields, "Speed (km/h)", num(d.speed_kmh));
       put(fields, "Decoder description", str(d.info), true);
       const route = tetraRoute(d);
       put(fields, "Direct mode", route === null ? null : tetraRouteLabel(route));
@@ -803,7 +819,7 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
         title: "TETRA short data message",
         headline: `${num(d.src) ?? "?"} → ${num(d.dst) ?? "—"}`,
         tags: str(d.protocol) === null ? [] : [String(d.protocol)],
-        detail: text,
+        detail: text ?? position,
         fields,
         link: null,
         mono: true,
@@ -839,6 +855,9 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
       put(fields, "Colour code", cell.cc);
       put(fields, "Location area", cell.la);
       put(fields, "Services", cell.services.join(", "));
+      put(fields, "Uplink (MHz)", cell.ulHz === null ? null : formatMhz(cell.ulHz), true);
+      put(fields, "Encryption modes seen", cell.encryptionModes.join(", "));
+      put(fields, "CCK identifier", cell.cckId);
       return {
         label: "TETRA cell",
         tone: cell.encryption === "air-interface" ? "warn" : "neutral",
@@ -859,6 +878,8 @@ function tetra(e: DecoderEvent, d: Rec): EventView | null {
       put(fields, "Downlink (MHz)", formatMhz(n.dlHz), true);
       put(fields, "MCC / MNC", n.mcc === null || n.mnc === null ? null : `${n.mcc}/${n.mnc}`, true);
       put(fields, "Location area", n.la);
+      put(fields, "Uplink (MHz)", n.ulHz === null ? null : formatMhz(n.ulHz), true);
+      put(fields, "Cell number", n.cellId);
       return {
         label: "TETRA neighbour",
         tone: "neutral",
@@ -1004,12 +1025,8 @@ function acars(d: Rec): EventView {
   put(fields, "Frequency", mhz(d.freq_mhz));
   put(fields, "Level", num(d.level) === null ? null : `${num(d.level)} dB`);
   put(fields, "Message no.", str(d.msgno), true);
-  put(
-    fields,
-    "From / to",
-    str(d.depa) || str(d.dsta) ? `${str(d.depa) ?? "?"} → ${str(d.dsta) ?? "?"}` : null,
-    true,
-  );
+  fields.push(...messageFields(d), ...radioFields(d), ...adscFields(d));
+  const position = adscPosition(d);
   put(fields, "Text", text);
   const decoded = decodedJson(d);
   put(fields, "Decoded content", decoded, true);
@@ -1025,7 +1042,7 @@ function acars(d: Rec): EventView {
     ],
     detail: text === null ? (meaning ?? null) : oneLine(text),
     fields,
-    link: null,
+    link: position === null ? null : mapLink(position.lat, position.lon),
     mono: true,
     raw: rawJson(d),
     aircraft: aircraftRef(d),
@@ -1071,6 +1088,14 @@ function vdl2(d: Rec): EventView {
   put(fields, "Frequency", mhz(d.freq_mhz));
   put(fields, "Level", num(d.level) === null ? null : `${num(d.level)} dB`);
   put(fields, "Message no.", str(d.msgno), true);
+  fields.push(
+    ...frameFields(d),
+    ...messageFields(d),
+    ...radioFields(d),
+    ...xidFields(d),
+    ...adscFields(d),
+  );
+  const position = adscPosition(d) ?? xidPosition(d);
   put(fields, "Text", text);
   put(fields, "Decoded content", decodedJson(d), true);
   return {
@@ -1084,7 +1109,7 @@ function vdl2(d: Rec): EventView {
     ],
     detail: text === null ? (kind === "acars" ? null : (str(d.summary) ?? null)) : oneLine(text),
     fields,
-    link: null,
+    link: position === null ? null : mapLink(position.lat, position.lon),
     mono: true,
     raw: rawJson(d),
     aircraft: aircraftRef(d),
