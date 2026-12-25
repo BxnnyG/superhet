@@ -1,6 +1,8 @@
 // Audio output: one AudioContext, one AudioWorklet mixer, one Opus decoder per VFO.
 // Everything per-frame stays off React; the controller reads `debug()` at a low rate.
 
+import { isGone } from "../stale/chunkError";
+import { staleStore } from "../stale/store";
 import { AUDIO_SAMPLE_RATE, type AudioFrame } from "./frame";
 import { estimateLatency, transitMs } from "./gain";
 import { DEFAULT_TARGET_MS, type JitterStats } from "./jitter";
@@ -49,6 +51,17 @@ interface Stream {
 
 const TRANSIT_EMA = 0.05;
 
+/** Load the worklet module; after an update the old file is gone and that needs saying. */
+async function addWorklet(ctx: AudioContext, url: string): Promise<void> {
+  try {
+    await ctx.audioWorklet.addModule(url);
+  } catch (e) {
+    if (!(await isGone(url))) throw e;
+    staleStore.chunkMissing();
+    throw new Error("Superhet was updated; reload the page to play audio.", { cause: e });
+  }
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
@@ -86,7 +99,7 @@ export class AudioEngine {
     try {
       await ctx.resume();
       const { default: url } = await import("./worklet.ts?worker&url");
-      await ctx.audioWorklet.addModule(url);
+      await addWorklet(ctx, url);
       const node = new AudioWorkletNode(ctx, WORKLET_NAME, {
         numberOfInputs: 0,
         numberOfOutputs: 1,

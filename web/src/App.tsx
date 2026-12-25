@@ -16,6 +16,7 @@ import { useReceiver } from "./shell/useReceiver";
 import { useShortcuts, type ShortcutContext } from "./shell/useShortcuts";
 import { saveAllReplays } from "./recordings/saveAll";
 import { VfoTabs } from "./shell/VfoTabs";
+import { ChunkBoundary } from "./stale/ChunkBoundary";
 import { SpectrumView } from "./spectrum/SpectrumView";
 import { Toaster } from "./ui";
 import { useTheme } from "./ui/theme";
@@ -119,20 +120,26 @@ export function App({ device = "dev0" }: Props) {
               />
             </div>
           </div>
-          <DigitalDock
-            plugins={r.plugins}
-            device={r.device}
-            vfos={r.vfoSnap.vfos}
-            selectedId={r.selected?.id ?? null}
-            adsb={r.adsb}
-          />
+          <ChunkBoundary>
+            <DigitalDock
+              plugins={r.plugins}
+              device={r.device}
+              vfos={r.vfoSnap.vfos}
+              selectedId={r.selected?.id ?? null}
+              adsb={r.adsb}
+            />
+          </ChunkBoundary>
         </main>
         <Inspector r={r} inspector={inspector} />
       </div>
       <StatusBar audio={r.audio} metrics={r.metrics} />
       {/* Last in the column: on phones the tab bar is the bottom edge, above the home indicator. */}
       <MobileTabBar inspector={inspector} hasPanels={panelsShown} />
-      {adsbOpen && <AdsbView r={r} />}
+      {adsbOpen && (
+        <ChunkBoundary>
+          <AdsbView r={r} />
+        </ChunkBoundary>
+      )}
       <BookmarkEditorHost store={r.bookmarks} />
       {paletteOpen && (
         <PaletteHost r={r} inspector={inspector} shortcutCtx={shortcutCtx} onClose={closePalette} />

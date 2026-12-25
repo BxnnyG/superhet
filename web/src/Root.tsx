@@ -4,6 +4,7 @@ import { AuthLayout } from "./auth/AuthLayout";
 import { usePermissions } from "./auth/context";
 import { DevicesProvider } from "./devices/DevicesProvider";
 import { adminSectionOf, navigate, usePath } from "./router";
+import { ChunkBoundary } from "./stale/ChunkBoundary";
 import { Button } from "./ui";
 
 // The console is a separate chunk: most visitors never open it.
@@ -27,16 +28,18 @@ export function Root() {
     );
   }
   return (
-    <Suspense
-      fallback={
-        <AuthLayout title="Superhet">
-          <p role="status" className="text-sm text-fg-muted">
-            Loading the console…
-          </p>
-        </AuthLayout>
-      }
-    >
-      <AdminConsole section={section} />
-    </Suspense>
+    <ChunkBoundary>
+      <Suspense
+        fallback={
+          <AuthLayout title="Superhet">
+            <p role="status" className="text-sm text-fg-muted">
+              Loading the console…
+            </p>
+          </AuthLayout>
+        }
+      >
+        <AdminConsole section={section} />
+      </Suspense>
+    </ChunkBoundary>
   );
 }

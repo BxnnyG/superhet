@@ -17,6 +17,14 @@ The identity is baked in at image build time (`SUPERHET_VERSION`, `SUPERHET_GIT_
 `SUPERHET_BUILD_DATE`, `SUPERHET_BUILD_KIND` Docker build args). A local `cargo build` reports
 `<crate version>+dev`.
 
+## Open tabs after an update
+
+A tab keeps the web UI it was loaded with. It asks `/api/v1/version` when it starts, when an
+event socket reconnects and when the tab becomes visible again (at most once a minute for the
+latter). If the server runs another version, every user sees a dismissible notice with a
+**Reload** button; the page never reloads on its own, so recording and listening go on. A part of
+the UI (or the audio worklet) that the new server no longer has leads to the same notice.
+
 ## Update check
 
 **Privacy:** when enabled, the api contacts `api.github.com` (the release list of the Superhet
