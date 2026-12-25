@@ -96,8 +96,37 @@ plugin). The decoded state is published as JSON on core NATS (lossy, like audio)
   reliability (with fading memory), and a combined word that passes the block check counts as one
   PI reception. A PI is shown after two receptions out of a small candidate table, so a false
   block neither delays nor replaces the right one. Block sync is kept up to 30 failed blocks out
-  of 40 so weak stations keep delivering. Group types 0A/0B (PS, TA, M/S) and 2A/2B (RadioText) are decoded, PI/PTY/TP from every
-  group. Clock time, alternative frequencies and the other groups are not decoded yet.
+  of 40 so weak stations keep delivering. Group types 0A/0B (PS, TA, M/S, DI), 2A/2B (RadioText)
+  and 15B (TA, M/S, DI) feed the basic state, PI/PTY/TP come from every group.
+
+### Extended state (`rds_detail`)
+
+A second, optional message type on the same subject and socket carries everything else. The basic
+`rds` message is unchanged, so older clients ignore the new type and older daemons simply do not
+send it.
+
+`{"v":1,"type":"rds_detail","vfo":3,"ecc":"E0","language":8,"clock":{"unix_s":1798193700,"offset_min":60},"af":[{"tuned_khz":98400,"method_b":false,"entries":[{"khz":89100}]}],"blocks":{"good":930,"bad":9,"corrected":5}}`
+
+| Field | Source | Content |
+|---|---|---|
+| `di` | 0A/0B, 15B | `stereo`, `artificial_head`, `compressed`, `dynamic_pty` |
+| `ecc`, `language` | 1A variants 0 and 3 | extended country code (hex), language code. The country is derived only from ECC and PI together |
+| `pin` | 1A/1B | programme item number: `day`, `hour`, `minute` |
+| `ptyn` | 10A | programme type name |
+| `clock` | 4A | `unix_s` (UTC) and `offset_min` |
+| `af` | 0A | alternative frequencies per transmitter, method A or B (`regional` marks variants) |
+| `eon` | 14A/14B | other networks: `pi`, `ps`, `pty`, `tp`, `ta`, `pin`, `linkage`, `af_khz`, `mapped_khz` |
+| `rt_plus` | 3A + the registered group | RadioText Plus tags with their text, `running` |
+| `oda` | 3A | registered open data applications (`group`, `aid`) |
+| `groups`, `blocks` | all | groups per type; good, failed and corrected blocks since tuning |
+
+- All fields are optional; unknown fields are ignored. Limit 16 KiB. It is the complete extended
+  state, published on change and about every 2 s while the block sync holds. An empty `rds`
+  message clears it too.
+- Confirmation: single values are taken from an error-free group at once, a corrected or changed
+  value needs a second reception. List entries (frequencies, other networks, applications) always
+  need two receptions. A clock time that does not follow the previous one needs a successor.
+- TMC and other application payloads are not decoded; only their registration is listed.
 - Messages are limited to 2048 bytes; the API discards messages that are malformed, have another
   `v`/`type`, or whose `vfo` differs from the subject.
 

@@ -45,6 +45,8 @@ const BITRATE_WFM: i32 = 64_000;
 const BITRATE_WFM_STEREO: i32 = 96_000;
 /// An unchanged non-empty RDS state is repeated this often, so late subscribers catch up.
 const RDS_REPEAT: Duration = Duration::from_secs(1);
+/// How often the extended RDS state (with its statistics) is repeated while data arrives.
+const RDS_DETAIL_REPEAT: Duration = Duration::from_secs(2);
 /// An unchanged non-empty tone state is repeated this often, so late subscribers catch up.
 const TONES_REPEAT: Duration = Duration::from_secs(1);
 /// Opus bitrate for NFM and AM in bits per second.
@@ -241,6 +243,8 @@ struct Slot {
     /// Last published RDS state `(revision, synced)`; the 1 s repeat timer.
     rds_seen: (u64, bool),
     rds_at: Instant,
+    rds_detail_seen: u64,
+    rds_detail_at: Instant,
     /// Block error rate over the last seconds.
     rds_quality: RdsQuality,
     /// A non-empty RDS state was published and has not been cleared since.
@@ -280,6 +284,8 @@ impl Slot {
             stereo_locked: false,
             rds_seen: (0, false),
             rds_at: Instant::now(),
+            rds_detail_seen: 0,
+            rds_detail_at: Instant::now(),
             rds_quality: RdsQuality::default(),
             rds_active: false,
             rds_clear: false,
@@ -393,6 +399,7 @@ impl Slot {
                 Ok(channel) => {
                     self.rds_clear |= self.rds_active;
                     self.rds_seen = (0, false);
+                    self.rds_detail_seen = 0;
                     self.rds_quality.clear();
                     self.tones_clear |= self.tones_active;
                     self.tones_seen = (None, 0);
@@ -494,6 +501,28 @@ impl Slot {
         rds_sink(id, message.encode());
     }
 
+    /// Publish the extended RDS state when it changed, and repeat it every few seconds while the
+    /// block sync holds. An empty basic state clears it at the consumers.
+    fn publish_rds_detail(&mut self, rds_sink: &mut impl FnMut(u32, Vec<u8>)) {
+        let Some(channel) = self.channel.as_ref() else {
+            return;
+        };
+        let revision = channel.rds_details_revision();
+        let due = channel.rds_synced() && self.rds_detail_at.elapsed() >= RDS_DETAIL_REPEAT;
+        if revision == self.rds_detail_seen && !due {
+            return;
+        }
+        let Some(details) = channel.rds_details() else {
+            return;
+        };
+        self.rds_detail_seen = revision;
+        self.rds_detail_at = Instant::now();
+        rds_sink(
+            self.vfo.id,
+            crate::rds_detail::message(self.vfo.id, details).encode(),
+        );
+    }
+
     /// Publish the tone state when it changed, and repeat a non-empty one every second.
     fn publish_tones(&mut self, tones_sink: &mut impl FnMut(u32, Vec<u8>)) {
         let id = self.vfo.id;
@@ -548,6 +577,7 @@ impl Slot {
             self.feed_taps(&mut *taps.sink);
         }
         self.publish_rds(&mut sinks.rds);
+        self.publish_rds_detail(&mut sinks.rds);
         self.publish_tones(&mut sinks.tones);
     }
 
@@ -758,6 +788,7 @@ mod tests {
     use num_complex::Complex32;
     use std::sync::mpsc::channel;
     use superhet_bus::opus::Decoder;
+    use superhet_bus::rds::RdsDetailMessage;
     use superhet_dsp::testsig::{Content, Station};
 
     const RATE: u32 = 1_024_000;
@@ -1253,10 +1284,19 @@ mod tests {
         // 4.5 s of signal.
         feed(&tap, &station_blocks(&mut station, BROADCAST, 1100));
         let mut last = None;
+        let mut detail = None;
         while let Ok((vfo, bytes)) = rds_rx.recv_timeout(Duration::from_millis(300)) {
             assert_eq!(vfo, id);
-            last = Some(RdsMessage::parse(&bytes).expect("valid rds message"));
+            if let Ok(message) = RdsDetailMessage::parse(&bytes) {
+                detail = Some(message);
+            } else {
+                last = Some(RdsMessage::parse(&bytes).expect("valid rds message"));
+            }
         }
+        let detail = detail.expect("rds detail messages");
+        assert_eq!(detail.vfo, id);
+        assert!(detail.blocks.good > 0);
+        assert!(detail.groups.iter().any(|g| g.group == "2A"));
         let message = last.expect("rds messages");
         assert_eq!(message.vfo, id);
         assert!(message.synced);

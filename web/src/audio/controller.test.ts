@@ -277,3 +277,18 @@ it("the master volume scales every listened VFO and is persisted", () => {
   reloaded.audio.setMasterVolume(1);
   expect(window.localStorage.getItem("superhet.audio.master.v1")).toBeNull();
 });
+
+it("keeps the extended RDS state with its station and drops it on a PI change", () => {
+  const { audio, text } = setup();
+  audio.setVfos([1]);
+  const detail = { v: 1, type: "rds_detail", vfo: 1, ecc: "E0" };
+  // Without a basic state the extended one is stale.
+  text(detail);
+  expect(audio.getSnapshot().rds[1]).toBeUndefined();
+  text(rdsMsg(1));
+  text(detail);
+  text(rdsMsg(1, { rt: "Now" }));
+  expect(audio.getSnapshot().rds[1]?.detail?.ecc).toBe("E0");
+  text(rdsMsg(1, { pi: "1234" }));
+  expect(audio.getSnapshot().rds[1]?.detail).toBeUndefined();
+});

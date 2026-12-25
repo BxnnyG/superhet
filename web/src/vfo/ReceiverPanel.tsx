@@ -198,7 +198,12 @@ export function Decoders({
   if (vfo.mode === "wfm") {
     return (
       <Block flush>
-        <RdsPanel rds={audioSnap.rds[vfo.id]} deemphasis={vfo.deemphasis} />
+        <RdsPanel
+          rds={audioSnap.rds[vfo.id]}
+          deemphasis={vfo.deemphasis}
+          freqHz={vfo.freqHz}
+          onTune={readOnly ? undefined : (freqHz) => onUpdate(vfo.id, { freqHz })}
+        />
       </Block>
     );
   }

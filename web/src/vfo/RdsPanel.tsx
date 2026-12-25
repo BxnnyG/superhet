@@ -1,19 +1,25 @@
+import { useState } from "react";
 import type { RdsState } from "../audio/rds";
 import { ptyName } from "../audio/rds";
 import { Badge } from "../ui";
+import { RdsDetails } from "./RdsDetails";
 
 interface Props {
   /** Latest RDS state of the VFO; undefined while nothing was decoded. */
   rds: RdsState | undefined;
   /** Effective de-emphasis of the VFO (75 µs selects the North American PTY names). */
   deemphasis: string | null;
+  freqHz: number;
+  /** Retune this VFO; absent when the user may not. */
+  onTune?: ((freqHz: number) => void) | undefined;
 }
 
 /**
  * Station information decoded from RDS: service name, programme type, RadioText and the PI code.
  * The row keeps its height when there is no data so the dock does not jump.
  */
-export function RdsPanel({ rds, deemphasis }: Props) {
+export function RdsPanel({ rds, deemphasis, freqHz, onTune }: Props) {
+  const [open, setOpen] = useState(false);
   const hasData = rds !== undefined;
   return (
     <div
@@ -62,11 +68,35 @@ export function RdsPanel({ rds, deemphasis }: Props) {
               {rds.rt}
             </span>
           )}
+          {rds.ms !== null && (
+            <Badge tone="neutral" title={rds.ms ? "Music" : "Speech"}>
+              {rds.ms ? "Music" : "Speech"}
+            </Badge>
+          )}
+          {rds.synced && rds.bler !== null && (
+            <span className="num text-xs text-fg-subtle" title="Failed RDS blocks, last 10 s">
+              {rds.bler} % BLER
+            </span>
+          )}
           {!rds.synced && (
             <span className="text-xs text-fg-subtle" title="Data is no longer being received">
               signal lost
             </span>
           )}
+          <details
+            className="basis-full"
+            onToggle={(e) => setOpen(e.currentTarget.open)}
+            open={open}
+          >
+            <summary className="focus-ring cursor-pointer text-xs text-fg-muted">
+              All RDS information
+            </summary>
+            {open && (
+              <div className="pt-2">
+                <RdsDetails rds={rds} freqHz={freqHz} deemphasis={deemphasis} onTune={onTune} />
+              </div>
+            )}
+          </details>
         </>
       )}
     </div>

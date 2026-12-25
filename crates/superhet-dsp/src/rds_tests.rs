@@ -467,3 +467,30 @@ fn rds_waveform_sweep() {
         }
     }
 }
+
+/// CPU time of the RDS receiver per second of signal (`cargo test --release -p superhet-dsp
+/// rds_cost -- --ignored --nocapture`).
+#[test]
+#[ignore = "cost measurement, prints a number"]
+fn rds_cost_probe() {
+    let groups = cycle(PI, 10, PS, RT);
+    let bits = differential(&group_bits(&groups));
+    let mut wave = Baseband::new(bits, FS);
+    let block: Vec<Complex32> = (0..(FS as usize) * 20)
+        .map(|_| Complex32::new(wave.sample() as f32 * 0.02, 0.0))
+        .collect();
+    let mut best = f64::MAX;
+    for _ in 0..15 {
+        let mut dec = RdsDecoder::new(FS);
+        let start = std::time::Instant::now();
+        for chunk in block.chunks(4096) {
+            dec.process(chunk);
+        }
+        best = best.min(start.elapsed().as_secs_f64());
+        assert_eq!(dec.info().ps.as_deref(), Some(PS));
+    }
+    println!(
+        "RDS: {:.3} ms of CPU per second of signal",
+        best * 1000.0 / 20.0
+    );
+}
