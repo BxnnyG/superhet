@@ -127,6 +127,7 @@ export function App({ device = "dev0" }: Props) {
               vfos={r.vfoSnap.vfos}
               selectedId={r.selected?.id ?? null}
               adsb={r.adsb}
+              tune={{ device: r.tuningSnap.state, onTune: (freqHz) => r.tuneTo({ freqHz }) }}
             />
           </ChunkBoundary>
         </main>

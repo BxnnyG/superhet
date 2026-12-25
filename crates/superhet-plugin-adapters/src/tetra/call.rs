@@ -14,7 +14,10 @@ use std::collections::VecDeque;
 
 use serde_json::{Map, Value, json};
 
-use super::tetmon::{Message, SysInfo, service_names};
+use super::survey::{Sighting, SsiKind, Stamp, Survey};
+use super::tetmon::{
+    Allocation, ConsoleLine, Message, NeighbourInfo, SetupInfo, SysInfo, service_names,
+};
 
 /// A call with no sign of life for this long is over (late-entry set-up repeats come more often).
 pub const IDLE_END_MS: u64 = 12_000;
@@ -26,8 +29,8 @@ pub const VOICE_FRAME_MS: u64 = 60;
 pub const LAST_CONTROL_USAGE: u32 = 3;
 /// Identical SDS or status messages within this window are one message (the cell repeats them).
 const REPEAT_WINDOW_MS: u64 = 5_000;
-/// Neighbour cells kept in the status document.
-const MAX_NEIGHBOURS: usize = 16;
+/// Set-up details waiting for their call (the console may be ahead of the datagram).
+const MAX_PENDING: usize = 16;
 
 /// An event to publish.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,9 +60,18 @@ struct Cell {
     /// Bit n set: a MAC header with encryption mode n was seen.
     seen: u8,
     services: Option<u16>,
+    cck_id: Option<u16>,
 }
 
 impl Cell {
+    /// Whether `other` is another cell. A carrier or location area not yet known says nothing.
+    fn differs(&self, other: &Self) -> bool {
+        let both = |a: u32, b: u32| a != 0 && b != 0 && a != b;
+        (self.mcc, self.mnc, self.colour_code) != (other.mcc, other.mnc, other.colour_code)
+            || both(self.dl_hz, other.dl_hz)
+            || both(self.la.into(), other.la.into())
+    }
+
     fn describe(&self) -> Value {
         let mut data = Map::new();
         data.insert("mcc".into(), json!(self.mcc));
@@ -83,10 +95,89 @@ impl Cell {
             }),
         );
         data.insert("encrypted_traffic_seen".into(), json!(self.seen & !1 != 0));
+        let modes: Vec<u8> = (1..8).filter(|m| self.seen & (1 << m) != 0).collect();
+        if !modes.is_empty() {
+            data.insert("encryption_modes".into(), json!(modes));
+        }
+        if let Some(cck_id) = self.cck_id {
+            data.insert("cck_id".into(), json!(cck_id));
+        }
         if let Some(services) = self.services {
             data.insert("services".into(), json!(service_names(services)));
         }
         Value::Object(data)
+    }
+}
+
+/// What else is known about a call; unknown stays absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Detail {
+    call_type: Option<&'static str>,
+    priority: Option<u8>,
+    duplex: Option<bool>,
+    end_to_end: bool,
+    encryption_mode: Option<u8>,
+    call_owner: Option<bool>,
+    tx_grant: Option<u8>,
+    tx_request_allowed: Option<bool>,
+    encryption_control: Option<u8>,
+    notification: Option<u8>,
+    carrier_hz: Option<u32>,
+    slots: Vec<u8>,
+}
+
+impl Detail {
+    fn merge(&mut self, news: &Detail) {
+        self.call_type = news.call_type.or(self.call_type);
+        self.priority = news.priority.or(self.priority);
+        self.duplex = news.duplex.or(self.duplex);
+        self.end_to_end |= news.end_to_end;
+        self.encryption_mode = news.encryption_mode.or(self.encryption_mode);
+        self.call_owner = news.call_owner.or(self.call_owner);
+        self.tx_grant = news.tx_grant.or(self.tx_grant);
+        self.tx_request_allowed = news.tx_request_allowed.or(self.tx_request_allowed);
+        self.encryption_control = news.encryption_control.or(self.encryption_control);
+        self.notification = news.notification.or(self.notification);
+        self.carrier_hz = news.carrier_hz.or(self.carrier_hz);
+        if !news.slots.is_empty() {
+            self.slots.clone_from(&news.slots);
+        }
+    }
+
+    fn put(&self, data: &mut Map<String, Value>) {
+        let mut put = |key: &str, value: Option<Value>| {
+            if let Some(value) = value {
+                data.insert(key.into(), value);
+            }
+        };
+        put("call_type", self.call_type.map(Value::from));
+        put("priority", self.priority.map(Value::from));
+        put("duplex", self.duplex.map(Value::from));
+        put("end_to_end", self.end_to_end.then_some(Value::Bool(true)));
+        put("encryption_mode", self.encryption_mode.map(Value::from));
+        put("call_owner", self.call_owner.map(Value::from));
+        put("tx_grant", self.tx_grant.map(Value::from));
+        put(
+            "tx_request_allowed",
+            self.tx_request_allowed.map(Value::from),
+        );
+        put(
+            "encryption_control",
+            self.encryption_control.map(Value::from),
+        );
+        put("notification", self.notification.map(Value::from));
+        put("carrier_hz", self.carrier_hz.map(Value::from));
+        put("slots", (!self.slots.is_empty()).then(|| json!(self.slots)));
+    }
+
+    fn setup(info: &SetupInfo) -> Self {
+        Self {
+            call_type: Some(info.call_type()),
+            priority: (info.priority != 0).then_some(info.priority),
+            duplex: Some(info.duplex),
+            end_to_end: info.end_to_end(),
+            ..Self::default()
+        }
     }
 }
 
@@ -98,6 +189,9 @@ struct Call {
     src: Option<u32>,
     talker: Option<u32>,
     encrypted: bool,
+    detail: Detail,
+    /// Parties already counted for this call.
+    counted: Vec<u32>,
     started_unix_ms: u64,
     started: u64,
     last_activity: u64,
@@ -121,6 +215,7 @@ impl Call {
         put("src", self.src);
         put("talker", self.talker);
         data.insert("encrypted".into(), json!(self.encrypted));
+        self.detail.put(&mut data);
         data
     }
 
@@ -133,7 +228,12 @@ pub struct Tracker {
     mute_encrypted: bool,
     cell: Option<Cell>,
     announced: Option<Value>,
-    neighbours: Vec<Value>,
+    survey: Survey,
+    /// Load of the serving cell; changes often, so it is status only.
+    load: Option<u8>,
+    sync_since_unix_ms: Option<u64>,
+    /// Set-up details by call identifier, for calls not yet started.
+    pending: VecDeque<SetupInfo>,
     active: Vec<Call>,
     calls: u64,
     last: Option<Value>,
@@ -153,7 +253,10 @@ impl Tracker {
             mute_encrypted,
             cell: None,
             announced: None,
-            neighbours: Vec::new(),
+            survey: Survey::default(),
+            load: None,
+            sync_since_unix_ms: None,
+            pending: VecDeque::new(),
             active: Vec::new(),
             calls: 0,
             last: None,
@@ -168,9 +271,11 @@ impl Tracker {
     /// Feed one parsed datagram. `now` is monotonic ms, `unix_ms` the wall clock. Voice goes
     /// through `voice`.
     pub fn message(&mut self, message: Message, now: u64, unix_ms: u64) -> Vec<Emit> {
+        let at = Stamp { ms: now, unix_ms };
         match message {
             Message::Burst => {
-                self.sync_seen(now);
+                self.sync_seen(at);
+                self.survey.burst(now);
                 Vec::new()
             }
             Message::NetInfo {
@@ -182,38 +287,38 @@ impl Tracker {
                 la,
                 crypt,
             } => {
-                self.sync_seen(now);
-                let services = self.cell.as_ref().and_then(|c| c.services);
-                let seen = self.cell.as_ref().map_or(0, |c| c.seen);
+                self.sync_seen(at);
+                let mut cell = Cell {
+                    mcc,
+                    mnc,
+                    colour_code,
+                    la,
+                    dl_hz,
+                    ul_hz,
+                    crypt,
+                    seen: 0,
+                    services: None,
+                    cck_id: None,
+                };
                 // A different cell starts from scratch; the same one keeps what it learned.
-                let same = self
-                    .cell
-                    .as_ref()
-                    .is_some_and(|c| (c.mcc, c.mnc, c.colour_code) == (mcc, mnc, colour_code));
-                self.update_cell(
-                    Cell {
-                        mcc,
-                        mnc,
-                        colour_code,
-                        la,
-                        dl_hz,
-                        ul_hz,
-                        crypt,
-                        seen: if same { seen } else { 0 },
-                        services: if same { services } else { None },
-                    },
-                    now,
-                )
+                if let Some(old) = &self.cell
+                    && !old.differs(&cell)
+                {
+                    cell.seen = old.seen;
+                    cell.services = old.services;
+                    cell.cck_id = old.cck_id;
+                }
+                self.update_cell(cell, at)
             }
             Message::EncInfo { crypt, seen } => {
-                self.sync_seen(now);
+                self.sync_seen(at);
                 match self.cell.clone() {
                     Some(mut cell) => {
                         cell.seen = seen;
                         if crypt != 0 {
                             cell.crypt = crypt;
                         }
-                        self.update_cell(cell, now)
+                        self.update_cell(cell, at)
                     }
                     None => Vec::new(),
                 }
@@ -224,53 +329,94 @@ impl Tracker {
                 mcc,
                 mnc,
                 la,
-            } => self.neighbour(dl_hz, ul_hz, mcc, mnc, la),
-            Message::FreqInfoChannel { .. } => Vec::new(),
+            } => self.neighbour(
+                NeighbourInfo {
+                    dl_hz,
+                    ul_hz: ul_hz.filter(|v| *v != 0),
+                    mcc,
+                    mnc,
+                    la,
+                    ..NeighbourInfo::default()
+                },
+                at,
+            ),
+            Message::FreqInfoChannel { dl_hz } => {
+                if dl_hz != 0 {
+                    self.survey.allocation(
+                        Allocation {
+                            dl_hz,
+                            ..Allocation::default()
+                        },
+                        at,
+                    );
+                }
+                Vec::new()
+            }
             Message::Setup {
                 usage,
                 called,
                 calling,
                 cid,
+                notification,
             } => self.call_news(
                 CallNews {
                     cid: Some(cid),
                     usage: usage_of(usage),
                     dst: Some(called),
                     src: (calling != 0).then_some(calling),
-                    talker: None,
-                    encrypted: false,
+                    detail: Detail {
+                        notification,
+                        ..Detail::default()
+                    },
+                    ..CallNews::default()
                 },
-                now,
-                unix_ms,
+                at,
             ),
-            Message::Connect { called, usage, cid } => self.call_news(
+            Message::Connect {
+                called,
+                usage,
+                cid,
+                call_owner,
+                notification,
+            } => self.call_news(
                 CallNews {
                     cid: Some(cid),
                     usage: usage_of(usage),
                     dst: Some(called),
-                    src: None,
-                    talker: None,
-                    encrypted: false,
+                    detail: Detail {
+                        call_owner,
+                        notification,
+                        ..Detail::default()
+                    },
+                    ..CallNews::default()
                 },
-                now,
-                unix_ms,
+                at,
             ),
             Message::TxGranted {
                 called,
                 usage,
                 cid,
                 talker,
+                grant,
+                request_allowed,
+                encryption_control,
+                notification,
             } => self.call_news(
                 CallNews {
                     cid: Some(cid),
                     usage: usage_of(usage),
                     dst: Some(called),
-                    src: None,
                     talker,
-                    encrypted: false,
+                    detail: Detail {
+                        tx_grant: grant,
+                        tx_request_allowed: request_allowed,
+                        encryption_control,
+                        notification,
+                        ..Detail::default()
+                    },
+                    ..CallNews::default()
                 },
-                now,
-                unix_ms,
+                at,
             ),
             Message::Release { cid, reason, .. } => {
                 let mut out = Vec::new();
@@ -280,37 +426,12 @@ impl Tracker {
                 out
             }
             Message::Pdu {
+                name,
                 ssi,
                 usage,
-                encrypted,
-                ..
-            } => {
-                if !encrypted {
-                    return Vec::new();
-                }
-                // The MAC header says the PDU is encrypted: note it for the cell and, when it
-                // belongs to a traffic channel, for the call on it.
-                let mut out = Vec::new();
-                if let Some(mut cell) = self.cell.clone() {
-                    cell.seen |= 0b10;
-                    out.extend(self.update_cell(cell, now));
-                }
-                if let Some(usage) = usage_of(usage) {
-                    out.extend(self.call_news(
-                        CallNews {
-                            cid: None,
-                            usage: Some(usage),
-                            dst: (ssi != 0).then_some(ssi),
-                            src: None,
-                            talker: None,
-                            encrypted: true,
-                        },
-                        now,
-                        unix_ms,
-                    ));
-                }
-                out
-            }
+                address_type,
+                mode,
+            } => self.pdu(&name, ssi, usage, address_type, mode, at),
             Message::Status {
                 called,
                 calling,
@@ -321,6 +442,12 @@ impl Tracker {
                     return Vec::new();
                 }
                 self.messages += 1;
+                self.note_message(
+                    Some(called),
+                    (calling != 0).then_some(calling),
+                    "status",
+                    at,
+                );
                 let mut data = Map::new();
                 data.insert("dst".into(), json!(called));
                 if calling != 0 {
@@ -338,13 +465,22 @@ impl Tracker {
                 text,
                 protocol,
                 info,
+                position,
             } => {
                 let key = format!("sds:{called:?}:{calling:?}:{info}");
                 if self.repeated(key, now) {
                     return Vec::new();
                 }
                 self.messages += 1;
+                self.note_message(called, calling, "message", at);
                 let mut data = Map::new();
+                if let Some(position) = position {
+                    data.insert("lat".into(), json!(position.lat));
+                    data.insert("lon".into(), json!(position.lon));
+                    if let Some(speed) = position.speed_kmh {
+                        data.insert("speed_kmh".into(), json!(speed));
+                    }
+                }
                 if let Some(dst) = called {
                     data.insert("dst".into(), json!(dst));
                 }
@@ -369,13 +505,211 @@ impl Tracker {
 
     /// Drop what is known about a cell: the channel turned out to carry direct mode.
     pub fn forget_cell(&mut self) {
-        if self.cell.is_none() && self.neighbours.is_empty() {
+        if self.cell.is_none() && !self.survey.has_neighbours() {
             return;
         }
         self.cell = None;
         self.announced = None;
-        self.neighbours.clear();
+        self.load = None;
+        // What the trunked decoder made of a direct mode channel is noise.
+        self.survey = Survey::default();
         self.dirty = true;
+    }
+
+    /// Something the console said.
+    pub fn console(&mut self, line: ConsoleLine, now: u64, unix_ms: u64) -> Vec<Emit> {
+        let at = Stamp { ms: now, unix_ms };
+        match line {
+            ConsoleLine::SysInfo(info) => self.sysinfo(info, now),
+            ConsoleLine::CckId(cck_id) => match self.cell.clone() {
+                Some(mut cell) => {
+                    cell.cck_id = Some(cck_id);
+                    self.update_cell(cell, at)
+                }
+                None => Vec::new(),
+            },
+            ConsoleLine::Network { load, neighbours } => {
+                if load != self.load {
+                    self.load = load;
+                    self.dirty = true;
+                }
+                neighbours
+                    .into_iter()
+                    .flat_map(|n| self.neighbour(n, at))
+                    .collect()
+            }
+            ConsoleLine::Allocation(allocation) => {
+                for call in &mut self.active {
+                    let same_usage = allocation.usage.map(u32::from) == call.usage;
+                    if (allocation.usage.is_some() && same_usage)
+                        || (allocation.ssi.is_some() && allocation.ssi == call.dst)
+                    {
+                        call.detail.carrier_hz = Some(allocation.dl_hz);
+                        if !allocation.slots.is_empty() {
+                            call.detail.slots.clone_from(&allocation.slots);
+                        }
+                        self.dirty = true;
+                    }
+                }
+                self.survey.allocation(allocation, at);
+                Vec::new()
+            }
+            ConsoleLine::Slot { slot, usage } => {
+                self.dirty |= self.survey.slot(slot, usage, at);
+                Vec::new()
+            }
+            ConsoleLine::Setup(info) => {
+                if let Some(i) = self.active.iter().position(|c| c.cid == Some(info.cid)) {
+                    self.apply_setup(i, &info, at);
+                } else {
+                    if self.pending.len() == MAX_PENDING {
+                        self.pending.pop_front();
+                    }
+                    self.pending.retain(|p| p.cid != info.cid);
+                    self.pending.push_back(info);
+                }
+                Vec::new()
+            }
+            ConsoleLine::Mobility { ssi, name } => {
+                self.survey.pdu(&name, at);
+                self.survey.sighting(
+                    Sighting {
+                        ssi,
+                        // Mobility management speaks to one radio, or to a group of them; the
+                        // address does not say which.
+                        what: Some(&name),
+                        ..Sighting::default()
+                    },
+                    at,
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// Count the parties of an event of the direct mode receiver.
+    pub fn observe(&mut self, emit: &Emit, now: u64, unix_ms: u64) {
+        let at = Stamp { ms: now, unix_ms };
+        let ssi = |key: &str| {
+            emit.data
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+        };
+        match emit.kind {
+            "tetra.call.start" | "tetra.call.end" => {
+                let kind = match emit.data.get("call_type").and_then(Value::as_str) {
+                    Some("group") => SsiKind::Group,
+                    Some("individual") => SsiKind::Subscriber,
+                    _ => SsiKind::Unknown,
+                };
+                let call = emit.kind == "tetra.call.start";
+                let (dst, src) = (ssi("dst"), ssi("src"));
+                let talker = ssi("talker").filter(|t| Some(*t) != src);
+                let encrypted = emit.data.get("encrypted") == Some(&Value::Bool(true));
+                for (party, kind, partner, count) in [
+                    (dst, kind, talker.or(src), call),
+                    (src, SsiKind::Subscriber, dst, call),
+                    (talker, SsiKind::Subscriber, dst, true),
+                ] {
+                    if let Some(party) = party {
+                        self.survey.sighting(
+                            Sighting {
+                                ssi: party,
+                                kind,
+                                call: count,
+                                partner,
+                                what: Some("call"),
+                                encrypted,
+                                ..Sighting::default()
+                            },
+                            at,
+                        );
+                    }
+                }
+            }
+            "tetra.sds" => self.note_message(ssi("dst"), ssi("src"), "message", at),
+            "tetra.status" => self.note_message(ssi("dst"), ssi("src"), "status", at),
+            _ => {}
+        }
+    }
+
+    fn note_message(&mut self, dst: Option<u32>, src: Option<u32>, what: &str, at: Stamp) {
+        for (party, partner) in [(dst, src), (src, dst)] {
+            if let Some(ssi) = party {
+                self.survey.sighting(
+                    Sighting {
+                        ssi,
+                        message: true,
+                        partner,
+                        what: Some(what),
+                        ..Sighting::default()
+                    },
+                    at,
+                );
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A CMCE PDU the decoder named, with the address of its MAC header.
+    fn pdu(
+        &mut self,
+        name: &str,
+        ssi: u32,
+        usage: u32,
+        address_type: u8,
+        mode: u8,
+        at: Stamp,
+    ) -> Vec<Emit> {
+        let mut out = Vec::new();
+        let usage = usage_of(usage);
+        let addressed = (ssi != 0).then_some(ssi);
+        // SSI, SSI and event label, SSI and usage marker; the others are not radios or groups.
+        let ssi = (matches!(address_type, 1 | 5 | 6) && ssi != 0).then_some(ssi);
+        self.survey.pdu(name, at);
+        if let Some(ssi) = ssi {
+            self.survey.sighting(
+                Sighting {
+                    ssi,
+                    what: Some(name),
+                    encrypted: mode != 0,
+                    ..Sighting::default()
+                },
+                at,
+            );
+        }
+        // Signalling on a call's channel or to its group says it is still on.
+        for call in &mut self.active {
+            if (usage.is_some() && call.usage == usage) || (ssi.is_some() && call.dst == ssi) {
+                call.last_activity = at.ms;
+            }
+        }
+        if mode == 0 {
+            return out;
+        }
+        // The MAC header says the PDU is encrypted: note it for the cell and, when it belongs to
+        // a traffic channel, for the call on it.
+        if let Some(mut cell) = self.cell.clone() {
+            cell.seen |= 1 << mode.min(7);
+            out.extend(self.update_cell(cell, at));
+        }
+        if let Some(usage) = usage {
+            out.extend(self.call_news(
+                CallNews {
+                    usage: Some(usage),
+                    dst: addressed,
+                    encrypted: true,
+                    detail: Detail {
+                        encryption_mode: Some(mode),
+                        ..Detail::default()
+                    },
+                    ..CallNews::default()
+                },
+                at,
+            ));
+        }
+        out
     }
 
     /// The system information line of the console: the services the cell offers.
@@ -391,13 +725,20 @@ impl Tracker {
             cell.dl_hz = info.dl_hz;
             cell.ul_hz = info.ul_hz;
         }
-        self.update_cell(cell, now)
+        self.update_cell(
+            cell,
+            Stamp {
+                ms: now,
+                unix_ms: 0,
+            },
+        )
     }
 
     /// One traffic slot of voice arrived on `usage`. Returns what to do with it and the events it
     /// caused (a call whose set-up was missed starts here).
     pub fn voice(&mut self, usage: u32, now: u64, unix_ms: u64) -> (Voice, Vec<Emit>) {
-        self.sync_seen(now);
+        let stamp = Stamp { ms: now, unix_ms };
+        self.sync_seen(stamp);
         let mut out = Vec::new();
         let at = match self.active.iter().position(|c| c.usage == Some(usage)) {
             Some(i) => i,
@@ -417,15 +758,10 @@ impl Tracker {
                 } else {
                     out.extend(self.call_news(
                         CallNews {
-                            cid: None,
                             usage: Some(usage),
-                            dst: None,
-                            src: None,
-                            talker: None,
-                            encrypted: false,
+                            ..CallNews::default()
                         },
-                        now,
-                        unix_ms,
+                        stamp,
                     ));
                     self.active
                         .iter()
@@ -464,6 +800,10 @@ impl Tracker {
             self.in_sync = sync;
             self.dirty = true;
         }
+        if !sync {
+            self.sync_since_unix_ms = None;
+        }
+        self.survey.tick(now);
         let mut out = Vec::new();
         while let Some(i) = self
             .active
@@ -505,30 +845,46 @@ impl Tracker {
             })
             .collect();
         let mut signal = json!({ "sync": self.in_sync });
+        if self.in_sync {
+            if let Some(since) = self.sync_since_unix_ms {
+                signal["sync_since_unix_ms"] = json!(since);
+            }
+            if let Some(rate) = self.survey.burst_rate() {
+                signal["burst_rate"] = json!(rate);
+            }
+        }
         if self.in_sync
             && let Some(offset) = offset_hz
         {
             signal["offset_hz"] = json!(offset);
         }
-        json!({
+        let mut cell = self.cell.as_ref().map(Cell::describe);
+        if let (Some(cell), Some(load)) = (cell.as_mut(), self.load.filter(|l| *l != 0)) {
+            cell["load"] = json!(load);
+        }
+        let mut status = json!({
             "tool": tool,
             "codec": codec,
             "signal": signal,
-            "cell": self.cell.as_ref().map(Cell::describe),
-            "neighbours": self.neighbours,
+            "cell": cell,
             "now": now,
             "last": self.last,
             "calls": self.calls,
             "messages": self.messages,
-        })
+        });
+        if let Some(status) = status.as_object_mut() {
+            self.survey.describe(status);
+        }
+        status
     }
 
-    fn sync_seen(&mut self, now: u64) {
-        self.last_sync = Some(now);
+    fn sync_seen(&mut self, at: Stamp) {
+        self.last_sync = Some(at.ms);
         if !self.in_sync {
             self.in_sync = true;
             self.dirty = true;
         }
+        self.sync_since_unix_ms.get_or_insert(at.unix_ms);
     }
 
     fn repeated(&mut self, key: String, now: u64) -> bool {
@@ -549,7 +905,17 @@ impl Tracker {
         false
     }
 
-    fn update_cell(&mut self, cell: Cell, _now: u64) -> Vec<Emit> {
+    fn update_cell(&mut self, cell: Cell, at: Stamp) -> Vec<Emit> {
+        if let Some(old) = &self.cell
+            && old.differs(&cell)
+        {
+            let new_network = (old.mcc, old.mnc) != (cell.mcc, cell.mnc);
+            self.survey.new_cell(new_network);
+            self.load = None;
+            // In sync since this cell was first heard.
+            self.sync_since_unix_ms = (at.unix_ms != 0).then_some(at.unix_ms);
+            self.dirty = true;
+        }
         let data = cell.describe();
         self.cell = Some(cell);
         if self.announced.as_ref() == Some(&data) {
@@ -563,50 +929,82 @@ impl Tracker {
         }]
     }
 
-    fn neighbour(
-        &mut self,
-        dl_hz: u32,
-        ul_hz: Option<u32>,
-        mcc: Option<u16>,
-        mnc: Option<u16>,
-        la: Option<u16>,
-    ) -> Vec<Emit> {
+    fn neighbour(&mut self, info: NeighbourInfo, at: Stamp) -> Vec<Emit> {
         // The serving cell's own carrier is not a neighbour.
-        if self.cell.as_ref().is_some_and(|c| c.dl_hz == dl_hz) && mcc.is_none() {
+        if info.dl_hz == 0
+            || (self.cell.as_ref().is_some_and(|c| c.dl_hz == info.dl_hz) && info.mcc.is_none())
+        {
             return Vec::new();
         }
-        let mut data = Map::new();
-        data.insert("dl_hz".into(), json!(dl_hz));
-        if let Some(ul) = ul_hz.filter(|v| *v != 0) {
-            data.insert("ul_hz".into(), json!(ul));
-        }
-        if let Some(mcc) = mcc {
-            data.insert("mcc".into(), json!(mcc));
-        }
-        if let Some(mnc) = mnc {
-            data.insert("mnc".into(), json!(mnc));
-        }
-        if let Some(la) = la {
-            data.insert("la".into(), json!(la));
-        }
-        let data = Value::Object(data);
-        if self.neighbours.contains(&data) {
+        let Some(merged) = self.survey.neighbour(info, at) else {
             return Vec::new();
-        }
-        if self.neighbours.len() == MAX_NEIGHBOURS {
-            self.neighbours.remove(0);
-        }
-        self.neighbours.push(data.clone());
+        };
         self.dirty = true;
+        let mut data = merged.describe();
+        // Load and synchronisation change often; they are in the status document only.
+        data.remove("load");
+        data.remove("synced");
         vec![Emit {
             kind: "tetra.neighbour",
-            data,
+            data: Value::Object(data),
         }]
     }
 
+    fn apply_setup(&mut self, i: usize, info: &SetupInfo, at: Stamp) {
+        let call = &mut self.active[i];
+        let before = call.describe();
+        call.detail.merge(&Detail::setup(info));
+        call.encrypted |= info.end_to_end();
+        if call.describe() != before {
+            self.dirty = true;
+        }
+        self.count_parties(i, at);
+    }
+
+    /// Note who takes part in a call, counting each party once per call.
+    fn count_parties(&mut self, i: usize, at: Stamp) {
+        let call = &mut self.active[i];
+        let dst_kind = match call.detail.call_type {
+            Some("individual") => SsiKind::Subscriber,
+            Some(_) => SsiKind::Group,
+            None => SsiKind::Unknown,
+        };
+        let talker = call.talker.or(call.src);
+        for (ssi, kind, partner) in [
+            (call.dst, dst_kind, talker),
+            (call.src, SsiKind::Subscriber, call.dst),
+            (call.talker, SsiKind::Subscriber, call.dst),
+        ] {
+            let Some(ssi) = ssi else { continue };
+            let new = !call.counted.contains(&ssi);
+            if new && call.counted.len() < 16 {
+                call.counted.push(ssi);
+            }
+            self.survey.sighting(
+                Sighting {
+                    ssi,
+                    kind,
+                    call: new,
+                    partner,
+                    what: Some("call"),
+                    encrypted: call.encrypted,
+                    ..Sighting::default()
+                },
+                at,
+            );
+        }
+    }
+
     /// News about a call: starts it when it is new, otherwise fills in what it lacked.
-    fn call_news(&mut self, news: CallNews, now: u64, unix_ms: u64) -> Vec<Emit> {
+    fn call_news(&mut self, mut news: CallNews, stamp: Stamp) -> Vec<Emit> {
+        let (now, unix_ms) = (stamp.ms, stamp.unix_ms);
         let mut out = Vec::new();
+        if let Some(i) = self.pending.iter().position(|p| Some(p.cid) == news.cid)
+            && let Some(info) = self.pending.remove(i)
+        {
+            news.detail.merge(&Detail::setup(&info));
+            news.encrypted |= info.end_to_end();
+        }
         let at = self
             .active
             .iter()
@@ -622,6 +1020,7 @@ impl Tracker {
                 out.extend(self.end_at(i, "new-call", None, now));
             } else {
                 self.refine(i, &news, now);
+                self.count_parties(i, stamp);
                 return out;
             }
         }
@@ -637,6 +1036,8 @@ impl Tracker {
             src: news.src,
             talker: news.talker,
             encrypted: news.encrypted,
+            detail: news.detail,
+            counted: Vec::new(),
             started_unix_ms: unix_ms,
             started: now,
             last_activity: now,
@@ -649,6 +1050,7 @@ impl Tracker {
             data: Value::Object(call.describe()),
         });
         self.active.push(call);
+        self.count_parties(self.active.len() - 1, stamp);
         out
     }
 
@@ -666,6 +1068,7 @@ impl Tracker {
         if news.encrypted {
             call.encrypted = true;
         }
+        call.detail.merge(&news.detail);
         if call.describe() != before {
             self.dirty = true;
         }
@@ -710,7 +1113,9 @@ impl Tracker {
     }
 }
 
+#[derive(Default)]
 struct CallNews {
+    detail: Detail,
     cid: Option<u32>,
     usage: Option<u32>,
     dst: Option<u32>,
@@ -727,7 +1132,8 @@ fn usage_of(marker: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tetra::tetmon::parse_datagram;
+    use crate::tetra::survey::NEIGHBOUR_MS;
+    use crate::tetra::tetmon::{Console, parse_datagram};
 
     fn feed(t: &mut Tracker, line: &str, now: u64) -> Vec<Emit> {
         let message = parse_datagram(line.as_bytes()).unwrap_or_else(|| panic!("{line:?}"));
@@ -967,7 +1373,7 @@ mod tests {
         assert!(t.take_dirty());
         assert_eq!(
             t.status(&Value::Null, &Value::Null, Some(120))["signal"],
-            json!({"sync": true, "offset_hz": 120})
+            json!({"sync": true, "offset_hz": 120, "sync_since_unix_ms": 1_700_000_001_000u64})
         );
         t.tick(2000);
         assert!(!t.take_dirty());
@@ -986,5 +1392,211 @@ mod tests {
         let out = t.shutdown(1100);
         assert_eq!(out[0].data["reason"], "stop");
         assert!(t.shutdown(1200).is_empty());
+    }
+
+    fn status(t: &Tracker) -> Value {
+        t.status(&Value::Null, &Value::Null, None)
+    }
+
+    fn console(t: &mut Tracker, line: &str, now: u64) -> Vec<Emit> {
+        let mut reader = Console::default();
+        reader
+            .line(line)
+            .into_iter()
+            .flat_map(|l| t.console(l, now, 1_700_000_000_000 + now))
+            .collect()
+    }
+
+    const NEIGHBOUR: &str = "TETMON_begin FUNC:FREQINFO1 DLF:392037500 ULF:382037500 MCC:0106 MNC:002a LA:2 RX:0 TETMON_end";
+    const BROADCAST: &str = "D_NWRK_BROADCAST:[ cell_reselect:0x0000 cell_load:2 num_cells:1 NCI:[cell_id:4 cell_resel:0 neigh_synced:1 cell_load:1 carrier:1001 392037500Hz MCC:262 MNC:42 LA:2] ] RX:0";
+    const ALLOCATION: &str = "RESOURCE Encr=0, Length=12 Addr=SSI + Usage Marker(9001/U5) ChanAlloc=Replace (TN4/Uplink + Downlink/392012500Hz) ";
+
+    #[test]
+    fn neighbour_details_and_load_come_from_the_console_and_age() {
+        let mut t = Tracker::new(true);
+        feed(&mut t, NETINFO, 900);
+        assert_eq!(feed(&mut t, NEIGHBOUR, 1000).len(), 1);
+        assert!(console(&mut t, BROADCAST, 1100).is_empty());
+        let doc = status(&t);
+        assert_eq!(doc["cell"]["load"], 2);
+        let n = &doc["neighbours"][0];
+        assert_eq!(
+            (n["cell_id"].as_u64(), n["load"].as_u64(), &n["synced"]),
+            (Some(4), Some(1), &json!(true))
+        );
+        assert_eq!(n["last_seen_unix_ms"], 1_700_000_001_100u64);
+        t.tick(1100 + NEIGHBOUR_MS);
+        assert_eq!(status(&t)["neighbours"], json!([]));
+    }
+
+    #[test]
+    fn another_cell_drops_neighbours_channels_and_slots() {
+        for other in [
+            NETINFO.replace("CCODE:01", "CCODE:02"),
+            NETINFO.replace("DLF:392012500", "DLF:392062500"),
+            NETINFO.replace("LA:1 ", "LA:9 "),
+        ] {
+            let mut t = Tracker::new(true);
+            feed(&mut t, NETINFO, 900);
+            feed(&mut t, NEIGHBOUR, 1000);
+            console(&mut t, ALLOCATION, 1100);
+            feed(&mut t, &other, 2000);
+            let doc = status(&t);
+            assert_eq!(doc["neighbours"], json!([]), "{other}");
+            assert_eq!(doc["channels"], json!([]));
+            // The same network: the group is still known.
+            assert_eq!(doc["signal"]["sync_since_unix_ms"], 1_700_000_002_000u64);
+        }
+        // Another network forgets the groups too.
+        let mut t = Tracker::new(true);
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        feed(&mut t, &NETINFO.replace("MNC:002a", "MNC:0001"), 2000);
+        assert_eq!(status(&t)["ssis"], json!([]));
+    }
+
+    #[test]
+    fn set_up_details_and_the_channel_complete_a_call() {
+        let mut t = Tracker::new(true);
+        // The console may be ahead of the datagram or behind it.
+        let mut reader = Console::default();
+        reader.line("Call identifier:77  Call timeout:3  Hookmethod:0  Duplex:0");
+        for line in reader.line("Basicinfo:0x04  Txgrant:0  TXperm:0  Callprio:3") {
+            t.console(line, 900, 0);
+        }
+        let out = feed(&mut t, SETUP, 1000);
+        assert_eq!(out[0].data["call_type"], "group");
+        assert_eq!(out[0].data["priority"], 3);
+        console(&mut t, ALLOCATION, 1100);
+        feed(
+            &mut t,
+            "TETMON_begin FUNC:DTXGRANTDEC SSI:9001 IDX:5 CID:77 TXGRANT:3 TXPERM:1 ENCC:0 TPTI:1 SSI2:2630002 NID:7 [x] RX:0 TETMON_end",
+            1200,
+        );
+        let doc = status(&t);
+        let call = &doc["now"][0];
+        assert_eq!(call["carrier_hz"], 392_012_500);
+        assert_eq!(call["slots"], json!([2]));
+        assert_eq!(
+            (
+                call["tx_grant"].as_u64(),
+                &call["tx_request_allowed"],
+                call["notification"].as_u64()
+            ),
+            (Some(3), &json!(false), Some(7))
+        );
+        // Each party is counted once, however often the call is named.
+        let ssis = doc["ssis"].as_array().expect("ssis");
+        let entry = |ssi: u64| {
+            ssis.iter()
+                .find(|e| e["ssi"] == ssi)
+                .unwrap_or_else(|| panic!("{ssi}: {ssis:?}"))
+        };
+        assert_eq!(
+            (entry(9001)["kind"].as_str(), entry(9001)["calls"].as_u64()),
+            (Some("group"), Some(1))
+        );
+        assert_eq!(entry(9001)["partner"], 2_630_002);
+        assert_eq!(entry(2_630_001)["kind"], "subscriber");
+        assert_eq!(entry(2_630_002)["partner"], 9001);
+    }
+
+    #[test]
+    fn end_to_end_encryption_flags_and_withholds() {
+        let mut t = Tracker::new(true);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, "nothing", 1000);
+        let mut reader = Console::default();
+        reader.line("Call identifier:77  Call timeout:3  Hookmethod:0  Duplex:0");
+        for line in reader.line("Basicinfo:0x14  Txgrant:0  TXperm:0  Callprio:0") {
+            t.console(line, 1100, 0);
+        }
+        assert_eq!(t.voice(5, 1200, 0).0, Voice::Withhold);
+        assert_eq!(status(&t)["now"][0]["end_to_end"], true);
+        assert!(status(&t)["now"][0].get("priority").is_none());
+    }
+
+    #[test]
+    fn named_pdus_keep_calls_alive_and_modes_are_listed() {
+        let mut t = Tracker::new(true);
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        let ceased =
+            "TETMON_begin FUNC:D-TX CEASED SSI:00009001 IDX:005 IDT:1 ENCR:0 RX:0 TETMON_end";
+        feed(&mut t, ceased, 1000 + IDLE_END_MS - 1);
+        assert!(t.tick(1000 + IDLE_END_MS).is_empty());
+        let doc = status(&t);
+        assert_eq!(doc["pdus"][0]["name"], "D-TX CEASED");
+        assert!(doc["ssis"].to_string().contains("D-TX CEASED"));
+        let out = feed(&mut t, &ceased.replace("ENCR:0", "ENCR:3"), 20_000);
+        assert_eq!(out[0].data["encryption_modes"], json!([3]));
+        // A management address is not a radio.
+        let before = status(&t)["ssis"].as_array().map(Vec::len);
+        feed(
+            &mut t,
+            "TETMON_begin FUNC:D-INFO SSI:00012345 IDX:000 IDT:4 ENCR:0 RX:0 TETMON_end",
+            21_000,
+        );
+        assert_eq!(status(&t)["ssis"].as_array().map(Vec::len), before);
+    }
+
+    #[test]
+    fn location_and_messages_reach_the_directory() {
+        let mut t = Tracker::new(true);
+        let out = feed(
+            &mut t,
+            "TETMON_begin FUNC:SDSDEC [CPTI:1 CalledSSI:9001 CallingSSI:2630001 protoid:0A(LIP) LIP:[SHORT LOCATION REPORT: lat:52.500000N lon:13.400000E error<2m speed: 4.0km/h]] RX:0 TETMON_end",
+            1000,
+        );
+        assert_eq!(out[0].data["lat"], 52.5);
+        assert_eq!(out[0].data["speed_kmh"], 4.0);
+        let doc = status(&t);
+        assert_eq!(doc["ssis"][0]["messages"], 1);
+        assert_eq!(doc["ssis"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn direct_mode_events_fill_the_directory() {
+        let mut t = Tracker::new(true);
+        let call = Emit {
+            kind: "tetra.call.start",
+            data: json!({"call": "1-dm1", "mode": "dmo", "dst": 9001, "src": 2_630_001, "talker": 2_630_001, "call_type": "group", "encrypted": false}),
+        };
+        t.observe(&call, 1000, 1_700_000_001_000);
+        t.observe(
+            &Emit {
+                kind: "tetra.status",
+                data: json!({"dst": 9001, "src": 2_630_001, "status": 3}),
+            },
+            2000,
+            1_700_000_002_000,
+        );
+        let doc = status(&t);
+        assert_eq!(doc["ssis"].as_array().map(Vec::len), Some(2));
+        let group = &doc["ssis"][0];
+        assert_eq!(
+            (
+                group["ssi"].as_u64(),
+                group["kind"].as_str(),
+                group["calls"].as_u64(),
+                group["messages"].as_u64()
+            ),
+            (Some(9001), Some("group"), Some(1), Some(1))
+        );
+    }
+
+    #[test]
+    fn the_burst_rate_and_sync_time_are_reported() {
+        let mut t = Tracker::new(true);
+        let burst = "TETMON_begin FUNC:BURST RX:0 TETMON_end";
+        for i in 0..200 {
+            feed(&mut t, burst, 1000 + i * 20);
+        }
+        t.tick(5000);
+        let signal = &status(&t)["signal"];
+        assert_eq!(signal["burst_rate"], 50);
+        assert_eq!(signal["sync_since_unix_ms"], 1_700_000_001_000u64);
+        t.tick(5000 + SYNC_LOST_MS);
+        assert!(status(&t)["signal"].get("sync_since_unix_ms").is_none());
     }
 }

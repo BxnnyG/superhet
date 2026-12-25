@@ -4,7 +4,7 @@
 import { isGone } from "../stale/chunkError";
 import { staleStore } from "../stale/store";
 import { AUDIO_SAMPLE_RATE, type AudioFrame } from "./frame";
-import { estimateLatency, transitMs } from "./gain";
+import { estimateLatency, outputLatencyMs, transitMs } from "./gain";
 import { DEFAULT_TARGET_MS, type JitterStats } from "./jitter";
 import { OpusStream, opusSupported } from "./opus";
 import { WORKLET_NAME, type FromWorklet, type ToWorklet } from "./protocol";
@@ -194,7 +194,7 @@ export class AudioEngine {
   debug(): EngineDebug | null {
     const ctx = this.ctx;
     if (!ctx) return null;
-    const outputMs = ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000;
+    const outputMs = outputLatencyMs(ctx, navigator.userAgent);
     const vfos: VfoAudioDebug[] = [];
     for (const [id, st] of this.stats) {
       const transit = this.streams.get(id)?.transitMs ?? null;
