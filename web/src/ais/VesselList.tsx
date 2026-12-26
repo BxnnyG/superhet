@@ -2,7 +2,9 @@
 // vessels, a sort order and one row per vessel (name, flag, type, destination, speed, age). Pure
 // view: the filter state and the selection belong to AisMapView.
 
-import { SearchIcon, PlainButton, Select, cn } from "../ui";
+import type { Point } from "../adsb/geo";
+import { fromReceiver } from "../map/receiver";
+import { Badge, SearchIcon, PlainButton, Select, cn } from "../ui";
 import {
   GROUP_ORDER,
   GROUP_SHORT,
@@ -19,6 +21,8 @@ import {
   displayName,
   groupOf,
   heardAgo,
+  inDistress,
+  isBeaconTest,
   vesselOpacity,
   type Vessel,
   type VesselGroup,
@@ -38,6 +42,7 @@ interface Props {
   onSelect: (mmsi: number | null) => void;
   nowMs: number;
   unit: SpeedUnit;
+  receiver: Point | null;
 }
 
 export function VesselList({
@@ -51,6 +56,7 @@ export function VesselList({
   onSelect,
   nowMs,
   unit,
+  receiver,
 }: Props) {
   const counts = groupCounts(all);
   const groups = GROUP_ORDER.filter((g) => (counts.get(g) ?? 0) > 0 || filter.group === g);
@@ -120,6 +126,7 @@ export function VesselList({
             onSelect={onSelect}
             nowMs={nowMs}
             unit={unit}
+            receiver={receiver}
           />
         ))}
         {shown.length === 0 && all.length > 0 && (
@@ -136,17 +143,21 @@ function VesselRow({
   onSelect,
   nowMs,
   unit,
+  receiver,
 }: {
   v: Vessel;
   selected: boolean;
   onSelect: (mmsi: number | null) => void;
   nowMs: number;
   unit: SpeedUnit;
+  receiver: Point | null;
 }) {
   const group = groupOf(v);
   const flag = flagOfMmsi(v.mmsi);
   const speed = speedText(v.sogKn, unit);
-  const meta = [v.typeText ?? GROUP_SHORT[group], v.destination, heardAgo(v, nowMs)]
+  const distance =
+    v.lat === null || v.lon === null ? null : fromReceiver(receiver, { lat: v.lat, lon: v.lon });
+  const meta = [distance, v.typeText ?? GROUP_SHORT[group], v.destination, heardAgo(v, nowMs)]
     .filter((x): x is string => x !== null && x !== "")
     .join(" · ");
   return (
@@ -173,6 +184,8 @@ function VesselRow({
             </span>
           )}
           <span className="min-w-0 truncate font-medium text-fg">{displayName(v)}</span>
+          {inDistress(v) && <Badge tone="danger">Distress</Badge>}
+          {isBeaconTest(v) && <Badge tone="warn">Test</Badge>}
           <span className="num ml-auto shrink-0 text-xs text-fg-subtle" title={speed?.other}>
             {speed?.text ?? ""}
           </span>

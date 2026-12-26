@@ -271,7 +271,9 @@ def gen_aprs(out: Path) -> None:
         ax25_frame("N0CALL-7", "APRS", ["WIDE2-1"], b":N0CALL-1 :Hello from Superhet{42"),
         # status report
         ax25_frame("N0CALL", "APRS", [], b">Testing without digipeaters"),
-        # Mic-E: 52 30.50 N 013 24.30 E, 20 kn, course 251, symbol "/>"
+        # Mic-E: 52 30.50 N 013 24.30 E, 20 kn, course 251, symbol "/>". The digits in the
+        # first three destination characters are the Mic-E emergency code, which the expected
+        # events reflect.
         ax25_frame("N0CALL-5", "523P50", ["WIDE1-1"],
                    b"`)4:\x1e\x1eO>/Mic-E test"),
     ]

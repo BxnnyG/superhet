@@ -1,6 +1,7 @@
 // Filtering and sorting of the vessel list: by type group, moving or moored, and the search text.
 // Pure; the list and the map both draw `applyFilter`'s result.
 
+import { distanceKm, type Point } from "../adsb/geo";
 import {
   GROUP_LABEL,
   MOORED_BELOW_KN,
@@ -12,7 +13,7 @@ import {
 } from "./model";
 
 export type Motion = "all" | "moving" | "moored";
-export type SortKey = "recent" | "name" | "speed";
+export type SortKey = "recent" | "name" | "speed" | "distance";
 
 export interface VesselFilter {
   query: string;
@@ -32,6 +33,7 @@ export const SORT_LABEL: Record<SortKey, string> = {
   recent: "Last heard",
   name: "Name",
   speed: "Speed",
+  distance: "Distance",
 };
 
 /** Short names for the type select (the full ones are long). */
@@ -81,8 +83,12 @@ export function applyFilter(list: readonly Vessel[], f: VesselFilter): Vessel[] 
   );
 }
 
-/** A sorted copy; ties fall back to the newest first. */
-export function sortVessels(list: readonly Vessel[], key: SortKey): Vessel[] {
+/** A sorted copy; ties fall back to the newest first. Distance needs the receiver position. */
+export function sortVessels(
+  list: readonly Vessel[],
+  key: SortKey,
+  receiver: Point | null = null,
+): Vessel[] {
   const byRecent = (a: Vessel, b: Vessel): number => b.lastHeardMs - a.lastHeardMs;
   const out = [...list];
   if (key === "recent") return out.sort(byRecent);
@@ -92,6 +98,13 @@ export function sortVessels(list: readonly Vessel[], key: SortKey): Vessel[] {
         displayName(a).localeCompare(displayName(b), undefined, { numeric: true }) ||
         byRecent(a, b),
     );
+  }
+  if (key === "distance") {
+    const km = (v: Vessel): number =>
+      receiver === null || v.lat === null || v.lon === null
+        ? Number.MAX_VALUE
+        : distanceKm(receiver, { lat: v.lat, lon: v.lon });
+    return out.sort((a, b) => km(a) - km(b) || byRecent(a, b));
   }
   return out.sort((a, b) => (b.sogKn ?? -1) - (a.sogKn ?? -1) || byRecent(a, b));
 }

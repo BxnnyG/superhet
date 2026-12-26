@@ -1,4 +1,4 @@
-//! The AIS, ACARS and VDL2 adapters end to end (ADR-0031): the real `superhet-plugin-adapter`
+//! The AIS, APRS, ACARS and VDL2 adapters end to end (ADR-0031): the real `superhet-plugin-adapter`
 //! binary the way the host starts it, with stand-in tools (`tests/ais/AIS-catcher`,
 //! `tests/acars/acarsdec`, `tests/vdl2/dumpvdl2`, POSIX shell scripts) that print committed sample
 //! output. The tests check the command line the tool got, that the host's samples reach its
@@ -97,7 +97,7 @@ fn run_plugin(plugin: &str, fixture_dir: &str, config: &Value, input: &[u8]) -> 
 fn ais_vessels_from_nmea() {
     let samples = vec![0x80u8; 192_000];
     let out = run_plugin("ais", "ais", &Value::Null, &samples);
-    assert_eq!(out.args, "-r cu8 . -s 192000 -o 1");
+    assert_eq!(out.args, "-r cu8 . -s 192000 -o 2 -M D");
     assert_eq!(out.stdin_bytes, 192_000, "the samples must reach the tool");
     // The repeated report of the first vessel is rationed, the bad checksum and the GPS sentence
     // are dropped, the static data of the first vessel is news.
@@ -128,6 +128,44 @@ fn ais_vessels_from_nmea() {
     assert_eq!(named["destination"], "NLRTM");
     assert_eq!(named["lat"], 52.0123, "the earlier position is merged in");
     assert_eq!(out.events[1].1["status_text"], "Moored");
+}
+
+/// Binary and safety messages make events of their own that satisfy the schema.
+#[test]
+fn ais_binary_and_safety_messages() {
+    let out = run_plugin("ais", "ais-messages", &Value::Null, b"");
+    let apps: Vec<&str> = out
+        .events
+        .iter()
+        .map(|(t, d)| {
+            assert_eq!(t, "ais.message");
+            d["app"]
+                .as_str()
+                .unwrap_or(if d["safety"] == true { "safety" } else { "raw" })
+        })
+        .collect();
+    assert_eq!(
+        apps,
+        [
+            "Weather and water data",
+            "Weather and water data",
+            "Inland ship data",
+            "Persons on board",
+            "safety",
+            "safety",
+            "raw"
+        ]
+    );
+    assert_eq!(out.events[0].1["signal_db"], -31.2);
+}
+
+/// Every kind of APRS packet the adapter decodes satisfies the schema.
+#[test]
+fn aprs_packets_satisfy_the_schema() {
+    let out = run_plugin("aprs", "aprs", &Value::Null, b"");
+    assert_eq!(out.events.len(), 15);
+    assert!(out.events.iter().any(|(_, d)| d["emergency"] == true));
+    assert!(out.events.iter().any(|(_, d)| d["third_party"].is_object()));
 }
 
 #[test]
