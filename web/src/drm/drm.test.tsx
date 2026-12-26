@@ -417,3 +417,40 @@ describe("useDrmStatus", () => {
     expect(fetchStatus).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("DRM transmission details", () => {
+  const signal = {
+    ...LOCKED.signal,
+    wmer_db: 41.5,
+    dc_freq_hz: 6000,
+    sample_offset_hz: -0.25,
+  };
+
+  it("shows every value Dream reports and all six lamps", () => {
+    render(<DrmNow status={doc({ signal })} stale={false} running />);
+    const text = screen.getByTestId("drm-details").textContent ?? "";
+    for (const expected of [
+      "WMER (MSC)41.5 dB",
+      "Doppler0.40 Hz",
+      "Delay spread2.10 ms",
+      "IF level-10.0 dB",
+      "DC carrier at6000 Hz",
+      "Sample rate offset-0.25 Hz",
+      "SDC modulation16-QAM",
+      "Interleaverlong",
+      "Protection A / B0 / 1",
+      "Data services0",
+    ]) {
+      expect(text).toContain(expected);
+    }
+    const lamps = screen.getByRole("group", { name: "Receiver stages" });
+    expect(lamps).toHaveTextContent("IOTimeFrameFACSDCMSC");
+  });
+
+  it("keeps the lamps while still searching", () => {
+    const stages = { io: "ok", time: "ok", frame: "none" };
+    render(<DrmNow status={doc({ locked: false, stages })} stale={false} running />);
+    expect(screen.getByRole("group", { name: "Receiver stages" })).toHaveTextContent("Frame");
+    expect(screen.queryByTestId("drm-details")).not.toBeInTheDocument();
+  });
+});

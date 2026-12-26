@@ -8,7 +8,7 @@
 //!   Pure DSP: no I/O, no threads.
 //! - [`comfort`]: per-VFO noise blanker, notch filters and noise reduction for HF listening.
 //! - [`wfm`]: 19 kHz pilot PLL (stereo carrier, lock detection) of the broadcast-FM multiplex.
-//! - [`rds`]: RDS receiver (57 kHz subcarrier to PS, RadioText, PI, PTY).
+//! - [`rds`]: RDS receiver (57 kHz subcarrier to PS, RadioText, PI, PTY and the other groups).
 //! - [`tones`]: CTCSS sub-tone and DTMF digit detection on NFM / AM audio.
 
 pub mod channel;
@@ -30,7 +30,7 @@ pub use channel::{
     DspError, Mode, OUTPUT_RATE, SSB_LOW_CUT_HZ,
 };
 pub use comfort::{ComfortConfig, NotchSetting};
-pub use rds::RdsInfo;
+pub use rds::{RdsDetails, RdsInfo};
 pub use spectrum::{SpectrumConfig, SpectrumError, SpectrumProcessor};
 pub use tones::{CTCSS_TONES_HZ, DTMF_TAIL_LEN, ToneDetector, canonical_ctcss};
 pub use zoom::{ZoomConfig, ZoomError, ZoomSpectrum, shift_for_span};

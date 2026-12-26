@@ -61,6 +61,20 @@ export function blockOf(freqHz: number | null): string | null {
   return DAB_BLOCKS.find(([, f]) => Math.abs(f - freqHz) <= 50_000)?.[0] ?? null;
 }
 
+export interface DabComponent {
+  primary: boolean;
+  ca: boolean;
+  transport: string;
+  type: string;
+  label: string;
+  scid: number | null;
+  subchannel: number | null;
+  bitrate: number | null;
+  cu: number | null;
+  startCu: number | null;
+  protection: string;
+}
+
 export interface DabService {
   /** Service id, four (or eight) upper-case hex digits. */
   sid: string;
@@ -72,15 +86,40 @@ export interface DabService {
   protection: string;
   /** Whether the service has an audio stream. */
   audio: boolean;
-  /** Now playing text; only for the selected service. */
+  /** Last station text heard; received only while the service is played. */
   dls: string | null;
+  /** When that text was received (Unix seconds). */
+  dlsTime: number | null;
   audioErrors: number | null;
+  shortLabel: string;
+  /** A component is scrambled. */
+  ca: boolean;
+  components: DabComponent[];
+  // Known only for the decoded service:
+  audioMode: string | null;
+  sampleRate: number | null;
+  channels: number | null;
+  /** Peak sample values left and right, 0..32767. */
+  level: [number, number] | null;
+  errors: { frame: number; rs: number; aac: number } | null;
+  xpadError: boolean;
 }
 
 export interface DabEnsemble {
   label: string;
   eid: string;
   ecc: string;
+  shortLabel: string;
+  /** `YYYY-MM-DDTHH:MM`. */
+  timeUtc: string | null;
+  timeOffsetH: number | null;
+}
+
+/** A transmitter identified on the channel. */
+export interface DabTii {
+  main: number;
+  sub: number;
+  delayKm: number | null;
 }
 
 /** An ensemble found on a block. */
@@ -110,6 +149,8 @@ export interface DabStatus {
   synced: boolean;
   snr: number | null;
   ficCrcErrors: number | null;
+  freqCorrectionHz: number | null;
+  tii: DabTii[];
   iqConnected: boolean;
   ensemble: DabEnsemble | null;
   services: DabService[];
@@ -160,8 +201,45 @@ function parseService(raw: unknown): DabService | null {
     protection: str(raw.protection),
     audio: raw.audio === true,
     dls: strOrNull(raw.dls),
+    dlsTime: numOrNull(raw.dls_time),
     audioErrors: numOrNull(raw.audio_errors),
+    shortLabel: str(raw.short_label),
+    ca: raw.ca === true,
+    components: list(raw.components).filter(isRec).map(parseComponent),
+    audioMode: strOrNull(raw.audio_mode),
+    sampleRate: numOrNull(raw.sample_rate),
+    channels: numOrNull(raw.channels),
+    level: parseLevel(raw.level),
+    errors: isRec(raw.errors)
+      ? {
+          frame: numOrNull(raw.errors.frame) ?? 0,
+          rs: numOrNull(raw.errors.rs) ?? 0,
+          aac: numOrNull(raw.errors.aac) ?? 0,
+        }
+      : null,
+    xpadError: raw.xpad_error === true,
   };
+}
+
+function parseComponent(raw: Record<string, unknown>): DabComponent {
+  return {
+    primary: raw.primary === true,
+    ca: raw.ca === true,
+    transport: str(raw.transport),
+    type: str(raw.type),
+    label: str(raw.label),
+    scid: numOrNull(raw.scid),
+    subchannel: numOrNull(raw.subchannel),
+    bitrate: numOrNull(raw.bitrate),
+    cu: numOrNull(raw.cu),
+    startCu: numOrNull(raw.start_cu),
+    protection: str(raw.protection),
+  };
+}
+
+function parseLevel(raw: unknown): [number, number] | null {
+  const [left, right] = list(raw).map(numOrNull);
+  return left != null && right != null ? [left, right] : null;
 }
 
 export function parseFound(raw: unknown): DabFound | null {
@@ -197,7 +275,24 @@ export function parseStatus(raw: unknown): DabStatus | null {
     snr: numOrNull(raw.snr),
     ficCrcErrors: numOrNull(raw.fic_crc_errors),
     iqConnected: raw.iq_connected === true,
-    ensemble: ens ? { label: str(ens.label), eid: str(ens.eid), ecc: str(ens.ecc) } : null,
+    freqCorrectionHz: numOrNull(raw.freq_correction_hz),
+    tii: list(raw.tii)
+      .filter(isRec)
+      .flatMap((t) => {
+        const main = numOrNull(t.main);
+        const sub = numOrNull(t.sub);
+        return main === null || sub === null ? [] : [{ main, sub, delayKm: numOrNull(t.delay_km) }];
+      }),
+    ensemble: ens
+      ? {
+          label: str(ens.label),
+          eid: str(ens.eid),
+          ecc: str(ens.ecc),
+          shortLabel: str(ens.short_label),
+          timeUtc: strOrNull(ens.time_utc),
+          timeOffsetH: numOrNull(ens.time_offset_h),
+        }
+      : null,
     services: list(raw.services)
       .map(parseService)
       .filter((s): s is DabService => s !== null),

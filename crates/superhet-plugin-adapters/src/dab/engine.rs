@@ -188,6 +188,8 @@ pub struct Setup {
     pub current_freq_hz: Option<u64>,
     /// Service to play from the start.
     pub service: Option<u32>,
+    /// Decode the transmitter identification (TII).
+    pub tii: bool,
     /// Timing of the "is there an ensemble" decision.
     pub timing: Timing,
     /// Program to start (`welle-cli`).
@@ -373,9 +375,9 @@ impl Engine {
                 &format!("rtl_tcp,127.0.0.1:{}", self.s.fake.port()),
                 "-w",
                 &web.port().to_string(),
-                // No transmitter identification: saves CPU, the plugin does not show it.
-                "-T",
             ])
+            // Transmitter identification costs some CPU and can be switched off.
+            .args((!self.s.tii).then_some("-T"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -717,20 +719,23 @@ impl Engine {
         let services: Vec<Value> = mux
             .into_iter()
             .flat_map(|m| m.services.iter())
-            .map(|s| {
-                let playing = Some(s.sid) == selected;
-                json!({
-                    "sid": s.sid_hex, "label": s.label, "pty": s.pty, "language": s.language,
-                    "codec": s.codec.label(), "bitrate": s.bitrate, "protection": s.protection,
-                    "audio": s.has_stream,
-                    "dls": if playing { s.dls.clone() } else { None },
-                    "audio_errors": if playing { Some(s.audio_errors) } else { None },
-                })
-            })
+            .map(|s| service_status(s, Some(s.sid) == selected))
             .collect();
-        let ensemble = mux.filter(|m| m.ensemble.known()).map(
-            |m| json!({"label": m.ensemble.label, "eid": m.ensemble.eid, "ecc": m.ensemble.ecc}),
-        );
+        let ensemble = mux.filter(|m| m.ensemble.known()).map(|m| {
+            json!({
+                "label": m.ensemble.label, "eid": m.ensemble.eid, "ecc": m.ensemble.ecc,
+                "short_label": m.ensemble.short_label,
+                "time_utc": m.time.as_ref().map(|t| t.utc.clone()),
+                "time_offset_h": m.time.as_ref().map(|t| t.offset_h),
+            })
+        });
+        let tii: Vec<Value> = mux
+            .into_iter()
+            .flat_map(|m| m.tii.iter())
+            .map(
+                |t| json!({"main": t.main, "sub": t.sub, "delay": t.delay, "delay_km": t.delay_km}),
+            )
+            .collect();
         let scan = self.scan.as_ref().map(|scan| {
             json!({
                 "active": true,
@@ -756,6 +761,7 @@ impl Engine {
             "freq_correction_hz": mux.map(|m| m.freq_correction_hz),
             "iq_connected": self.s.fake.connected(),
             "ensemble": ensemble,
+            "tii": tii,
             "services": services,
             "selected": selected.map(|sid| format!("{sid:04X}")),
             "playing": self.audio.is_some(),
@@ -764,6 +770,41 @@ impl Engine {
             "error": self.error,
         })
     }
+}
+
+/// One service of the status document. Audio format, level and errors exist only for the
+/// service that is decoded; its last station text stays with a service that played before.
+fn service_status(s: &Service, playing: bool) -> Value {
+    let components: Vec<Value> = s
+        .components
+        .iter()
+        .map(|c| {
+            json!({
+                "nr": c.nr, "primary": c.primary, "ca": c.ca, "transport": c.transport,
+                "type": c.kind, "label": c.label, "scid": c.scid, "subchannel": c.subchannel,
+                "bitrate": c.bitrate, "cu": c.cu, "start_cu": c.start_cu,
+                "protection": c.protection,
+            })
+        })
+        .collect();
+    let mut doc = json!({
+        "sid": s.sid_hex, "label": s.label, "short_label": s.short_label, "pty": s.pty,
+        "language": s.language, "codec": s.codec.label(), "bitrate": s.bitrate,
+        "protection": s.protection, "audio": s.has_stream, "ca": s.ca,
+        "components": components,
+        "dls": s.dls, "dls_time": (s.dls.is_some() && s.dls_time > 0).then_some(s.dls_time),
+        "audio_errors": playing.then_some(s.audio_errors),
+    });
+    if playing {
+        let (frame, rs, aac) = s.errors;
+        doc["audio_mode"] = json!(s.audio_mode);
+        doc["sample_rate"] = json!(s.sample_rate);
+        doc["channels"] = json!(s.channels);
+        doc["level"] = json!(s.level.map(|(left, right)| [left, right]));
+        doc["errors"] = json!({"frame": frame, "rs": rs, "aac": aac});
+        doc["xpad_error"] = json!(s.xpad_error);
+    }
+    doc
 }
 
 fn start_audio(link: &Arc<Link>, web: SocketAddr, service: &Service) -> AudioTask {
@@ -812,6 +853,29 @@ fn start_audio(link: &Arc<Link>, web: SocketAddr, service: &Service) -> AudioTas
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_status_carries_every_detail_and_marks_what_is_only_known_while_playing() {
+        let mux = mux::parse(include_bytes!("../../tests/dab/mux-locked.json")).expect("parse");
+        let playing = service_status(&mux.services[0], true);
+        assert_eq!(playing["sid"], "D210");
+        assert_eq!(playing["audio_mode"], "AAC");
+        assert_eq!(playing["sample_rate"], 48_000);
+        assert_eq!(playing["channels"], 2);
+        assert_eq!(playing["level"], json!([1200, 1100]));
+        assert_eq!(playing["errors"], json!({"frame": 1, "rs": 2, "aac": 0}));
+        assert_eq!(playing["audio_errors"], 3);
+        assert_eq!(playing["xpad_error"], false);
+        assert_eq!(playing["ca"], false);
+        assert_eq!(playing["components"][0]["subchannel"], 0);
+        assert_eq!(playing["components"][0]["cu"], 54);
+        assert_eq!(playing["dls_time"], 1_790_000_100);
+        let idle = service_status(&mux.services[1], false);
+        for key in ["audio_mode", "level", "errors", "dls_time"] {
+            assert!(idle.get(key).is_none_or(Value::is_null), "{key}");
+        }
+        assert!(idle["audio_errors"].is_null());
+    }
 
     #[test]
     fn control_messages_are_parsed_strictly() {

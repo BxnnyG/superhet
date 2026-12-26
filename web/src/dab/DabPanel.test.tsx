@@ -226,3 +226,79 @@ describe("DabPanel", () => {
     expect(enable).toHaveBeenCalled();
   });
 });
+
+describe("DabPanel details", () => {
+  const detailed = {
+    snr: 14.5,
+    freq_correction_hz: -310,
+    tii: [{ main: 17, sub: 3, delay: 42, delay_km: 6.1 }],
+    ensemble: {
+      label: "DR Deutschland",
+      eid: "D210",
+      ecc: "E0",
+      short_label: "DRDE",
+      time_utc: "2026-10-27T12:03",
+      time_offset_h: 1,
+    },
+    services: [
+      {
+        sid: "D210",
+        label: "Deutschlandfunk",
+        pty: "Information",
+        language: "German",
+        codec: "DAB+",
+        bitrate: 72,
+        protection: "EEP 3-A",
+        audio: true,
+        dls: "Nachrichten",
+        dls_time: 1_790_000_100,
+        audio_errors: 3,
+        audio_mode: "AAC",
+        sample_rate: 48000,
+        channels: 2,
+        level: [16384, 0],
+        errors: { frame: 1, rs: 2, aac: 0 },
+        xpad_error: true,
+        ca: false,
+        components: [
+          { primary: true, transport: "audio", type: "DAB+", subchannel: 0, cu: 54, start_cu: 0 },
+        ],
+      },
+      { sid: "E0D2FF01", label: "Journaline", audio: false, ca: true, components: [] },
+    ],
+  };
+
+  it("shows the ensemble and service details and lists data services", async () => {
+    const { r } = await setup({ status: detailed });
+    render(<DabPanel r={r} />);
+    const ensemble = screen.getByTestId("dab-ensemble-details").textContent ?? "";
+    for (const expected of [
+      "ECCE0",
+      "CountryGermany",
+      "2026-10-27 12:03 UTC (local +1 h)",
+      "FIC CRC errors2 since tuning",
+      "-310 Hz",
+      "main 17 sub 3, delay 6.1 km",
+    ]) {
+      expect(ensemble).toContain(expected);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Details of Deutschlandfunk" }));
+    const service = screen.getByTestId("dab-service-details").textContent ?? "";
+    for (const expected of [
+      "SIdD210",
+      "LanguageGerman",
+      "ProtectionEEP 3-A",
+      "48 kHz, stereo",
+      "L -6 dBFS, R silent",
+      "frame 1, Reed-Solomon 2, AAC 0",
+      "length mismatch",
+      "sub-channel 0",
+      "54 CU from 0",
+    ]) {
+      expect(service).toContain(expected);
+    }
+    const data = screen.getByRole("list", { name: "Data services" });
+    expect(data).toHaveTextContent("Journaline");
+    expect(data).toHaveTextContent("scrambled");
+  });
+});

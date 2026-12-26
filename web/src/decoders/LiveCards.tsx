@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import type { AudioController, AudioSnapshot } from "../audio/controller";
+import { usePermissions } from "../auth/context";
+import { canModifyVfo } from "../auth/permissions";
 import {
   ptyName,
   rdsQualityLevel,
@@ -11,6 +13,7 @@ import { formatCtcss, type ToneState } from "../audio/tones";
 import { Badge, Button, EmptyState, Select, Toggle, cn } from "../ui";
 import type { Vfo, VfoPatch } from "../vfo/api";
 import { MODE_LABEL, vfoColor } from "../vfo/model";
+import { RdsDetails } from "../vfo/RdsDetails";
 import { SQUELCH_OPTIONS, copyDigits } from "../vfo/TonesPanel";
 import { formatMhz } from "./events";
 
@@ -64,7 +67,13 @@ export function LiveCards({ vfos, selectedId, audio, audioSnap, onUpdate }: Prop
     <div className="flex flex-col gap-2 px-3 py-3" aria-label="Live decoders" role="group">
       {cards.map((v) =>
         hasRds(v) ? (
-          <RdsCard key={v.id} vfo={v} rds={audioSnap.rds[v.id]} selected={v.id === selectedId} />
+          <RdsCard
+            key={v.id}
+            vfo={v}
+            rds={audioSnap.rds[v.id]}
+            selected={v.id === selectedId}
+            onUpdate={onUpdate}
+          />
         ) : (
           <TonesCard
             key={v.id}
@@ -124,11 +133,14 @@ export function RdsCard({
   vfo,
   rds,
   selected,
+  onUpdate,
 }: {
   vfo: Vfo;
   rds: RdsState | undefined;
   selected: boolean;
+  onUpdate: Update;
 }) {
+  const perms = usePermissions();
   const synced = rds?.synced === true;
   const hasData = rds !== undefined;
   const status = synced ? (
@@ -193,6 +205,12 @@ export function RdsCard({
               </Badge>
             )}
           </div>
+          <RdsDetails
+            rds={rds}
+            freqHz={vfo.freqHz}
+            deemphasis={vfo.deemphasis}
+            onTune={canModifyVfo(perms, vfo) ? (freqHz) => onUpdate(vfo.id, { freqHz }) : undefined}
+          />
         </>
       ) : (
         <p className="text-xs text-fg-subtle">

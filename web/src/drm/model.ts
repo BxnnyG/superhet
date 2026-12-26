@@ -60,12 +60,17 @@ export interface DrmSignal {
   merDb: number | null;
   dopplerHz: number | null;
   delayMs: number | null;
+  wmerDb: number | null;
+  /** Position of the DC carrier in the input. */
+  dcFreqHz: number | null;
+  sampleOffsetHz: number | null;
 }
 
 /** One stage of the receiver: nothing yet, working, CRC error, data error. */
 export type StageState = "none" | "ok" | "crc" | "error";
 
 export interface DrmStages {
+  io: StageState;
   time: StageState;
   frame: StageState;
   fac: StageState;
@@ -138,6 +143,7 @@ const stage = (v: unknown): StageState => STAGES.find((s) => s === v) ?? "none";
 function parseStages(raw: unknown): DrmStages | null {
   if (!isRec(raw)) return null;
   return {
+    io: stage(raw.io),
     time: stage(raw.time),
     frame: stage(raw.frame),
     fac: stage(raw.fac),
@@ -186,6 +192,9 @@ function parseSignal(raw: unknown): DrmSignal | null {
     merDb: num(raw.mer_db),
     dopplerHz: num(raw.doppler_hz),
     delayMs: num(raw.delay_ms),
+    wmerDb: num(raw.wmer_db),
+    dcFreqHz: num(raw.dc_freq_hz),
+    sampleOffsetHz: num(raw.sample_offset_hz),
   };
 }
 

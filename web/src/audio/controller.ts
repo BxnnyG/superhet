@@ -10,6 +10,7 @@ import { DEFAULT_TARGET_MS } from "./jitter";
 import { loadSilent, saveSilent } from "./listen";
 import { clampMaster, loadMaster, saveMaster } from "./master";
 import { isEmptyRds, sameRds, type RdsState } from "./rds";
+import type { RdsDetail } from "./rdsDetail";
 import { AudioSocket, normalizeVfoIds } from "./socket";
 import { applyTones, isEmptyTones, sameTones, type ToneState, type TonesMessage } from "./tones";
 
@@ -122,6 +123,7 @@ export class AudioController {
       onMessage: opts.onMessage,
       onFrame: (f) => this.onFrame(f),
       onRds: (id, state) => this.onRds(id, state),
+      onRdsDetail: (id, detail) => this.onRdsDetail(id, detail),
       onTones: (msg) => this.onTones(msg),
       onStatus: (socket) => this.publish({ socket }),
       onError: (m) => this.setError(m),
@@ -338,8 +340,18 @@ export class AudioController {
       this.rds = withoutRds(this.rds, id);
     } else {
       if (cur && sameRds(cur, state)) return;
-      this.rds = { ...this.rds, [id]: state };
+      // The extended state belongs to the station: it stays while the PI does.
+      const detail = cur && cur.pi === state.pi ? cur.detail : undefined;
+      this.rds = { ...this.rds, [id]: detail ? { ...state, detail } : state };
     }
+    this.publish({ rds: this.rds });
+  }
+
+  private onRdsDetail(id: number, detail: RdsDetail): void {
+    const cur = this.rds[id];
+    // The basic state comes first; a detail message without one is stale.
+    if (!cur) return;
+    this.rds = { ...this.rds, [id]: { ...cur, detail } };
     this.publish({ rds: this.rds });
   }
 

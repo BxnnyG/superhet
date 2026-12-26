@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use axum::body::Bytes;
 use futures_util::StreamExt;
 use superhet_bus::audio::AudioFrame;
-use superhet_bus::rds::RdsMessage;
+use superhet_bus::rds::{RdsDetailMessage, RdsMessage};
 use superhet_bus::tones::TonesMessage;
 use tokio::sync::{Mutex, Notify, oneshot};
 
@@ -366,8 +366,15 @@ enum Item {
 
 /// Validate an RDS message of the stream's VFO.
 fn rds_item(payload: &[u8], vfo: u32) -> Option<Item> {
-    match RdsMessage::parse(payload) {
-        Ok(message) if message.vfo == vfo => Some(Item::Text {
+    let parsed = RdsMessage::parse(payload)
+        .map(|message| message.vfo)
+        .or_else(|basic| {
+            RdsDetailMessage::parse(payload)
+                .map(|message| message.vfo)
+                .map_err(|_| basic)
+        });
+    match parsed {
+        Ok(id) if id == vfo => Some(Item::Text {
             vfo,
             json: Bytes::copy_from_slice(payload),
         }),

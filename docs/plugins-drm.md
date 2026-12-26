@@ -38,8 +38,10 @@ processes; the plugin only feeds them and reads what they report.
   `missing`, `unsupported`, `failed`; searched places; codecs), `locked`, `signal` (SNR, MER,
   Doppler, delay), `stages` (time, frame, FAC, SDC, MSC: none / ok / crc / error), `mode`,
   `services`, `text`, `time_utc` (the multiplex's clock), `if_level_db`. The web UI panel
-  (`web/src/drm/`) shows the station with its codec, bit rate and text message, the mode, SNR / MER and
-  the FAC / SDC / MSC indicators, the other services of the multiplex, and a "Needs Dream" notice
+  (`web/src/drm/`) shows the station with its codec, bit rate and text message, the mode, SNR / MER,
+  all six sync lamps (IO, time, frame, FAC, SDC, MSC), the other services of the multiplex, the
+  transmission details (WMER, Doppler, delay spread, IF level, DC carrier position, sample rate
+  offset, interleaver, SDC modulation, protection levels, service counts) and a "Needs Dream" notice
   while the tool is missing.
 - **Config** (`plugins/drm/schema/config.json`, all optional): `audio` (default true; false decodes
   and reports but plays nothing), `invert` (default false), `mlc_iterations` (0-4, default 1; more

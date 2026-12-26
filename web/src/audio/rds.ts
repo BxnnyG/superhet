@@ -1,6 +1,8 @@
 // RDS state of a VFO as sent by the daemon on the audio socket (docs/protocol-audio.md,
 // "RDS state"). One message is the complete state; an empty one clears the display.
 
+import type { RdsDetail } from "./rdsDetail";
+
 export interface RdsState {
   /** Block synchronisation holds right now, i.e. data is being received. */
   synced: boolean;
@@ -21,6 +23,8 @@ export interface RdsState {
   bler: number | null;
   /** Reception quality 0..100 (100 - bler, 0 without sync); null together with bler. */
   quality: number | null;
+  /** The extended state (`rds_detail`); absent from daemons that do not send it. */
+  detail?: RdsDetail;
 }
 
 export interface RdsMessage {

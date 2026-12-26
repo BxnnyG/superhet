@@ -18,9 +18,11 @@
 //!    sync after two valid blocks at the right distance, loss after too many bad blocks, quick
 //!    re-sync after a bit slip. Error bursts of up to five bits are corrected in sync; a
 //!    correction is only accepted when the flipped bits are among the least reliable ones.
-//! 6. Group decoding: PI (every group), PTY and TP (every group), groups 0A/0B (PS, TA, M/S) and
-//!    2A/2B (RadioText). Content that needed a correction, and every change of content that was
-//!    already complete, is only taken over after it was received twice in a row.
+//! 6. Group decoding: PI (every group), PTY and TP (every group), groups 0A/0B (PS, TA, M/S),
+//!    2A/2B (RadioText) and 15B (TA, M/S). Content that needed a correction, and every change of
+//!    content that was already complete, is only taken over after it was received twice in a
+//!    row. The other groups (alternative frequencies, RadioText Plus, clock, other networks,
+//!    ...) are in [`extras`].
 
 use std::sync::OnceLock;
 
@@ -28,6 +30,14 @@ use num_complex::Complex32;
 
 use crate::fir::{DecimFir, design_lowpass};
 use crate::resample::Resampler;
+
+mod extras;
+
+use extras::Extras;
+pub use extras::{
+    AID_RT_PLUS, Af, AfList, BlockStats, Clock, Di, OtherNetwork, Pin, RdsDetails, RtPlus,
+    RtPlusTag,
+};
 
 /// RDS bit rate in bit/s.
 pub const BIT_RATE_HZ: f64 = 1187.5;
@@ -507,6 +517,7 @@ struct GroupDecoder {
     rt_pending_b: [Option<[u8; 2]>; RT_LEN / 4],
     rt_ab: Option<bool>,
     rt_ab_pending: Option<bool>,
+    extras: Extras,
 }
 
 impl GroupDecoder {
@@ -526,21 +537,26 @@ impl GroupDecoder {
             rt_pending_b: [None; RT_LEN / 4],
             rt_ab: None,
             rt_ab_pending: None,
+            extras: Extras::new(0),
         }
     }
 
     fn reset(&mut self) {
         let revision = self.revision;
+        let extras = self.extras.revision();
         *self = Self::new();
         self.revision = revision + 1;
+        self.extras = Extras::new(extras + 1);
     }
 
     fn clear_station(&mut self) {
         let pi = self.info.pi;
         let revision = self.revision;
+        let extras = self.extras.revision();
         *self = Self::new();
         self.info.pi = pi;
         self.revision = revision;
+        self.extras = Extras::new(extras + 1);
     }
 
     fn event(&mut self, event: BlockEvent) {
@@ -566,6 +582,9 @@ impl GroupDecoder {
                     self.blocks = [None; 4];
                 }
                 self.blocks[usize::from(pos)] = Some((info, corrected));
+                if pos == 1 && !corrected {
+                    self.extras.count_group(info);
+                }
                 if pos == 2 {
                     self.c_prime = c_prime;
                 }
@@ -637,8 +656,16 @@ impl GroupDecoder {
         match group {
             0 => self.group_ps(b, d, clean),
             2 => self.group_rt(b, c.map(|(v, _)| v), d, version_b, clean),
+            // 15B: fast switching information, TA and M/S as in group 0.
+            15 if version_b && !cb => {
+                self.info.ta = Some(b & 0x0010 != 0);
+                self.info.music = Some(b & 0x0008 != 0);
+            }
             _ => {}
         }
+        // In version B groups block C repeats the PI, it carries no information of its own.
+        self.extras
+            .group(b, !cb, c.filter(|_| !version_b), Some((d, cd)));
         self.info.ps = self.ps_text();
         self.info.rt = self.rt_text();
         if self.info != before {
@@ -682,6 +709,7 @@ impl GroupDecoder {
             self.rt = [None; RT_LEN];
             self.rt_pending = [None; RT_LEN / 4];
             self.rt_pending_b = [None; RT_LEN / 4];
+            self.extras.text_replaced();
         }
         self.rt_ab = Some(ab);
     }
@@ -700,6 +728,9 @@ impl GroupDecoder {
             let known = self.rt[seg * 2].zip(self.rt[seg * 2 + 1]);
             let trusted = clean && known.is_none_or(|k| k == (chars[0], chars[1]));
             if trusted || self.rt_pending_b[seg] == Some(chars) {
+                if known.is_some_and(|k| k != (chars[0], chars[1])) {
+                    self.extras.text_replaced();
+                }
                 self.rt[seg * 2] = Some(chars[0]);
                 self.rt[seg * 2 + 1] = Some(chars[1]);
                 self.rt_pending_b[seg] = None;
@@ -715,11 +746,12 @@ impl GroupDecoder {
             (d >> 8) as u8,
             (d & 0xFF) as u8,
         ];
-        let known = (0..4)
-            .map(|i| self.rt[seg * 4 + i])
-            .collect::<Option<Vec<u8>>>();
-        let trusted = clean && known.is_none_or(|k| k == chars);
+        let replaces = (0..4).any(|i| self.rt[seg * 4 + i].is_some_and(|k| k != chars[i]));
+        let trusted = clean && !replaces;
         if trusted || self.rt_pending[seg] == Some(chars) {
+            if replaces {
+                self.extras.text_replaced();
+            }
             for (i, ch) in chars.iter().enumerate() {
                 self.rt[seg * 4 + i] = Some(*ch);
             }
@@ -825,6 +857,7 @@ pub struct RdsDecoder {
     /// Blocks seen in sync since the last reset (for diagnostics).
     good_blocks: u64,
     bad_blocks: u64,
+    corrected_blocks: u64,
     /// Every decided bit (test builds only).
     #[cfg(test)]
     pub(crate) bit_log: Vec<bool>,
@@ -869,6 +902,7 @@ impl RdsDecoder {
             unsynced_bits: 0,
             good_blocks: 0,
             bad_blocks: 0,
+            corrected_blocks: 0,
             #[cfg(test)]
             bit_log: Vec::new(),
             #[cfg(test)]
@@ -887,6 +921,7 @@ impl RdsDecoder {
         self.unsynced_bits = 0;
         self.good_blocks = 0;
         self.bad_blocks = 0;
+        self.corrected_blocks = 0;
     }
 
     /// Restarts carrier and bit-clock recovery.
@@ -916,6 +951,25 @@ impl RdsDecoder {
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.groups.revision
+    }
+
+    /// Everything beyond [`Self::info`]. Builds the strings and lists on every call.
+    #[must_use]
+    pub fn details(&self) -> RdsDetails {
+        self.groups.extras.details(
+            &self.groups.rt,
+            BlockStats {
+                good: self.good_blocks,
+                bad: self.bad_blocks,
+                corrected: self.corrected_blocks,
+            },
+        )
+    }
+
+    /// Counter that increases whenever [`Self::details`] changes, apart from the statistics.
+    #[must_use]
+    pub fn details_revision(&self) -> u64 {
+        self.groups.extras.revision()
     }
 
     /// True while the block synchronisation holds.
@@ -1119,10 +1173,11 @@ impl RdsDecoder {
                     ..
                 } => {
                     self.good_blocks += 1;
+                    self.corrected_blocks += u64::from(corrected);
                     #[cfg(test)]
                     self.block_log.push((pos, info, corrected));
                     #[cfg(not(test))]
-                    let _ = (pos, info, corrected);
+                    let _ = (pos, info);
                 }
                 BlockEvent::Bad { .. } | BlockEvent::SoftPi { .. } => self.bad_blocks += 1,
                 BlockEvent::Lost => {}
