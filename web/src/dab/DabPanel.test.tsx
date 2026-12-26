@@ -253,10 +253,9 @@ describe("DabPanel details", () => {
         dls: "Nachrichten",
         dls_time: 1_790_000_100,
         audio_errors: 3,
-        audio_mode: "AAC",
+        audio_mode: "HE-AAC, 48 kHz Mono",
         sample_rate: 48000,
-        channels: 2,
-        level: [16384, 0],
+        level: [32768, 0],
         errors: { frame: 1, rs: 2, aac: 0 },
         xpad_error: true,
         ca: false,
@@ -278,6 +277,7 @@ describe("DabPanel details", () => {
       "2026-10-27 12:03 UTC (local +1 h)",
       "FIC CRC errors2 since tuning",
       "-310 Hz",
+      "Transmitters (TII) heard since tuning",
       "main 17 sub 3, delay 6.1 km",
     ]) {
       expect(ensemble).toContain(expected);
@@ -288,8 +288,8 @@ describe("DabPanel details", () => {
       "SIdD210",
       "LanguageGerman",
       "ProtectionEEP 3-A",
-      "48 kHz, stereo",
-      "L -6 dBFS, R silent",
+      "48 kHz, mono",
+      "L 0 dBFS, R silent",
       "frame 1, Reed-Solomon 2, AAC 0",
       "length mismatch",
       "sub-channel 0",
@@ -297,8 +297,10 @@ describe("DabPanel details", () => {
     ]) {
       expect(service).toContain(expected);
     }
-    const data = screen.getByRole("list", { name: "Data services" });
+    const data = screen.getByRole("list", { name: "Data-only entries" });
     expect(data).toHaveTextContent("Journaline");
     expect(data).toHaveTextContent("scrambled");
+    // Only one list may answer to "Services" (the browser specs match the name by substring).
+    expect(screen.getAllByRole("list", { name: /services/i })).toHaveLength(1);
   });
 });

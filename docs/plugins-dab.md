@@ -16,9 +16,9 @@ service, which reaches the browser as an ordinary Opus stream.
   demodulator, FIC CRC errors) for aiming the antenna.
 - **Details.** Per service: SId, short label, programme type, language, protection level,
   conditional access, components with sub-channel and capacity units, and for the played service
-  audio format, sample rate, mono/stereo, peak level, frame / Reed-Solomon / AAC errors and X-PAD
+  audio format, sample rate, mono/stereo (as the audio format names it), peak level, frame / Reed-Solomon / AAC errors and X-PAD
   length errors. Per ensemble: ECC and country, ensemble time, SNR, FIC CRC errors, frequency
-  correction and the transmitters identified by TII. Data services are listed, not decoded.
+  correction and the transmitters identified by TII since tuning. Data services are listed, not decoded.
 - **Now playing.** DLS text and the slideshow image of the selected service. Both are decoded
   only for the selected service (welle-cli decodes services on demand, which keeps CPU low).
 - **Audio.** The selected service as 48 kHz stereo Opus on `sh.v1.dev.<dev>.audio.<id>`
@@ -71,7 +71,11 @@ A refused message (unknown block, bad id) becomes a `dab.error` event, never a c
 
 Each service also carries `short_label`, `ca`, `components` (`transport`, `type`, `subchannel`,
 `bitrate`, `cu`, `start_cu`, `protection`, `scid`, `ca`), `dls_time`, and, only while it is played,
-`audio_mode`, `sample_rate`, `channels`, `level` `[left, right]`, `errors` and `xpad_error`.
+`audio_mode`, `sample_rate`, `level` `[left, right]`, `errors` and `xpad_error`. welle.io never
+resets the last level or the X-PAD flag, so `level` is left out when it is older than 10 s and
+`xpad_error` is only true for a mismatch of the last 60 s. `time_offset_h` is welle.io's figure,
+which computes it as hours + minutes / 30: a half-hour zone arrives one half hour too high (+5:30
+as 6).
 
 `mode` is `idle`, `tuned` or `scanning`; during a scan `scan` is `{"active":true,"index","total",
 "channel","started_unix_ms","found":[...]}`. The slide of the selected service is the media object
@@ -113,7 +117,8 @@ the old block reach the new decoder).
   (`plugins/dab/loopback-bind.c`) that makes it listen on 127.0.0.1 only, also with host
   networking. Outside the image (development host) the adapter logs a warning instead.
 - **TII.** Needs a good signal; welle.io reports only ids and the relative delay, not transmitter
-  names or positions. It costs some CPU (config `tii`).
+  names or positions, and never drops an entry, so the list is what was heard since tuning. It costs
+  some CPU (config `tii`).
 - **Not covered.** No EPG/Journaline, no data service contents, no
   recording of the DAB stream yet (it is an ordinary audio stream, so recording and Instant Replay
   can use it later).

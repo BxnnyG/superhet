@@ -158,6 +158,7 @@ function TabBody({ r, tab, phoneUp }: { r: Receiver; tab: InspectorTab; phoneUp:
           showDemodulator={!phoneUp}
           digital={{ device: r.device, plugins: r.plugins }}
           device={r.device}
+          deviceState={r.tuningSnap.state}
           sampleRateHz={r.tuningSnap.state?.sampleRate}
           onUpdate={(id, patch) => r.vfoCtl.update(id, patch)}
           onRemove={(id) => r.vfoCtl.remove(id)}
@@ -192,6 +193,7 @@ function TabBody({ r, tab, phoneUp }: { r: Receiver; tab: InspectorTab; phoneUp:
           events={r.decoderEvents}
           plugins={r.plugins}
           device={r.device}
+          deviceState={r.tuningSnap.state}
           onUpdate={(id, patch) => r.vfoCtl.update(id, patch)}
           onTune={r.tuneTo}
         />

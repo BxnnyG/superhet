@@ -35,8 +35,8 @@ mod extras;
 
 use extras::Extras;
 pub use extras::{
-    AID_RT_PLUS, Af, AfList, BlockStats, Clock, Di, OtherNetwork, Pin, RdsDetails, RtPlus,
-    RtPlusTag,
+    AF_LISTS, AF_PAIRS, AID_RT_PLUS, Af, AfList, BlockStats, Clock, Di, EON_AF, EON_MAPPED,
+    EON_MAX, ODA_MAX, OtherNetwork, Pin, RT_PLUS_TAGS, RdsDetails, RtPlus, RtPlusTag,
 };
 
 /// RDS bit rate in bit/s.

@@ -16,13 +16,19 @@ use super::rds_char;
 /// Application identification of RadioText Plus.
 pub const AID_RT_PLUS: u16 = 0x4BD7;
 
-const AF_LISTS: usize = 8;
-const AF_PAIRS: usize = 16;
-const EON_MAX: usize = 12;
-const EON_AF: usize = 25;
-const EON_MAPPED: usize = 4;
-const ODA_MAX: usize = 8;
-const SEEN: usize = 128;
+/// Capacities: what one station can make the decoder keep.
+pub const AF_LISTS: usize = 8;
+pub const AF_PAIRS: usize = 16;
+pub const EON_MAX: usize = 12;
+pub const EON_AF: usize = 25;
+pub const EON_MAPPED: usize = 16;
+pub const ODA_MAX: usize = 8;
+pub const RT_PLUS_TAGS: usize = 6;
+/// Unconfirmed entries remembered per kind. Must exceed the number of different entries a
+/// station repeats in one cycle, else none of them is ever seen twice.
+const SEEN: usize = 512;
+/// The 3A group type code (15B) that reports a temporary data fault.
+const ODA_FAULT: u8 = 31;
 
 /// Modified Julian Date of 1970-01-01.
 const MJD_UNIX_EPOCH: i64 = 40_587;
@@ -166,8 +172,8 @@ impl<T: Copy + PartialEq> Slot<T> {
     }
 }
 
-/// The last receptions of list entries: an entry counts from its second reception on.
-#[derive(Debug, Clone, Copy)]
+/// A ring of keys received once.
+#[derive(Debug, Clone)]
 struct Seen {
     keys: [u64; SEEN],
     len: usize,
@@ -185,8 +191,8 @@ impl Default for Seen {
 }
 
 impl Seen {
-    fn twice(&mut self, kind: u8, data: u64) -> bool {
-        let key = u64::from(kind) << 56 | data;
+    /// True if `key` was offered before; remembers it otherwise.
+    fn twice(&mut self, key: u64) -> bool {
         if self.keys[..self.len].contains(&key) {
             return true;
         }
@@ -197,12 +203,15 @@ impl Seen {
     }
 }
 
-const SEEN_AF_HEAD: u8 = 1;
-const SEEN_AF_PAIR: u8 = 2;
-const SEEN_EON: u8 = 3;
-const SEEN_EON_AF: u8 = 4;
-const SEEN_EON_MAP: u8 = 5;
-const SEEN_ODA: u8 = 6;
+/// One ring per kind, so that a long list of one kind cannot push out another.
+const SEEN_AF_HEAD: usize = 0;
+const SEEN_AF_PAIR: usize = 1;
+const SEEN_EON: usize = 2;
+const SEEN_EON_AF: usize = 3;
+const SEEN_EON_MAP: usize = 4;
+const SEEN_ODA: usize = 5;
+const SEEN_RT_TAG: usize = 6;
+const SEEN_KINDS: usize = 7;
 
 /// A fixed-capacity list.
 #[derive(Debug, Clone, Copy)]
@@ -252,7 +261,8 @@ struct RawEon {
     ta: Slot<bool>,
     pin: Slot<u16>,
     linkage: Slot<u16>,
-    af: List<u8, EON_AF>,
+    /// kHz.
+    af: List<u32, EON_AF>,
     mapped: List<(u8, u8, bool), EON_MAPPED>,
 }
 
@@ -262,13 +272,6 @@ struct RawTag {
     content: u8,
     start: u8,
     len: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RawRtPlus {
-    toggle: bool,
-    running: bool,
-    tags: [RawTag; 2],
 }
 
 /// Decoder state of the extended groups of one station.
@@ -288,10 +291,13 @@ pub(super) struct Extras {
     af_len: usize,
     eon: [RawEon; EON_MAX],
     eon_len: usize,
-    rt_plus: Slot<RawRtPlus>,
+    /// RT+ item toggle and item running bits.
+    rt_item: Slot<(bool, bool)>,
+    /// Confirmed RT+ tags of the current text, one per content type.
+    rt_tags: List<RawTag, RT_PLUS_TAGS>,
     oda: List<(u8, u16), ODA_MAX>,
     groups: [u32; 32],
-    seen: Seen,
+    seen: Box<[Seen; SEEN_KINDS]>,
     revision: u64,
 }
 
@@ -311,10 +317,11 @@ impl Extras {
             af_len: 0,
             eon: [RawEon::default(); EON_MAX],
             eon_len: 0,
-            rt_plus: Slot::default(),
+            rt_item: Slot::default(),
+            rt_tags: List::default(),
             oda: List::default(),
             groups: [0; 32],
-            seen: Seen::default(),
+            seen: Box::default(),
             revision,
         }
     }
@@ -338,9 +345,19 @@ impl Extras {
 
     /// The RadioText changed: tags point into the old message.
     pub(super) fn text_replaced(&mut self) {
-        let had = self.rt_plus.value.is_some();
-        self.rt_plus = Slot::default();
+        let had = !self.rt_tags.as_slice().is_empty();
+        self.clear_tags();
         self.changed(had);
+    }
+
+    /// Forgets the tags, also those received once: after a change each needs two receptions.
+    fn clear_tags(&mut self) {
+        self.rt_tags = List::default();
+        self.seen[SEEN_RT_TAG] = Seen::default();
+    }
+
+    fn twice(&mut self, kind: usize, key: u64) -> bool {
+        self.seen[kind].twice(key)
     }
 
     /// Handles one group. `b` is block B, `c` and `d` the other blocks with their correction
@@ -394,9 +411,8 @@ impl Extras {
                 let carrier = (b & 0x1F) as u8;
                 if let Some((aid, _)) = d_ok
                     && aid != 0
-                    && self
-                        .seen
-                        .twice(SEEN_ODA, u64::from(carrier) << 16 | u64::from(aid))
+                    && carrier != ODA_FAULT
+                    && self.twice(SEEN_ODA, u64::from(carrier) << 16 | u64::from(aid))
                 {
                     let added = self.oda.insert((carrier, aid));
                     self.changed(added);
@@ -455,7 +471,7 @@ impl Extras {
 
     fn pin_block(&mut self, d: Option<(u16, bool)>) {
         if let Some((d, clean)) = d
-            && pin_of(d).is_some()
+            && pin_valid_or_cleared(d)
         {
             let changed = self.pin.offer(d, clean);
             self.changed(changed);
@@ -472,7 +488,7 @@ impl Extras {
             }
             self.af_current = self.af[..self.af_len].iter().position(|l| l.head == y);
             if self.af_current.is_none()
-                && self.seen.twice(SEEN_AF_HEAD, u64::from(y))
+                && self.twice(SEEN_AF_HEAD, u64::from(y))
                 && self.af_len < AF_LISTS
             {
                 self.af[self.af_len] = RawAfList {
@@ -506,7 +522,7 @@ impl Extras {
         };
         let head = self.af[i].head;
         let key = u64::from(head) << 16 | u64::from(x) << 8 | u64::from(y);
-        if self.seen.twice(SEEN_AF_PAIR, key) {
+        if self.twice(SEEN_AF_PAIR, key) {
             let added = self.af[i].pairs.insert((x, y));
             self.changed(added);
         }
@@ -572,7 +588,7 @@ impl Extras {
         if let Some(n) = self.eon[..self.eon_len].iter().position(|e| e.pi == pi) {
             return Some(n);
         }
-        if !self.seen.twice(SEEN_EON, u64::from(pi)) || self.eon_len == EON_MAX {
+        if !self.twice(SEEN_EON, u64::from(pi)) || self.eon_len == EON_MAX {
             return None;
         }
         self.eon[self.eon_len] = RawEon {
@@ -597,11 +613,15 @@ impl Extras {
                 changed |= self.eon[n].ps[usize::from(variant)].offer([hi, lo], clean_c);
             }
             4 => {
-                if (is_vhf(hi) || is_vhf(lo)) && self.seen.twice(SEEN_EON_AF, key) {
-                    for code in [hi, lo] {
-                        if is_vhf(code) {
-                            changed |= self.eon[n].af.insert(code);
-                        }
+                // Code 250 announces that the second code is an LF / MF frequency.
+                let found = if hi == 250 {
+                    [lf_mf_khz(lo), None]
+                } else {
+                    [hi, lo].map(|code| is_vhf(code).then(|| vhf_khz(code)))
+                };
+                if found.iter().any(Option::is_some) && self.twice(SEEN_EON_AF, key) {
+                    for khz in found.into_iter().flatten() {
+                        changed |= self.eon[n].af.insert(khz);
                     }
                 }
             }
@@ -613,7 +633,7 @@ impl Extras {
                     } else {
                         is_vhf(lo)
                     })
-                    && self.seen.twice(SEEN_EON_MAP, key)
+                    && self.twice(SEEN_EON_MAP, key)
                 {
                     changed |= self.eon[n].mapped.insert((hi, lo, am));
                 }
@@ -623,7 +643,7 @@ impl Extras {
                 changed |= self.eon[n].pty.offer((c >> 11) as u8, clean_c);
                 changed |= self.eon[n].ta.offer(c & 1 != 0, clean_c);
             }
-            14 if pin_of(c).is_some() => changed |= self.eon[n].pin.offer(c, clean_c),
+            14 if pin_valid_or_cleared(c) => changed |= self.eon[n].pin.offer(c, clean_c),
             _ => {}
         }
         self.changed(changed);
@@ -641,18 +661,53 @@ impl Extras {
             start: ((d >> 5) & 0x3F) as u8,
             len: (d & 0x1F) as u8,
         };
-        let tags = RawRtPlus {
-            toggle,
-            running: b & 0x0008 != 0,
-            tags: [first, second],
-        };
-        if self.rt_plus.value.is_some_and(|t| t.toggle != toggle) && clean {
-            // A new item: the old tags are gone even before the new ones are confirmed.
-            self.rt_plus = Slot::default();
-            self.revision += 1;
+        let running = b & 0x0008 != 0;
+        let previous = self.rt_item.value.map(|(t, _)| t);
+        let mut changed = self.rt_item.offer((toggle, running), clean);
+        if self.rt_item.value.map(|(t, _)| t) != Some(toggle) {
+            // A new item: the old tags are gone even before it is confirmed.
+            if clean && previous.is_some() {
+                self.rt_item = Slot::default();
+                self.rt_item.offer((toggle, running), clean);
+                self.clear_tags();
+                changed = true;
+            } else {
+                self.changed(changed);
+                return;
+            }
+        } else if previous.is_some_and(|t| t != toggle) {
+            self.clear_tags();
         }
-        let changed = self.rt_plus.offer(tags, clean);
+        for tag in [first, second] {
+            // Content type 0 is the dummy tag.
+            if tag.content == 0 {
+                continue;
+            }
+            let key = u64::from(toggle) << 24
+                | u64::from(tag.content) << 16
+                | u64::from(tag.start) << 8
+                | u64::from(tag.len);
+            if self.twice(SEEN_RT_TAG, key) {
+                changed |= self.upsert_tag(tag);
+            }
+        }
         self.changed(changed);
+    }
+
+    fn upsert_tag(&mut self, tag: RawTag) -> bool {
+        let same = self
+            .rt_tags
+            .as_slice()
+            .iter()
+            .position(|t| t.content == tag.content);
+        match same {
+            Some(i) if self.rt_tags.items[i] == tag => false,
+            Some(i) => {
+                self.rt_tags.items[i] = tag;
+                true
+            }
+            None => self.rt_tags.insert(tag),
+        }
     }
 
     /// The readable form. `rt` holds the RadioText characters received so far.
@@ -682,7 +737,7 @@ impl Extras {
                     ta: e.ta.value,
                     pin: e.pin.value.and_then(pin_of),
                     linkage: e.linkage.value,
-                    af_khz: e.af.as_slice().iter().map(|&c| vhf_khz(c)).collect(),
+                    af_khz: e.af.as_slice().to_vec(),
                     mapped_khz: e
                         .mapped
                         .as_slice()
@@ -699,27 +754,25 @@ impl Extras {
                 }
             })
             .collect();
-        let rt_plus = self.rt_plus.value.and_then(|raw| {
-            let tags: Vec<RtPlusTag> = raw
-                .tags
-                .iter()
-                // Content type 0 is the dummy tag.
-                .filter(|t| t.content != 0)
-                .filter_map(|t| {
-                    let from = usize::from(t.start);
-                    let chars = rt.get(from..=from + usize::from(t.len))?;
-                    let codes = chars.iter().copied().collect::<Option<Vec<u8>>>()?;
-                    Some(RtPlusTag {
-                        content: t.content,
-                        text: text(&codes)?,
-                    })
+        let tags: Vec<RtPlusTag> = self
+            .rt_tags
+            .as_slice()
+            .iter()
+            .filter_map(|t| {
+                let from = usize::from(t.start);
+                let chars = rt.get(from..=from + usize::from(t.len))?;
+                let codes = chars.iter().copied().collect::<Option<Vec<u8>>>()?;
+                Some(RtPlusTag {
+                    content: t.content,
+                    text: text(&codes)?,
                 })
-                .collect();
-            (!tags.is_empty()).then_some(RtPlus {
-                running: raw.running,
-                tags,
             })
-        });
+            .collect();
+        let rt_plus = self
+            .rt_item
+            .value
+            .filter(|_| !tags.is_empty())
+            .map(|(_, running)| RtPlus { running, tags });
         RdsDetails {
             di: self.di,
             ecc: self.ecc.value.filter(|&e| e != 0),
@@ -744,6 +797,11 @@ fn pin_of(v: u16) -> Option<Pin> {
         minute: (v & 0x3F) as u8,
     };
     (pin.day != 0 && pin.hour < 24 && pin.minute < 60).then_some(pin)
+}
+
+/// Day 0 announces that there is no programme item number.
+fn pin_valid_or_cleared(v: u16) -> bool {
+    pin_of(v).is_some() || v >> 11 == 0
 }
 
 /// AF codes 1 to 204 are the VHF channels 87.6 to 107.9 MHz.

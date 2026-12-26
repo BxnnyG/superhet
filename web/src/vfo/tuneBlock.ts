@@ -5,6 +5,7 @@
 import {
   NEEDS_OPERATOR,
   canModifyVfo,
+  frequencyAllowed,
   notEditableReason,
   type Permissions,
 } from "../auth/permissions";
@@ -20,6 +21,7 @@ export function tuneBlockReason(
   freqHz: number,
 ): string | null {
   if (!canModifyVfo(perms, vfo)) return notEditableReason(perms);
+  if (!frequencyAllowed(perms, freqHz)) return "This frequency is outside the range open to guests";
   // Unknown device state: let the server decide.
   if (device === null) return null;
   const { startHz, endHz } = device.window;

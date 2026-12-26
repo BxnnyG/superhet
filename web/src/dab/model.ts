@@ -98,7 +98,6 @@ export interface DabService {
   // Known only for the decoded service:
   audioMode: string | null;
   sampleRate: number | null;
-  channels: number | null;
   /** Peak sample values left and right, 0..32767. */
   level: [number, number] | null;
   errors: { frame: number; rs: number; aac: number } | null;
@@ -208,7 +207,6 @@ function parseService(raw: unknown): DabService | null {
     components: list(raw.components).filter(isRec).map(parseComponent),
     audioMode: strOrNull(raw.audio_mode),
     sampleRate: numOrNull(raw.sample_rate),
-    channels: numOrNull(raw.channels),
     level: parseLevel(raw.level),
     errors: isRec(raw.errors)
       ? {

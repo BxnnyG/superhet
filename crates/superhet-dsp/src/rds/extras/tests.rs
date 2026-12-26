@@ -283,6 +283,7 @@ fn group_statistics_and_station_change() {
     assert_eq!(d.groups.iter().find(|g| g.0 == 2), Some(&(2, 3)));
     assert!(d.blocks.good >= 24);
     assert_eq!((d.blocks.bad, d.blocks.corrected), (0, 0));
+    assert_eq!(d.ecc, Some(0xE0), "known before the station changes");
     let revision = dec.details_revision();
     let mut other = group(7, 0, 0, 0);
     other[0] = 0x1234;
@@ -311,4 +312,100 @@ fn a_corrected_group_does_not_add_entries() {
         [98_400],
         "the pair was received only once intact"
     );
+}
+
+#[test]
+fn eon_frequency_behind_code_250_is_lf_mf() {
+    let on = 0xD3C5;
+    let groups = [group(14, 4, pair(250, 16), on)];
+    let e = decode(&groups, 3).details().eon;
+    assert_eq!(e[0].af_khz, [531]);
+}
+
+#[test]
+fn programme_item_number_zero_clears_it() {
+    let on = 0xD3C5;
+    let pin = 24 << 11 | 20 << 6 | 15;
+    let set = [group(1, 0, 0x00E0, pin), group(14, 14, pin, on)];
+    let d = decode(&set, 3).details();
+    assert!(d.pin.is_some() && d.eon[0].pin.is_some());
+    let mut all = set.repeat(3);
+    all.extend([group(1, 0, 0x00E0, 0), group(14, 14, 0, on)].repeat(2));
+    let d = decode(&all, 1).details();
+    assert_eq!((d.pin, d.eon[0].pin), (None, None));
+}
+
+#[test]
+fn many_alternative_frequency_pairs_are_still_confirmed() {
+    // Eight method B lists with 17 pairs each: more different pairs than any single list keeps.
+    let mut groups = Vec::new();
+    for list in 0..8u8 {
+        let head = 10 + list;
+        groups.push(group(0, 0, pair(249, head), 0x2020));
+        for other in 0..17u8 {
+            groups.push(group(0, 1, pair(head, 40 + other), 0x2020));
+        }
+    }
+    let af = decode(&groups, 3).details().af;
+    assert_eq!(af.len(), AF_LISTS);
+    assert!(af.iter().all(|l| l.entries.len() == AF_PAIRS));
+}
+
+#[test]
+fn all_mapped_frequencies_of_another_network_are_kept() {
+    let on = 0xD3C5;
+    let groups: Vec<[u16; 4]> = (0..7)
+        .map(|i| group(14, 5 + i % 4, pair(f(984), f(900) + i as u8), on))
+        .collect();
+    assert_eq!(decode(&groups, 3).details().eon[0].mapped_khz.len(), 7);
+}
+
+#[test]
+fn a_temporary_fault_is_not_an_application_group() {
+    let groups = [group(3, 31, 0, 0xCD46)];
+    assert!(decode(&groups, 3).details().oda.is_empty());
+}
+
+/// RadioText "ABCDEFGH" (flag `ab`), RT+ registered in group 11A.
+fn rt_and_oda(ab: u16, text: &[u8; 8]) -> Vec<[u16; 4]> {
+    let word = |i: usize| u16::from_be_bytes([text[i], text[i + 1]]);
+    vec![
+        group(2, ab << 4, word(0), word(2)),
+        group(2, ab << 4 | 1, word(4), word(6)),
+        group(2, ab << 4 | 2, u16::from_be_bytes([RT_END, b' ']), 0x2020),
+        group(3, 22, 0, AID_RT_PLUS),
+    ]
+}
+
+/// An 11A group with one tag (content, start, length marker), item running.
+fn one_tag(content: u16, start: u16, len: u16) -> [u16; 4] {
+    group(
+        11,
+        0x08 | content >> 3,
+        (content & 7) << 13 | start << 7 | len << 1,
+        0,
+    )
+}
+
+#[test]
+fn radiotext_plus_keeps_one_tag_per_content_type() {
+    let mut groups = rt_and_oda(0, b"ABCDEFGH");
+    // Different tags in alternating groups, as stations with many content types send them.
+    groups.extend([one_tag(1, 0, 1), one_tag(4, 2, 1), one_tag(33, 4, 1)]);
+    let tags = decode(&groups, 3).details().rt_plus.expect("tags").tags;
+    let texts: Vec<&str> = tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["AB", "CD", "EF"]);
+}
+
+#[test]
+fn radiotext_plus_tags_need_two_receptions_after_a_text_change() {
+    let mut first = rt_and_oda(0, b"ABCDEFGH");
+    first.push(one_tag(1, 0, 1));
+    let mut all = first.repeat(3);
+    all.extend(rt_and_oda(1, b"IJKLMNOP"));
+    all.push(one_tag(1, 0, 1));
+    assert_eq!(decode(&all, 1).details().rt_plus, None, "heard once");
+    all.push(one_tag(1, 0, 1));
+    let plus = decode(&all, 1).details().rt_plus.expect("tags");
+    assert_eq!(plus.tags[0].text, "IJ");
 }

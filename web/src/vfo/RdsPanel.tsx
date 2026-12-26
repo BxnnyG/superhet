@@ -12,13 +12,15 @@ interface Props {
   freqHz: number;
   /** Retune this VFO; absent when the user may not. */
   onTune?: ((freqHz: number) => void) | undefined;
+  /** Why tuning there is not possible, or null. */
+  blocked?: ((freqHz: number) => string | null) | undefined;
 }
 
 /**
  * Station information decoded from RDS: service name, programme type, RadioText and the PI code.
  * The row keeps its height when there is no data so the dock does not jump.
  */
-export function RdsPanel({ rds, deemphasis, freqHz, onTune }: Props) {
+export function RdsPanel({ rds, deemphasis, freqHz, onTune, blocked }: Props) {
   const [open, setOpen] = useState(false);
   const hasData = rds !== undefined;
   return (
@@ -93,7 +95,13 @@ export function RdsPanel({ rds, deemphasis, freqHz, onTune }: Props) {
             </summary>
             {open && (
               <div className="pt-2">
-                <RdsDetails rds={rds} freqHz={freqHz} deemphasis={deemphasis} onTune={onTune} />
+                <RdsDetails
+                  rds={rds}
+                  freqHz={freqHz}
+                  deemphasis={deemphasis}
+                  onTune={onTune}
+                  blocked={blocked}
+                />
               </div>
             )}
           </details>

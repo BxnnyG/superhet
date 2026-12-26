@@ -43,7 +43,7 @@ export interface RdsDetail {
   language: number | null;
   pin: RdsPin | null;
   ptyn: string | null;
-  clock: { unixS: number; offsetMin: number } | null;
+  clock: { unixS: number; offsetMin: number; ageS: number } | null;
   af: RdsAfList[];
   eon: RdsOtherNetwork[];
   rtPlus: { running: boolean; tags: { content: number; text: string }[] } | null;
@@ -91,7 +91,10 @@ export function parseRdsDetail(msg: unknown): { vfo: number; detail: RdsDetail }
       language: num(msg.language),
       pin: parsePin(msg.pin),
       ptyn: str(msg.ptyn),
-      clock: unixS === null || offsetMin === null ? null : { unixS, offsetMin },
+      clock:
+        unixS === null || offsetMin === null
+          ? null
+          : { unixS, offsetMin, ageS: num(clock.age_s) ?? 0 },
       af: recs(msg.af).map((l) => ({
         tunedKhz: num(l.tuned_khz),
         methodB: l.method_b === true,

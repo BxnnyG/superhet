@@ -13,6 +13,8 @@ interface Props {
   deemphasis: string | null;
   /** Retune this VFO; absent when the user may not. */
   onTune?: ((freqHz: number) => void) | undefined;
+  /** Why tuning there is not possible (guest range, tuning lock), or null. */
+  blocked?: ((freqHz: number) => string | null) | undefined;
 }
 
 const mhz = (khz: number): string =>
@@ -30,11 +32,14 @@ export function clockLabel(clock: { unixS: number; offsetMin: number }): string 
   return `${local.slice(0, 10)} ${local.slice(11, 16)} (UTC${sign}${pad(Math.floor(off / 60))}:${pad(off % 60)})`;
 }
 
+/** "12 s" or "3 min": how old the last clock group is. */
+const ageLabel = (s: number): string => (s < 90 ? `${s} s` : `${Math.round(s / 60)} min`);
+
 /**
  * Everything RDS carries beyond station name and RadioText: the current item, station facts,
  * alternative frequencies and other networks (tunable), reception statistics.
  */
-export function RdsDetails({ rds, freqHz, deemphasis, onTune }: Props) {
+export function RdsDetails({ rds, freqHz, deemphasis, onTune, blocked }: Props) {
   const d = rds.detail;
   const flags = [
     rds.tp === true ? "Traffic programme" : null,
@@ -53,7 +58,10 @@ export function RdsDetails({ rds, freqHz, deemphasis, onTune }: Props) {
     ["Programme type", rds.pty !== null ? `${ptyName(rds.pty, deemphasis)} (${rds.pty})` : null],
     ["Type name", d?.ptyn],
     ["Flags", flags.join(", ") || null],
-    ["Station clock", d?.clock ? clockLabel(d.clock) : null],
+    [
+      "Station clock",
+      d?.clock ? `${clockLabel(d.clock)}, received ${ageLabel(d.clock.ageS)} ago` : null,
+    ],
     ["Programme item", d?.pin ? pinLabel(d.pin) : null],
   ];
   return (
@@ -66,7 +74,9 @@ export function RdsDetails({ rds, freqHz, deemphasis, onTune }: Props) {
       <Part title="Station">
         <Facts rows={facts} />
       </Part>
-      {d && d.af.length > 0 && <Frequencies lists={d.af} freqHz={freqHz} onTune={onTune} />}
+      {d && d.af.length > 0 && (
+        <Frequencies lists={d.af} freqHz={freqHz} onTune={onTune} blocked={blocked} />
+      )}
       {d && d.eon.length > 0 && (
         <Part title="Other networks (EON)">
           <ul className="flex flex-col gap-2" aria-label="Other networks">
@@ -77,6 +87,7 @@ export function RdsDetails({ rds, freqHz, deemphasis, onTune }: Props) {
                 freqHz={freqHz}
                 deemphasis={deemphasis}
                 onTune={onTune}
+                blocked={blocked}
               />
             ))}
           </ul>
@@ -100,13 +111,16 @@ function Frequency({
   khz,
   note,
   onTune,
+  blocked,
 }: {
   khz: number;
   note?: string;
   onTune?: Props["onTune"];
+  blocked?: Props["blocked"];
 }) {
   // LF / MF alternatives are AM transmitters: listed, but not tunable on this WFM receiver.
   const tunable = onTune !== undefined && khz >= 30_000;
+  const reason = tunable ? (blocked?.(khz * 1000) ?? null) : null;
   const text = (
     <>
       <span className="num">{mhz(khz)}</span>
@@ -120,7 +134,8 @@ function Frequency({
           size="sm"
           variant="secondary"
           aria-label={`Tune ${mhz(khz)}`}
-          title={`Tune this receiver to ${mhz(khz)}`}
+          title={reason ?? `Tune this receiver to ${mhz(khz)}`}
+          disabled={reason !== null}
           onClick={() => onTune(khz * 1000)}
         >
           {text}
@@ -134,7 +149,15 @@ function Frequency({
   );
 }
 
-function AfChips({ list, onTune }: { list: RdsAfList; onTune?: Props["onTune"] }) {
+function AfChips({
+  list,
+  onTune,
+  blocked,
+}: {
+  list: RdsAfList;
+  onTune?: Props["onTune"];
+  blocked?: Props["blocked"];
+}) {
   return (
     <ul className="flex flex-wrap gap-1" aria-label="Alternative frequencies">
       {list.entries.map((e) => (
@@ -143,6 +166,7 @@ function AfChips({ list, onTune }: { list: RdsAfList; onTune?: Props["onTune"] }
           khz={e.khz}
           {...(e.regional ? { note: "regional" } : {})}
           onTune={onTune}
+          blocked={blocked}
         />
       ))}
     </ul>
@@ -156,20 +180,23 @@ function Frequencies({
   lists,
   freqHz,
   onTune,
+  blocked,
 }: {
   lists: RdsAfList[];
   freqHz: number;
   onTune?: Props["onTune"];
+  blocked?: Props["blocked"];
 }) {
   // Method B networks send one list per transmitter: the one of the tuned frequency counts.
-  const own = lists.filter((l) => near(l.tunedKhz, freqHz));
+  // A method A list belongs to the station as a whole and carries no such label.
+  const own = lists.filter((l) => l.methodB && near(l.tunedKhz, freqHz));
   const others = lists.filter((l) => !own.includes(l));
   const labelled = (l: RdsAfList) => (
     <div key={l.tunedKhz} className="flex flex-col gap-1">
-      {l.tunedKhz !== null && (
+      {l.methodB && l.tunedKhz !== null && (
         <p className="text-fg-subtle">For the transmitter on {mhz(l.tunedKhz)}</p>
       )}
-      <AfChips list={l} onTune={onTune} />
+      <AfChips list={l} onTune={onTune} blocked={blocked} />
     </div>
   );
   return (
@@ -177,7 +204,7 @@ function Frequencies({
       {own.length > 0 ? (
         <>
           {own.map((l) => (
-            <AfChips key={l.tunedKhz} list={l} onTune={onTune} />
+            <AfChips key={l.tunedKhz} list={l} onTune={onTune} blocked={blocked} />
           ))}
           {others.length > 0 && (
             <details>
@@ -200,11 +227,13 @@ function Network({
   freqHz,
   deemphasis,
   onTune,
+  blocked,
 }: {
   network: RdsOtherNetwork;
   freqHz: number;
   deemphasis: string | null;
   onTune?: Props["onTune"];
+  blocked?: Props["blocked"];
 }) {
   // A mapped pair for the tuned frequency says exactly where to go; otherwise list everything.
   const here = n.mappedKhz.filter(([tuned]) => near(tuned, freqHz));
@@ -234,7 +263,7 @@ function Network({
       {freqs.length > 0 && (
         <ul className="flex flex-wrap gap-1" aria-label={`Frequencies of ${n.ps?.trim() || n.pi}`}>
           {freqs.map((khz) => (
-            <Frequency key={khz} khz={khz} onTune={onTune} />
+            <Frequency key={khz} khz={khz} onTune={onTune} blocked={blocked} />
           ))}
         </ul>
       )}

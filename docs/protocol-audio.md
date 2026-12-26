@@ -113,10 +113,10 @@ send it.
 | `ecc`, `language` | 1A variants 0 and 3 | extended country code (hex), language code. The country is derived only from ECC and PI together |
 | `pin` | 1A/1B | programme item number: `day`, `hour`, `minute` |
 | `ptyn` | 10A | programme type name |
-| `clock` | 4A | `unix_s` (UTC) and `offset_min` |
+| `clock` | 4A | `unix_s` (UTC), `offset_min` and `age_s`, the seconds since that group arrived |
 | `af` | 0A | alternative frequencies per transmitter, method A or B (`regional` marks variants) |
 | `eon` | 14A/14B | other networks: `pi`, `ps`, `pty`, `tp`, `ta`, `pin`, `linkage`, `af_khz`, `mapped_khz` |
-| `rt_plus` | 3A + the registered group | RadioText Plus tags with their text, `running` |
+| `rt_plus` | 3A + the registered group | RadioText Plus tags with their text (the latest per content type, at most 6), `running` |
 | `oda` | 3A | registered open data applications (`group`, `aid`) |
 | `groups`, `blocks` | all | groups per type; good, failed and corrected blocks since tuning |
 
@@ -125,7 +125,8 @@ send it.
   message clears it too.
 - Confirmation: single values are taken from an error-free group at once, a corrected or changed
   value needs a second reception. List entries (frequencies, other networks, applications) always
-  need two receptions. A clock time that does not follow the previous one needs a successor.
+  need two receptions, and so does an RT+ tag, again after every change of the text or the item. A
+  clock time that does not follow the previous one needs a successor.
 - TMC and other application payloads are not decoded; only their registration is listed.
 - Messages are limited to 2048 bytes; the API discards messages that are malformed, have another
   `v`/`type`, or whose `vfo` differs from the subject.

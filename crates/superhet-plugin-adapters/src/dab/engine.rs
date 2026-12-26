@@ -719,7 +719,7 @@ impl Engine {
         let services: Vec<Value> = mux
             .into_iter()
             .flat_map(|m| m.services.iter())
-            .map(|s| service_status(s, Some(s.sid) == selected))
+            .map(|s| service_status(s, Some(s.sid) == selected, (now_ms() / 1000).cast_signed()))
             .collect();
         let ensemble = mux.filter(|m| m.ensemble.known()).map(|m| {
             json!({
@@ -772,9 +772,15 @@ impl Engine {
     }
 }
 
+/// Older peak levels and X-PAD mismatches are not shown.
+const LEVEL_MAX_AGE_S: i64 = 10;
+const XPAD_ERROR_MAX_AGE_S: i64 = 60;
+
 /// One service of the status document. Audio format, level and errors exist only for the
 /// service that is decoded; its last station text stays with a service that played before.
-fn service_status(s: &Service, playing: bool) -> Value {
+fn service_status(s: &Service, playing: bool, now_s: i64) -> Value {
+    // welle keeps the last level and the X-PAD flag forever: only recent ones say anything.
+    let recent = |time: i64, window_s: i64| time <= 0 || now_s - time <= window_s;
     let components: Vec<Value> = s
         .components
         .iter()
@@ -799,10 +805,13 @@ fn service_status(s: &Service, playing: bool) -> Value {
         let (frame, rs, aac) = s.errors;
         doc["audio_mode"] = json!(s.audio_mode);
         doc["sample_rate"] = json!(s.sample_rate);
-        doc["channels"] = json!(s.channels);
-        doc["level"] = json!(s.level.map(|(left, right)| [left, right]));
+        doc["level"] = json!(
+            s.level
+                .filter(|_| recent(s.level_time, LEVEL_MAX_AGE_S))
+                .map(|(left, right)| [left, right])
+        );
         doc["errors"] = json!({"frame": frame, "rs": rs, "aac": aac});
-        doc["xpad_error"] = json!(s.xpad_error);
+        doc["xpad_error"] = json!(s.xpad_error && recent(s.xpad_error_time, XPAD_ERROR_MAX_AGE_S));
     }
     doc
 }
@@ -857,11 +866,19 @@ mod tests {
     #[test]
     fn the_status_carries_every_detail_and_marks_what_is_only_known_while_playing() {
         let mux = mux::parse(include_bytes!("../../tests/dab/mux-locked.json")).expect("parse");
-        let playing = service_status(&mux.services[0], true);
+        let playing = service_status(&mux.services[0], true, 1_790_000_105);
         assert_eq!(playing["sid"], "D210");
         assert_eq!(playing["audio_mode"], "AAC");
         assert_eq!(playing["sample_rate"], 48_000);
-        assert_eq!(playing["channels"], 2);
+        assert!(playing.get("channels").is_none());
+        let later = service_status(&mux.services[0], true, 1_790_000_200);
+        assert!(later["level"].is_null(), "a level from long ago");
+        let mut broken = mux.services[0].clone();
+        (broken.xpad_error, broken.xpad_error_time) = (true, 1_790_000_100);
+        let recent = service_status(&broken, true, 1_790_000_105);
+        assert_eq!(recent["xpad_error"], true);
+        let old = service_status(&broken, true, 1_790_000_200);
+        assert_eq!(old["xpad_error"], false);
         assert_eq!(playing["level"], json!([1200, 1100]));
         assert_eq!(playing["errors"], json!({"frame": 1, "rs": 2, "aac": 0}));
         assert_eq!(playing["audio_errors"], 3);
@@ -870,7 +887,7 @@ mod tests {
         assert_eq!(playing["components"][0]["subchannel"], 0);
         assert_eq!(playing["components"][0]["cu"], 54);
         assert_eq!(playing["dls_time"], 1_790_000_100);
-        let idle = service_status(&mux.services[1], false);
+        let idle = service_status(&mux.services[1], false, 1_790_000_105);
         for key in ["audio_mode", "level", "errors", "dls_time"] {
             assert!(idle.get(key).is_none_or(Value::is_null), "{key}");
         }

@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import type { AudioController, AudioSnapshot } from "../audio/controller";
 import { usePermissions } from "../auth/context";
 import { canModifyVfo } from "../auth/permissions";
+import type { DeviceState } from "../spectrum/api";
+import { tuneBlockReason } from "../vfo/tuneBlock";
 import {
   ptyName,
   rdsQualityLevel,
@@ -24,6 +26,7 @@ interface Props {
   selectedId: number | null;
   audio: AudioController;
   audioSnap: AudioSnapshot;
+  deviceState?: DeviceState | null | undefined;
   onUpdate: Update;
 }
 
@@ -46,7 +49,7 @@ export const hasDecoder = (v: Vfo): boolean => hasRds(v) || v.mode === "nfm" || 
  * Live state of the decoders, one card per VFO that has any: RDS for WFM, CTCSS and DTMF for
  * NFM and AM. The selected VFO comes first and is outlined.
  */
-export function LiveCards({ vfos, selectedId, audio, audioSnap, onUpdate }: Props) {
+export function LiveCards({ vfos, selectedId, audio, audioSnap, deviceState, onUpdate }: Props) {
   const cards = vfos
     .filter(hasDecoder)
     .sort((a, b) => Number(b.id === selectedId) - Number(a.id === selectedId) || a.id - b.id);
@@ -73,6 +76,7 @@ export function LiveCards({ vfos, selectedId, audio, audioSnap, onUpdate }: Prop
             rds={audioSnap.rds[v.id]}
             selected={v.id === selectedId}
             onUpdate={onUpdate}
+            deviceState={deviceState}
           />
         ) : (
           <TonesCard
@@ -134,11 +138,13 @@ export function RdsCard({
   rds,
   selected,
   onUpdate,
+  deviceState = null,
 }: {
   vfo: Vfo;
   rds: RdsState | undefined;
   selected: boolean;
   onUpdate: Update;
+  deviceState?: DeviceState | null | undefined;
 }) {
   const perms = usePermissions();
   const synced = rds?.synced === true;
@@ -205,12 +211,22 @@ export function RdsCard({
               </Badge>
             )}
           </div>
-          <RdsDetails
-            rds={rds}
-            freqHz={vfo.freqHz}
-            deemphasis={vfo.deemphasis}
-            onTune={canModifyVfo(perms, vfo) ? (freqHz) => onUpdate(vfo.id, { freqHz }) : undefined}
-          />
+          <details className="text-xs">
+            <summary className="focus-ring cursor-pointer text-fg-muted">
+              All RDS information
+            </summary>
+            <div className="pt-2">
+              <RdsDetails
+                rds={rds}
+                freqHz={vfo.freqHz}
+                deemphasis={vfo.deemphasis}
+                onTune={
+                  canModifyVfo(perms, vfo) ? (freqHz) => onUpdate(vfo.id, { freqHz }) : undefined
+                }
+                blocked={(freqHz) => tuneBlockReason(perms, vfo, deviceState, freqHz)}
+              />
+            </div>
+          </details>
         </>
       ) : (
         <p className="text-xs text-fg-subtle">

@@ -25,6 +25,7 @@ use superhet_bus::rds::RdsMessage;
 use superhet_bus::tap::{TapKind, TapOpen};
 use superhet_bus::tones::TonesMessage;
 use superhet_device::IqBlock;
+use superhet_dsp::rds::Clock;
 use superhet_dsp::{Channel, Mode, OUTPUT_RATE};
 
 use crate::rds_quality::RdsQuality;
@@ -245,6 +246,8 @@ struct Slot {
     rds_at: Instant,
     rds_detail_seen: u64,
     rds_detail_at: Instant,
+    /// The clock time last published and when it was first seen, for its age.
+    rds_clock_seen: Option<(Clock, Instant)>,
     /// Block error rate over the last seconds.
     rds_quality: RdsQuality,
     /// A non-empty RDS state was published and has not been cleared since.
@@ -286,6 +289,7 @@ impl Slot {
             rds_at: Instant::now(),
             rds_detail_seen: 0,
             rds_detail_at: Instant::now(),
+            rds_clock_seen: None,
             rds_quality: RdsQuality::default(),
             rds_active: false,
             rds_clear: false,
@@ -400,6 +404,7 @@ impl Slot {
                     self.rds_clear |= self.rds_active;
                     self.rds_seen = (0, false);
                     self.rds_detail_seen = 0;
+                    self.rds_clock_seen = None;
                     self.rds_quality.clear();
                     self.tones_clear |= self.tones_active;
                     self.tones_seen = (None, 0);
@@ -521,9 +526,15 @@ impl Slot {
         };
         self.rds_detail_seen = revision;
         self.rds_detail_at = Instant::now();
+        if self.rds_clock_seen.map(|(clock, _)| clock) != details.clock {
+            self.rds_clock_seen = details.clock.map(|clock| (clock, Instant::now()));
+        }
+        let clock_age_s = self.rds_clock_seen.map_or(0, |(_, at)| {
+            at.elapsed().as_secs().try_into().unwrap_or(u32::MAX)
+        });
         rds_sink(
             self.vfo.id,
-            crate::rds_detail::message(self.vfo.id, details).encode(),
+            crate::rds_detail::message(self.vfo.id, details, clock_age_s).encode(),
         );
     }
 

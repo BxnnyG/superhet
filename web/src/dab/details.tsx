@@ -6,7 +6,14 @@ import type { DabComponent, DabService, DabStatus } from "./model";
 
 /** Peak sample value to dB below full scale. */
 export const dbfs = (peak: number): string =>
-  peak > 0 ? `${(20 * Math.log10(peak / 32_768)).toFixed(0)} dBFS` : "silent";
+  // `|| 0`: a full-scale peak rounds to -0.
+  peak > 0 ? `${Math.round(20 * Math.log10(peak / 32_768)) || 0} dBFS` : "silent";
+
+/** Mono or stereo as welle's mode text says (its channel count is always 2). */
+const soundMode = (mode: string | null): string => {
+  const found = /\b(mono|stereo)\b/i.exec(mode ?? "")?.[1];
+  return found ? `, ${found.toLowerCase()}` : "";
+};
 
 const clockTime = (unixS: number): string => new Date(unixS * 1000).toISOString().slice(11, 16);
 
@@ -38,7 +45,7 @@ export function EnsembleDetails({ status }: { status: DabStatus }) {
               status.freqCorrectionHz !== null ? `${status.freqCorrectionHz.toFixed(0)} Hz` : null,
             ],
             [
-              "Transmitters (TII)",
+              "Transmitters (TII) heard since tuning",
               status.tii
                 .map((t) => {
                   const delay = t.delayKm !== null ? `, delay ${t.delayKm.toFixed(1)} km` : "";
@@ -94,9 +101,7 @@ export function ServiceDetails({ service: s, ecc }: { service: DabService; ecc: 
           ["Audio format", s.audioMode],
           [
             "Decoded",
-            s.sampleRate !== null
-              ? `${s.sampleRate / 1000} kHz${s.channels === null ? "" : s.channels > 1 ? ", stereo" : ", mono"}`
-              : null,
+            s.sampleRate !== null ? `${s.sampleRate / 1000} kHz${soundMode(s.audioMode)}` : null,
           ],
           ["Peak level", s.level ? `L ${dbfs(s.level[0])}, R ${dbfs(s.level[1])}` : null],
           ["Errors", errors],

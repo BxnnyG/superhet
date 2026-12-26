@@ -14,7 +14,7 @@ const wire = {
   language: 8,
   pin: { day: 24, hour: 20, minute: 15 },
   ptyn: "Football",
-  clock: { unix_s: 1_798_193_700, offset_min: 60 },
+  clock: { unix_s: 1_798_193_700, offset_min: 60, age_s: 180 },
   af: [
     {
       tuned_khz: 98_400,
@@ -78,7 +78,7 @@ test("every field of the extended message is shown", () => {
     "German",
     "Football",
     "Traffic programme, Music, Stereo",
-    "2026-12-25 11:15 (UTC+01:00)",
+    "2026-12-25 11:15 (UTC+01:00), received 3 min ago",
     "day 24, 20:15",
     "For the transmitter on 101.1 MHz",
     "regional",
@@ -131,4 +131,33 @@ test("country needs both the code and the identifier", () => {
   expect(broadcastCountry(null, "D3C2")).toBeNull();
   expect(broadcastCountry("A0", "D3C2")).toBeNull();
   expect(broadcastCountry("E0", "0000")).toBeNull();
+});
+
+test("a method A list carries no transmitter label", () => {
+  const detail = parseRdsDetail({
+    ...wire,
+    af: [{ tuned_khz: 98_400, method_b: false, entries: [{ khz: 98_400 }, { khz: 89_100 }] }],
+    eon: [],
+  })?.detail as NonNullable<RdsState["detail"]>;
+  render(<RdsDetails rds={{ ...state, detail }} freqHz={90_000_000} deemphasis="50us" />);
+  expect(screen.getByTestId("rds-details").textContent).not.toContain("For the transmitter");
+});
+
+test("a frequency that cannot be tuned says why and does nothing", () => {
+  const onTune = vi.fn();
+  const blocked = (hz: number) => (hz === 89_100_000 ? "Tuning is locked" : null);
+  render(
+    <RdsDetails
+      rds={state}
+      freqHz={98_400_000}
+      deemphasis="50us"
+      onTune={onTune}
+      blocked={blocked}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "Tune 89.1 MHz" });
+  expect(button).toBeDisabled();
+  expect(button).toHaveAttribute("title", "Tuning is locked");
+  fireEvent.click(button);
+  expect(onTune).not.toHaveBeenCalled();
 });

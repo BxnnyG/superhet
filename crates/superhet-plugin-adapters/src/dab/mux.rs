@@ -91,7 +91,8 @@ pub struct Tii {
 pub struct EnsembleTime {
     /// `YYYY-MM-DDTHH:MM`, UTC.
     pub utc: String,
-    /// Local time offset in hours.
+    /// Local time offset in hours. welle computes it as hours + minutes / 30, so a half-hour
+    /// zone arrives one half hour too high (+5:30 as 6).
     pub offset_h: f64,
 }
 
@@ -127,14 +128,16 @@ pub struct Service {
     pub audio_mode: String,
     /// Hz, only while the service is decoded.
     pub sample_rate: Option<u64>,
-    /// 1 mono, 2 stereo; only while the service is decoded.
-    pub channels: Option<u64>,
     /// Peak sample values of the decoded audio (0..=32767), left and right.
     pub level: Option<(u64, u64)>,
+    /// Unix seconds of that measurement, 0 if welle does not say.
+    pub level_time: i64,
     /// Frame, Reed-Solomon and AAC errors (their sum is `audio_errors`).
     pub errors: (u64, u64, u64),
     /// The X-PAD length announced by the station does not match the one received.
     pub xpad_error: bool,
+    /// Unix seconds of the last mismatch (welle never resets the flag), 0 if unknown.
+    pub xpad_error_time: i64,
     /// Unix seconds when the dynamic label was last received, 0 if never.
     pub dls_time: i64,
     /// A component is scrambled.
@@ -289,10 +292,11 @@ fn service(value: &Value) -> Option<Service> {
             audio_mode
         },
         sample_rate: value["samplerate"].as_u64().filter(|&r| r > 0),
-        channels: value["channels"].as_u64().filter(|&c| c > 0),
         level: level["left"].as_u64().zip(level["right"].as_u64()),
+        level_time: level["time"].as_i64().unwrap_or(0),
         errors: (count("frameerrors"), count("rserrors"), count("aacerrors")),
         xpad_error: value["xpaderror"]["haserror"] == true,
+        xpad_error_time: value["xpaderror"]["time"].as_i64().unwrap_or(0),
         dls_time: value["dls"]["time"].as_i64().unwrap_or(0),
         ca: components.iter().any(|c| c.ca),
         components,
@@ -411,7 +415,6 @@ mod tests {
         assert_eq!(first.short_label, "Deutschl");
         assert_eq!(first.audio_mode, "AAC");
         assert_eq!(first.sample_rate, Some(48_000));
-        assert_eq!(first.channels, Some(2));
         assert_eq!(first.level, Some((1200, 1100)));
         assert_eq!(first.errors, (1, 2, 0));
         assert!(!first.xpad_error && !first.ca);
@@ -419,10 +422,7 @@ mod tests {
         // A service that is not decoded has no audio format.
         let other = &mux.services[1];
         assert_eq!(other.audio_mode, "");
-        assert_eq!(
-            (other.sample_rate, other.channels, other.level),
-            (None, None, None)
-        );
+        assert_eq!((other.sample_rate, other.level), (None, None));
     }
 
     #[test]

@@ -168,6 +168,9 @@ pub struct RdsClock {
     pub unix_s: i64,
     /// Local time offset in minutes.
     pub offset_min: i16,
+    /// Seconds since that group was received.
+    #[serde(default)]
+    pub age_s: u32,
 }
 
 /// One alternative frequency.

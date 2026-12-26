@@ -489,7 +489,7 @@ function Services({
       {status.services.some((s) => !s.audio) && (
         <>
           <h4 className="text-xs font-medium text-fg-muted">Data services</h4>
-          <ul aria-label="Data services" className="flex flex-col">
+          <ul aria-label="Data-only entries" className="flex flex-col">
             {status.services
               .filter((s) => !s.audio)
               .map((s) => (
