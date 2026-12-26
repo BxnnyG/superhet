@@ -285,6 +285,11 @@ test("the Digital mode starts POCSAG, shows its output, applies settings live an
   const dock = page.getByTestId("digital-dock");
   await expect(dock).toContainText("Running", { timeout: 30_000 });
   const rows = dock.getByRole("row");
+  // Pages are first shown per address; the single pages are in the log.
+  await expect(
+    dock.getByRole("table", { name: "Pager addresses" }).getByRole("row", { name: /1234567/ }),
+  ).toBeVisible({ timeout: 45_000 });
+  await dock.getByRole("radio", { name: "Log" }).click();
   await expect(rows.filter({ hasText: "e2e normal page" }).first()).toBeVisible({
     timeout: 45_000,
   });

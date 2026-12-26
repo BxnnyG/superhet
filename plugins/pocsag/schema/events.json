@@ -38,6 +38,9 @@
             "capcode": { "type": "integer", "minimum": 0 },
             "capcodes": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2 },
             "kind": { "enum": ["alpha", "numeric", "tone", "binary"] },
+            "fragment": { "enum": ["complete", "more", "last"] },
+            "fragment_number": { "type": "integer", "minimum": 0 },
+            "message_number": { "type": "integer", "minimum": 0 },
             "message": { "type": "string" },
             "summary": { "type": "string" }
           },

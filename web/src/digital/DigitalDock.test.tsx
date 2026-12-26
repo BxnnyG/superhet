@@ -99,6 +99,7 @@ it("shows the decoded pages of this instance in a table, newest first", async ()
   other.meta.instance = "i-99";
   const { store } = await setup({ events: [page(3, "Fire alarm"), other, page(2, "Test page")] });
   const dock = screen.getByTestId("digital-dock");
+  fireEvent.click(within(dock).getByRole("radio", { name: "Log" }));
   const rows = within(dock).getAllByRole("row");
   // Header + the two pages of this instance; the other instance's page is not shown.
   expect(rows).toHaveLength(3);
@@ -185,6 +186,7 @@ it("renders APRS and ISM output with their own columns", async () => {
     vfoOver: { freqHz: 433_920_000 },
   });
   dock = screen.getByTestId("digital-dock");
+  fireEvent.click(within(dock).getByRole("radio", { name: "Log" }));
   expect(within(dock).getByText("Sensor")).toBeInTheDocument();
   expect(dock).toHaveTextContent("Nexus-TH #165");
   expect(dock).toHaveTextContent("21.5 °C");
@@ -349,3 +351,48 @@ async function setupWithTimers() {
   await act(() => vi.advanceTimersByTimeAsync(10));
   return { ...fake, store };
 }
+
+it("shows pagers per address by default, across instances of the plugin", async () => {
+  const other = ev(9, "pocsag.message", POCSAG_ID, { address: 7, message: "other instance" });
+  other.meta.instance = "i-99";
+  await setup({ events: [page(3, "Fire alarm"), other, page(2, "Test page")] });
+  const view = screen.getByTestId("pager-view");
+  expect(view).toHaveTextContent("2 addresses");
+  expect(view).toHaveTextContent("other instance");
+  expect(view).toHaveTextContent("Fire alarm");
+  expect(view).not.toHaveTextContent("Test page");
+  fireEvent.click(within(view).getByRole("button", { name: /1234567/ }));
+  expect(view).toHaveTextContent("Test page");
+});
+
+it("loads the older pages of the history for the aggregated views", async () => {
+  const fake = fakePluginApi([pocsag], [instance()]);
+  const store = new PluginStore(fake.api);
+  const list = vi.fn<EventApi["list"]>((_d, _f, opts) =>
+    Promise.resolve(
+      opts?.cursor
+        ? { events: [page(1, "old page")], next: null }
+        : { events: [page(2, "new page")], next: "c" },
+    ),
+  );
+  const events = new DecoderEventStore({
+    device: "dev0",
+    api: { list, clear: vi.fn<EventApi["clear"]>(() => Promise.resolve(0)) },
+    createSocket: () => ({ close() {} }) as unknown as WebSocket,
+  });
+  render(
+    <DigitalDock
+      plugins={store}
+      device="dev0"
+      vfos={[vfo(1, { freqHz: 439_987_500 })]}
+      selectedId={1}
+      createEvents={() => events}
+    />,
+  );
+  store.start();
+  await flush();
+  await flush();
+  expect(list.mock.calls.filter(([, , o]) => o?.cursor === "c")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: /1234567/ })).toHaveTextContent("2");
+  store.stop();
+});

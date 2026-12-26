@@ -36,7 +36,21 @@ restarts the decoder there (the decoder is told the dial frequency when it start
 absolute frequencies). A chip offers the mode when the receiver already sits on one of the
 frequencies below.
 
-The output panel lists decodes, newest first: time, station, SNR / time offset / frequency, the
+The output panel has three views:
+
+- **Stations** (default): one row per callsign and band with the latest SNR (best in the tooltip),
+  audio offset, locator, distance and bearing, last heard, last message (WSPR: power and drift) and
+  markers for CQ, signal report, `RR73` / `73`, low-confidence and a-priori decodes. Sort by newest,
+  SNR or distance; "CQ only" keeps the stations whose latest message is a general call. A row fades
+  after 15 minutes and leaves after 24 hours; at most 500 rows.
+- **Map**: the stations that sent a locator (centre of the square), and the receiver.
+- **Log**: the single decodes.
+
+Distance and bearing need the receiver position: the one entered in this browser (shared with
+ADS-B) or, without it, the one ADS-B stored on the server. It is not sent anywhere. There is no
+country column: the usual prefix tables have no licence that clearly allows shipping them.
+
+The **Log** lists decodes, newest first: time, station, SNR / time offset / frequency, the
 message (FT8 / FT4) or locator, power and drift (WSPR), and an "Open locator on map" link
 (OpenStreetMap, opened only when you click it). The first decodes come after the first complete
 slot (up to 30 s for FT8, up to 4 min for WSPR).
@@ -77,7 +91,8 @@ the band plan of your country.)
 `plugins/ft8/schema/events.json`. Both carry a `summary` line; times are UTC.
 
 - `ft8.message` (FT8 and FT4): `mode`, `time` (slot start, ISO 8601, FT4 with milliseconds),
-  `snr` (dB in 2500 Hz), `dt` (seconds from the slot start), `freq_hz` (audio offset), optional
+  `report` (`-12`, `R+03`), `signoff` (`RRR`, `RR73`, `73`), `low_confidence` (jt9's
+  `?`), `ap` (a-priori stage), `snr` (dB in 2500 Hz), `dt` (seconds from the slot start), `freq_hz` (audio offset), optional
   `dial_hz` and `rf_hz`, `message`, `cq`, and where the message has a standard shape `callsign`
   (the sender), `to` and `grid`. Free text, contest exchanges and hashed calls (`<...>`) stay a
   plain `message`.

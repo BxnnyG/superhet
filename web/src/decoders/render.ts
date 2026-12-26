@@ -461,7 +461,7 @@ function wspr(e: DecoderEvent, d: Rec): EventView {
 
 type Reading = readonly [key: string, label: string, format: (v: number) => string];
 
-const READINGS: readonly Reading[] = [
+export const READINGS: readonly Reading[] = [
   ["temperature_C", "Temperature", (v) => `${round(v)} °C`],
   ["temperature_F", "Temperature", (v) => `${round(v)} °F`],
   ["humidity", "Humidity", (v) => `${round(v)} %`],
@@ -477,6 +477,35 @@ const READINGS: readonly Reading[] = [
   ["uv", "UV", (v) => String(round(v))],
   ["battery_V", "Battery", (v) => `${round(v)} V`],
 ];
+
+/** How a transmission was received (rtl_433 `-M level`, `-M protocol`). */
+export const RECEPTION: readonly (readonly [
+  key: string,
+  label: string,
+  format: (v: number | string) => string,
+])[] = [
+  ["rssi", "RSSI", (v) => `${v} dB`],
+  ["snr", "SNR", (v) => `${v} dB`],
+  ["noise", "Noise", (v) => `${v} dB`],
+  ["freq", "Frequency", (v) => `${v} MHz`],
+  ["freq1", "Frequency 1", (v) => `${v} MHz`],
+  ["freq2", "Frequency 2", (v) => `${v} MHz`],
+  ["mod", "Modulation", String],
+  ["protocol", "rtl_433 protocol", String],
+];
+
+/** Below this fraction of a full battery the sensor is flagged. */
+const BATTERY_LOW = 0.25;
+
+/** rtl_433's `battery_ok`: 0 or 1, or for some models the charge as a fraction in between. */
+export function batteryState(v: unknown): { low: boolean; text: string } | null {
+  if (typeof v !== "number" && typeof v !== "boolean") return null;
+  const level = Number(v);
+  if (!Number.isFinite(level)) return null;
+  const low = level < BATTERY_LOW;
+  const percent = level > 0 && level < 1 ? ` ${Math.round(level * 100)} %` : "";
+  return { low, text: `${low ? "low" : "ok"}${percent}` };
+}
 
 function round(v: number): number {
   return Math.round(v * 100) / 100;
@@ -496,7 +525,14 @@ function rtl433(e: DecoderEvent, d: Rec): EventView {
   put(fields, "ID", idText, true);
   put(fields, "Channel", channelText);
   const parts: string[] = [];
-  const used = new Set(["model", "id", "channel", "summary", "battery_ok"]);
+  const used = new Set([
+    "model",
+    "id",
+    "channel",
+    "summary",
+    "battery_ok",
+    ...RECEPTION.map(([key]) => key),
+  ]);
   for (const [key, label, format] of READINGS) {
     const v = num(d[key]);
     used.add(key);
@@ -504,10 +540,14 @@ function rtl433(e: DecoderEvent, d: Rec): EventView {
     parts.push(format(v));
     put(fields, label, format(v));
   }
-  if (typeof battery === "number" || typeof battery === "boolean") {
-    const ok = battery === true || battery === 1;
-    parts.push(ok ? "battery ok" : "battery low");
-    put(fields, "Battery", ok ? "ok" : "low");
+  const power = batteryState(battery);
+  if (power !== null) {
+    parts.push(`battery ${power.text}`);
+    put(fields, "Battery", power.text);
+  }
+  for (const [key, label, format] of RECEPTION) {
+    const v = d[key];
+    if (typeof v === "number" || typeof v === "string") put(fields, label, format(v));
   }
   fields.push(...leftovers(d, used));
 

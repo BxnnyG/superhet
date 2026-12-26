@@ -240,6 +240,42 @@ fn cycle_frame_phase(field: &str) -> Option<(u32, u32, char)> {
     Some((cycle, frame, letter))
 }
 
+/// How a FLEX page is split over frames.
+struct Fragment {
+    /// `complete`, `more` (further fragments follow) or `last`.
+    flag: &'static str,
+    /// The fragment number field of the header (3 for an unfragmented or first part).
+    number: u32,
+    /// Message number, only printed by newer multimon-ng versions.
+    message_number: Option<u32>,
+}
+
+/// The marker after the type tag: `3.0.K` (multimon-ng 1.2 / 1.3: fragment number, continuation
+/// bit, flag) or `K.0/3.N12...` (newer: flag, index / fragment number, message number).
+fn fragment_info(field: &str) -> Option<Fragment> {
+    let mut parts = field.split('.');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    let third = parts.next()?;
+    let (flag, number, message_number) = if let Ok(number) = first.parse() {
+        (third, number, None)
+    } else {
+        let number = second.split_once('/')?.1.parse().ok()?;
+        (first, number, third.strip_prefix('N')?.parse().ok())
+    };
+    let flag = match flag {
+        "K" => "complete",
+        "F" => "more",
+        "C" => "last",
+        _ => return None,
+    };
+    Some(Fragment {
+        flag,
+        number,
+        message_number,
+    })
+}
+
 fn parse_flex(line: &str) -> Option<Map<String, Value>> {
     let fields: Vec<&str> = line.split('|').collect();
     // Anchor: a `baud/levels` field directly followed by `cycle.frame.phase`.
@@ -265,6 +301,7 @@ fn parse_flex(line: &str) -> Option<Map<String, Value>> {
     };
     // fields[tag_at + 1] are the fragment / flag markers; the page text is the rest (it may
     // contain '|' itself).
+    let fragment = fields.get(tag_at + 1).and_then(|f| fragment_info(f));
     let message = fields
         .get(tag_at + 2..)
         .map_or_else(String::new, |m| m.join("|"));
@@ -280,6 +317,13 @@ fn parse_flex(line: &str) -> Option<Map<String, Value>> {
     data.insert("capcode".into(), json!(capcode));
     if capcodes.len() > 1 {
         data.insert("capcodes".into(), json!(capcodes));
+    }
+    if let Some(fragment) = fragment {
+        data.insert("fragment".into(), json!(fragment.flag));
+        data.insert("fragment_number".into(), json!(fragment.number));
+        if let Some(number) = fragment.message_number {
+            data.insert("message_number".into(), json!(number));
+        }
     }
     data.insert("kind".into(), json!(kind));
     data.insert("message".into(), json!(message));
@@ -355,6 +399,23 @@ mod tests {
         assert_eq!(d["capcode"], 42);
         assert_eq!(d["kind"], "numeric");
         assert_eq!(d["message"], "123 456");
+    }
+
+    #[test]
+    fn flex_fragments_and_message_numbers() {
+        let d = data("FLEX_NEXT|1600/2|00.000.A|0000000042|SS|5|ALN|3.1.F|first part");
+        assert_eq!(d["fragment"], "more");
+        assert_eq!(d["fragment_number"], 3);
+        assert!(d.get("message_number").is_none());
+        let d = data("FLEX_NEXT|1600/2|00.000.A|0000000042|S|ALN|C.1/0.N12.K+|rest");
+        assert_eq!(d["fragment"], "last");
+        assert_eq!(d["fragment_number"], 0);
+        assert_eq!(d["message_number"], 12);
+        let d = data("FLEX_NEXT|1600/2|00.000.A|0000000042|S|NUM|K.0/3.N0|1");
+        assert_eq!(d["fragment"], "complete");
+        let d = data("FLEX_NEXT|1600/2|00.000.A|0000000042|S|ALN|nonsense|text");
+        assert!(d.get("fragment").is_none());
+        assert_eq!(d["message"], "text");
     }
 
     #[test]
