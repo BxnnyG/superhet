@@ -113,6 +113,8 @@ impl Candidate {
 struct Current {
     call: String,
     dst: Option<u32>,
+    /// Its latest voice block.
+    voice: u64,
     ended: Option<u64>,
 }
 
@@ -183,19 +185,28 @@ impl Selector {
             if current.call == candidate.call {
                 if allowed {
                     current.dst = candidate.dst.or(current.dst);
+                    current.voice = now;
                     current.ended = None;
                     return true;
                 }
                 // Turned out encrypted or blocked: give it up at once.
                 self.current = None;
             } else {
-                let Some(ended) = current.ended else {
-                    return false;
+                // A release can be missed on the air: a call without voice for as long as an
+                // ended one is waited for does not keep the others from being heard.
+                let (since, wait) = match (current.ended, self.selection.rule) {
+                    (ended, Rule::Auto) => (ended.unwrap_or(current.voice), HANG_MS),
+                    (None, _) => (current.voice, FRESH_MS),
+                    (Some(ended), _) => (ended, 0),
                 };
-                if self.selection.rule == Rule::Auto && now.saturating_sub(ended) < HANG_MS {
+                if now.saturating_sub(since) < wait {
                     // The next transmission to the same group or subscriber goes on.
-                    if allowed && candidate.dst.is_some() && candidate.dst == current.dst {
-                        self.take(&candidate);
+                    if current.ended.is_some()
+                        && allowed
+                        && candidate.dst.is_some()
+                        && candidate.dst == current.dst
+                    {
+                        self.take(&candidate, now);
                         return true;
                     }
                     return false;
@@ -212,14 +223,15 @@ impl Selector {
         let Some(best) = best else {
             return false;
         };
-        self.take(&best);
+        self.take(&best, now);
         best.call == candidate.call
     }
 
-    fn take(&mut self, c: &Candidate) {
+    fn take(&mut self, c: &Candidate, now: u64) {
         self.current = Some(Current {
             call: c.call.clone(),
             dst: c.dst,
+            voice: now,
             ended: None,
         });
     }
@@ -384,6 +396,31 @@ mod tests {
         s.ended("a2", 400);
         assert!(!s.offer(b.clone(), 400 + HANG_MS - 1));
         assert!(s.offer(b, 400 + HANG_MS));
+    }
+
+    #[test]
+    fn a_call_whose_release_was_missed_does_not_keep_the_others_from_being_heard() {
+        let (a, b) = (call("a", 9001, 1), call("b", 9002, 2));
+        let mut s = Selector::default();
+        assert!(s.offer(a.clone(), 0));
+        assert!(s.offer(a.clone(), 1_000));
+        // A pause within the call: it is still waited for.
+        assert!(!s.offer(b.clone(), 1_000 + HANG_MS - 1));
+        assert!(s.offer(a.clone(), 1_000 + HANG_MS - 1));
+        let quiet = 1_000 + 2 * HANG_MS;
+        assert!(s.offer(b.clone(), quiet));
+        // It is the kept one now, even when the first speaks again.
+        assert!(!s.offer(a, quiet + 10));
+
+        // On a held slot the next call takes over without the hang time.
+        let on = |c: Candidate| Candidate {
+            slots: vec![3],
+            ..c
+        };
+        let mut s = selector(json!({"mode": "slot", "slot": 3}));
+        assert!(s.offer(on(call("a", 9001, 1)), 0));
+        assert!(!s.offer(on(b.clone()), FRESH_MS - 1));
+        assert!(s.offer(on(b), FRESH_MS));
     }
 
     #[test]

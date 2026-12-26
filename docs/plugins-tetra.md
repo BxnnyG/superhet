@@ -125,6 +125,10 @@ heard at a time**; voice of other calls is never handed to it. The selection:
 mode. Nothing interrupts a current call, not even a higher priority. Encrypted calls are withheld
 (with `mute_encrypted`, the default) and do not take part in the choice.
 
+The end of a call can be missed on the air. A call that sent no voice for 3 s (`auto`) or 1 s
+(`slot`, `ssi`) therefore no longer keeps another one from being heard, although it is listed as
+running until it ends or times out.
+
 Change it **while the decoder runs** with `POST /api/v1/plugin-instances/{id}/control` (role
 `operator` and change access to the device, as `reconfigure`; audited as `plugin.control`, which
 records the message including its SSIs). The body is the complete selection; omitted lists are empty:
