@@ -16,6 +16,10 @@ pub struct Parties {
     pub grid: Option<String>,
     /// A general call (`CQ ...`).
     pub cq: bool,
+    /// Signal report of a directed message (`-12`, `+03`, `R-05`).
+    pub report: Option<String>,
+    /// `RRR`, `RR73` or `73` closing a contact.
+    pub signoff: Option<String>,
 }
 
 /// True for something that looks like an amateur callsign: letters and digits (and `/` for a
@@ -97,8 +101,18 @@ pub fn parties(message: &str) -> Parties {
             .get(2)
             .filter(|t| is_grid(t))
             .map(|t| (*t).to_owned());
+        if let Some(&third) = tokens.get(2) {
+            out.report = is_report(third).then(|| third.to_owned());
+            out.signoff = matches!(third, "RRR" | "RR73" | "73").then(|| third.to_owned());
+        }
     }
     out
+}
+
+/// True for a signal report: a signed two digit dB value, with `R` when it acknowledges one.
+fn is_report(token: &str) -> bool {
+    let value = token.strip_prefix('R').unwrap_or(token).as_bytes();
+    value.len() == 3 && matches!(value[0], b'+' | b'-') && value[1..].iter().all(u8::is_ascii_digit)
 }
 
 /// A WSPR power (dBm) as watts text for the summary line: `0.2 W`, `5 W`.
@@ -190,6 +204,17 @@ mod tests {
         );
         // A call the decoder could not resolve: the sender is still known.
         assert_eq!(p("<...> K1ABC 73"), (s("K1ABC"), None, None, false));
+    }
+
+    #[test]
+    fn reports_and_signoffs() {
+        assert_eq!(parties("DL1ABC K1ABC -12").report, s("-12"));
+        assert_eq!(parties("DL1ABC K1ABC R+03").report, s("R+03"));
+        assert_eq!(parties("DL1ABC K1ABC RR73").signoff, s("RR73"));
+        assert_eq!(parties("DL1ABC K1ABC 73").signoff, s("73"));
+        assert_eq!(parties("<...> K1ABC RRR").signoff, s("RRR"));
+        assert_eq!(parties("DL1ABC K1ABC FN42").report, None);
+        assert_eq!(parties("CQ K1ABC").signoff, None);
     }
 
     #[test]

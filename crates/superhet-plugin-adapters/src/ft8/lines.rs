@@ -51,11 +51,16 @@ pub fn parse_jt9(line: &str, slot: &SlotInfo<'_>) -> Option<Value> {
     }
     let mut words: Vec<&str> = tokens.collect();
     // `?` marks a low-confidence decode, `aN` the a-priori decoding stage.
-    while words.len() > 1
-        && words.last().is_some_and(|w| {
-            *w == "?" || (w.len() == 2 && w.starts_with('a') && w.as_bytes()[1].is_ascii_digit())
-        })
-    {
+    let mut low_confidence = false;
+    let mut ap = None;
+    while words.len() > 1 {
+        match words.last() {
+            Some(&"?") => low_confidence = true,
+            Some(w) if w.len() == 2 && w.starts_with('a') && w.as_bytes()[1].is_ascii_digit() => {
+                ap = Some(w.as_bytes()[1] - b'0');
+            }
+            _ => break,
+        }
         words.pop();
     }
     if words.is_empty() {
@@ -81,6 +86,18 @@ pub fn parse_jt9(line: &str, slot: &SlotInfo<'_>) -> Option<Value> {
     }
     if let Some(grid) = &who.grid {
         data.insert("grid".into(), json!(grid));
+    }
+    if let Some(report) = &who.report {
+        data.insert("report".into(), json!(report));
+    }
+    if let Some(signoff) = &who.signoff {
+        data.insert("signoff".into(), json!(signoff));
+    }
+    if low_confidence {
+        data.insert("low_confidence".into(), json!(true));
+    }
+    if let Some(ap) = ap {
+        data.insert("ap".into(), json!(ap));
     }
     data.insert(
         "summary".into(),
@@ -197,9 +214,13 @@ mod tests {
         assert_eq!(d["to"], "DL1ABC");
         assert_eq!(d["callsign"], "K1ABC");
         assert_eq!(d["cq"], false);
+        assert_eq!(d["report"], "R-05");
+        assert_eq!(d["ap"], 2);
+        assert!(d.get("low_confidence").is_none() && d.get("signoff").is_none());
         assert!(d.get("rf_hz").is_none());
         let e = parse_jt9("000000  72  0.8 1500 +  CQ DL1ABC JO62 ?", &slot(None)).expect("event");
         assert_eq!(e["data"]["message"], "CQ DL1ABC JO62");
+        assert_eq!(e["data"]["low_confidence"], true);
     }
 
     #[test]

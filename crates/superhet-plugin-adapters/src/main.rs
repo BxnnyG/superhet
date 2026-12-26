@@ -47,11 +47,10 @@ fn start(mode: &str) -> Result<ExitCode, String> {
         }
         "rtl433" => {
             let protocols = rtl433::protocols_from_config(&config)?;
-            Ok(run(
-                "rtl_433",
-                &rtl433::args(&protocols),
-                rtl433::parse_line,
-            ))
+            let centre = centre_hz().filter(|hz| *hz > 0);
+            Ok(run("rtl_433", &rtl433::args(&protocols, centre), |line| {
+                rtl433::parse_line(line, centre.is_some())
+            }))
         }
         "dab" => {
             // Framed transport: the host passes the socket in the environment, and the block

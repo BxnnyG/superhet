@@ -58,6 +58,18 @@ fn negate_s16(samples: &[u8]) -> Vec<u8> {
 
 /// [`golden`], optionally with the recording's audio inverted (expecting the same events).
 fn golden_with(plugin: &str, tool: &str, recording: &str, config: &Value, invert: bool) {
+    golden_env(plugin, tool, recording, config, invert, &[]);
+}
+
+/// [`golden_with`] with more environment for the plugin, on top of what the host sets.
+fn golden_env(
+    plugin: &str,
+    tool: &str,
+    recording: &str,
+    config: &Value,
+    invert: bool,
+    env: &[(&str, &str)],
+) {
     if !tool_available(tool) {
         assert!(
             std::env::var_os("SUPERHET_REQUIRE_PLUGIN_TOOLS").is_none(),
@@ -100,8 +112,9 @@ fn golden_with(plugin: &str, tool: &str, recording: &str, config: &Value, invert
     )))
     .expect("PATH");
     let path = path.to_string_lossy().into_owned();
-    let report =
-        run_simple_with_env(&package, &samples, config, TIMEOUT, &[("PATH", &path)]).expect("run");
+    let mut extra = vec![("PATH", path.as_str())];
+    extra.extend_from_slice(env);
+    let report = run_simple_with_env(&package, &samples, config, TIMEOUT, &extra).expect("run");
     let problems = check(&report);
     assert!(
         problems.is_empty(),
@@ -126,8 +139,26 @@ fn golden_with(plugin: &str, tool: &str, recording: &str, config: &Value, invert
         .map(|line| serde_json::from_str(line).expect("expected line is JSON"))
         .collect();
     assert!(!expected.is_empty(), "{recording}: empty expectation");
+    // rtl_433's level and frequency estimates differ between versions: presence only.
+    let measured = |events: &[Value]| -> Vec<Value> {
+        let mut events = events.to_vec();
+        for event in &mut events {
+            if event["type"] == "rtl433.reading"
+                && let Some(data) = event["data"].as_object_mut()
+            {
+                for key in ["rssi", "snr", "noise", "freq"] {
+                    assert!(
+                        data.remove(key).is_some_and(|v| v.is_number()),
+                        "{recording}: {key} missing"
+                    );
+                }
+            }
+        }
+        events
+    };
     assert_eq!(
-        actual, expected,
+        measured(&actual),
+        measured(&expected),
         "{plugin}/{recording}: events differ from the golden file\nstderr: {}",
         report.stderr
     );
@@ -161,9 +192,20 @@ fn aprs_afsk1200() {
     golden("aprs", "direwolf", "aprs-afsk1200", &Value::Null);
 }
 
+/// The frequency of the receiver changes what rtl_433 does with the sample rate: both common
+/// sensor bands must decode.
 #[test]
 fn rtl433_nexus() {
-    golden("rtl433", "rtl_433", "rtl433-nexus", &Value::Null);
+    for freq in ["433920000", "868300000"] {
+        golden_env(
+            "rtl433",
+            "rtl_433",
+            "rtl433-nexus",
+            &Value::Null,
+            false,
+            &[("SUPERHET_FREQ_HZ", freq)],
+        );
+    }
 }
 
 #[test]
