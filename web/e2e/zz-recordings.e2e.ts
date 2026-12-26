@@ -175,17 +175,19 @@ test("the C key and the button save the replay of all receivers as one group", a
   await page.getByRole("button", { name: /^Save all receivers/ }).click();
   await expect(page.getByText(/Replay of \d+ receivers? saved/)).toBeVisible();
   await page.keyboard.press("c");
+  // Three saves (API, button, key) make three groups. Waiting for a number of clips would not do:
+  // with two receivers on dev1, two saves already have more than three.
+  let fresh: { id: number; meta: { group?: string } }[] = [];
+  const groups = new Set<string | undefined>();
   await expect
     .poll(async () => {
       const list = await api("GET", "/api/v1/recordings?dev=dev1&kind=audio");
-      return list.body.recordings.filter((r: { id: number }) => !known.has(r.id)).length;
+      fresh = list.body.recordings.filter((r: { id: number }) => !known.has(r.id));
+      groups.clear();
+      for (const r of fresh) groups.add(r.meta.group);
+      return groups.size;
     })
-    .toBeGreaterThanOrEqual(3);
-  const list = await api("GET", "/api/v1/recordings?dev=dev1&kind=audio");
-  const fresh = list.body.recordings.filter((r: { id: number }) => !known.has(r.id));
-  const groups = new Set(fresh.map((r: { meta: { group?: string } }) => r.meta.group));
-  // Three saves (API, button, key), one clip each on dev1's single VFO: three groups.
-  expect(groups.size).toBe(3);
+    .toBe(3);
   expect([...groups].every((g) => typeof g === "string")).toBe(true);
   await page.getByRole("tab", { name: "Recordings" }).click();
   await expect(page.getByTestId("recording-group").first()).toBeVisible();

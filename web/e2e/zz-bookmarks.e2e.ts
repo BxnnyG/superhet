@@ -148,6 +148,9 @@ test("loading a digital bookmark starts that mode again", async () => {
   // Leave nothing running for the scenarios that follow.
   await mode.getByRole("radio", { name: "WFM" }).click();
   await expect.poll(async () => (await pocsagInstances()).length).toBe(0);
+  // The panel closes a moment after the server dropped the instance, and the spectrum (with the
+  // drag bar of the next test) grows when it does.
+  await expect(page.getByTestId("digital-dock")).toBeHidden({ timeout: 20_000 });
   for (const b of await bookmarks()) await api("DELETE", `/api/v1/bookmarks/${b.id}`);
 });
 
