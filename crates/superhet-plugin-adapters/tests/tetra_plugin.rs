@@ -544,6 +544,121 @@ fn a_group_call_is_announced_played_and_closed_and_the_decoder_gets_our_bits() {
     assert!(rig.stop().success());
 }
 
+/// The voice blocks the codec stand-in received, as the stand-in decoder's running counter.
+fn decoded_blocks(record: &Path) -> Vec<i16> {
+    std::fs::read(record)
+        .unwrap_or_default()
+        .as_chunks::<1380>()
+        .0
+        .iter()
+        .map(|block| i16::from_le_bytes([block[0], block[1]]))
+        .collect()
+}
+
+#[test]
+fn two_calls_at_once_never_share_the_codec() {
+    need_python!();
+    let record = temp_file("blocks");
+    let _ = std::fs::remove_file(&record);
+    let mut rig = start_with(
+        Tool::OnPath("two-calls.udp", &[]),
+        Codec::Installed,
+        "null",
+        Signal::TmoBurst,
+        &[("FAKE_CODEC_RECORD", &record)],
+    );
+    rig.host.wait_for("both calls to end", 30, |f| ended(f, 2));
+    rig.host.drain(500);
+    // The transcript alternates the two calls block by block, so one call is every other number.
+    let blocks = decoded_blocks(&record);
+    assert_eq!(blocks, (0..12).map(|i| 2 * i + 1).collect::<Vec<_>>());
+    let all = events(&rig.host.frames);
+    let audio: Vec<u64> = all
+        .iter()
+        .filter(|e| e["type"] == "tetra.call.end")
+        .filter_map(|e| e["data"]["audio_ms"].as_u64())
+        .collect();
+    assert_eq!(audio, [720, 0]);
+    assert_events_match_the_manifest(&rig.host.frames);
+    let _ = std::fs::remove_file(&record);
+    assert!(rig.stop().success());
+}
+
+#[test]
+fn the_selection_changes_while_running_without_losing_the_cell() {
+    need_python!();
+    let record = temp_file("select");
+    let _ = std::fs::remove_file(&record);
+    let mut rig = start_with(
+        Tool::OnPath("two-calls.udp", &[]),
+        Codec::Installed,
+        r#"{"voice": {"mode": "auto", "blocked": [9001]}}"#,
+        Signal::TmoBurst,
+        &[("FAKE_CODEC_RECORD", &record)],
+    );
+    rig.host.wait_for("the cell", 30, |f| {
+        kinds(f).iter().any(|k| k == "tetra.cell")
+    });
+    for message in [
+        r#"{"cmd": "voice", "mode": "slot", "slot": 9}"#,
+        r#"{"cmd": "voice", "mode": "slot", "slot": 3}"#,
+    ] {
+        let wire = framed::encode(FrameKind::Control, message.as_bytes()).expect("encode");
+        rig.host.stream.write_all(&wire).expect("control");
+    }
+    rig.host.wait_for("the heard call", 30, |f| {
+        statuses(f)
+            .iter()
+            .any(|s| s["audio"]["call"].is_string() && s["audio"]["slot"] == 3)
+    });
+    rig.host.wait_for("both calls to end", 30, |f| ended(f, 2));
+    rig.host.drain(500);
+    assert!(
+        logs(&rig.host.frames)
+            .iter()
+            .any(|l| l.contains("control message refused"))
+    );
+    // Only the call on timeslot 3, which is every second block.
+    assert_eq!(
+        decoded_blocks(&record),
+        (1..=12).map(|i| 2 * i).collect::<Vec<i16>>()
+    );
+    let all = statuses(&rig.host.frames);
+    let heard = all
+        .iter()
+        .find(|s| s["audio"]["call"].is_string())
+        .expect("heard");
+    assert_eq!(heard["audio"]["selected_slot"], 3);
+    let states: Vec<&str> = heard["now"]
+        .as_array()
+        .expect("now")
+        .iter()
+        .filter_map(|c| c["audio"].as_str())
+        .collect();
+    assert_eq!(states, ["not-selected", "heard"]);
+    let last = all.last().expect("status");
+    assert_eq!(last["audio"]["mode"], "slot");
+    assert_eq!(last["cell"]["mcc"], 262);
+    assert!(
+        last["timeline"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|s| s["slot"] == 3 && s["dst"] == 9002)),
+        "{last}"
+    );
+    let schema = std::fs::read_to_string(plugin_dir().join("schema/status.json")).expect("schema");
+    let schema = superhet_plugin_protocol::ConfigValidator::new(
+        &serde_json::from_str(&schema).expect("json"),
+    )
+    .expect("status schema");
+    for status in &all {
+        schema
+            .check(status)
+            .unwrap_or_else(|issue| panic!("{issue:?}\n{status}"));
+    }
+    let _ = std::fs::remove_file(&record);
+    assert!(rig.stop().success());
+}
+
 #[test]
 fn without_the_codec_everything_but_the_audio_works() {
     need_python!();

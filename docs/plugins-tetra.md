@@ -78,6 +78,8 @@ guessed. Every list is capped and ages out, which bounds the document to a few t
 | `channels` | channel allocations: carrier, timeslots, SSI, usage marker, direction, count | 16, 60 s |
 | `ssis` | groups and radios heard: `kind` (`group`, `subscriber`, `unknown`), call and message counts, last partner, what was heard last, encrypted | 100 (the longest silent goes first), 1 h |
 | `pdus` | CMCE and mobility management PDUs by the decoder's name, with counts | 32 names |
+| `timeline` | per timeslot, what it carried in the last 120 s (below) | 200 segments |
+| `audio` | the voice selection and the call that is heard (below) | |
 | `now`, `last`, `calls`, `messages`, `presence` | calls on the air (DMO ones with `channel` and `level_dbfs`), the last finished call, totals, the repeater's or gateway's presence signal | |
 
 When the cell changes (another MCC, MNC or colour code, another downlink carrier or location area)
@@ -88,6 +90,56 @@ Where it comes from: the datagrams of `tetra-rx`, and for neighbour details, cel
 use, allocations, set-up details, the CCK identifier and mobility management PDUs its console output.
 An SSI is called a group only when a set-up said so. Encrypted MAC headers give no allocation and no
 mobility PDU.
+
+### Timeline
+
+`timeline` is a list of segments, by slot and then time: `slot` (1 to 4), `use` (as in `slots`),
+`from_unix_ms`, `to_unix_ms` (absent while it lasts) and, when known, the call in it: `call`, `dst`,
+`talker`, `encrypted`.
+
+- A change of use counts once it was read twice, as for `slots`. A segment ends when the slot was
+  not read for 10 s or the cell is no longer heard (4 s without a burst); it ends where the slot was
+  last read, and the gap stays a gap. A talker change starts a new segment; details learnt later
+  about the same call are filled into the running one.
+- A call is in a slot only when the cell **allocated** it that slot on this carrier (a channel
+  allocation naming the call's usage marker or called party). `tetra-rx` does not report the usage
+  marker per timeslot, so a call whose allocation was not received (late entry) is in no segment:
+  the slot shows `traffic` without a call.
+- The timeline is dropped when the cell changes. Calls still open then end with reason `lost`.
+- Direct mode: segments carry `mode: "dmo"`, `channel` (`A` or `B`) and `slot: 1` (speech is in slot
+  1 of its DM channel's frames); `use` is `traffic` while somebody transmits and `reserved` while the
+  call is held without a transmission.
+
+### Which call you hear
+
+The speech codec keeps state from block to block and takes one stream, so **exactly one call is
+heard at a time**; voice of other calls is never handed to it. The selection:
+
+| `mode` | Hears |
+|---|---|
+| `auto` (default) | the current call until it ends, then for 3 s only a follow-up call to the same group or subscriber (hang time), then the next clear call with voice: preferred SSIs first (in list order), then by call priority, then the one that was there first |
+| `slot` with `slot: 1..4` | the call allocated that timeslot; calls with an unknown slot are not guessed |
+| `ssi` with `ssi` | calls that group or subscriber takes part in (as called party, caller or talker) |
+
+`blocked` (never heard) and `preferred` (go first) are lists of up to 64 SSIs and apply in every
+mode. Nothing interrupts a current call, not even a higher priority. Encrypted calls are withheld
+(with `mute_encrypted`, the default) and do not take part in the choice.
+
+Change it **while the decoder runs** with `POST /api/v1/plugin-instances/{id}/control` (role
+`operator` and change access to the device, as `reconfigure`; audited as `plugin.control`, which
+records the message including its SSIs). The body is the complete selection; omitted lists are empty:
+
+    {"cmd": "voice", "mode": "slot", "slot": 2, "blocked": [9001], "preferred": []}
+
+Receiver, cell, calls and timeline are untouched, unlike `reconfigure`, which restarts the process.
+The change is not stored: after a restart the config key `voice` (the same shape without `cmd`)
+applies again. An invalid message is logged by the plugin and changes nothing; read `audio` back.
+
+`audio` has `mode`, `selected_slot` / `selected_ssi`, `blocked`, `preferred`, then either `call` (the
+heard one) and its `slot` when known, or `silent`: `disabled`, `no-codec`, `no-call`, `no-voice` (a
+matching call without speech on this carrier), `hang`, `encrypted`, `slot-unknown`, `not-selected`.
+Each call in `now` has `audio`: `heard`, `withheld` or `not-selected` (absent when there is no
+working codec and the call is not withheld).
 
 ## Direct mode (DMO)
 
@@ -190,6 +242,7 @@ running decoder between Auto, TMO and DMO:
 | `mode` | `auto` | `auto` receives TMO and DMO; `tmo` or `dmo` only one (`dmo` does not start `tetra-rx`) |
 | `audio` | `true` | `false` does not start the codec: signalling only |
 | `mute_encrypted` | `true` | do not play the audio of calls flagged as encrypted |
+| `voice` | `{"mode": "auto"}` | which call is heard at the start ("Which call you hear"); the control message changes it while running |
 | `invert` | `false` | conjugate the input, for a receiver chain that mirrors the spectrum (if nothing syncs on a signal you know is there, try it) |
 
 ## Legal notes (read before you use it)
@@ -257,6 +310,7 @@ running decoder between Auto, TMO and DMO:
 - `tetmon.rs`: parser of the `tetra-rx` datagrams (`TETMON_begin FUNC:... TETMON_end`, the `TRA:` voice
   datagram) and of the console lines the datagrams leave out.
 - `survey.rs`: the capped, ageing lists of the status document and the burst rate.
+- `voice.rs`: which call's voice goes to the codec; `timeline.rs`: the per-timeslot history.
 - `call.rs`: the pure state machine (cell, neighbours, calls by call identifier and traffic channel,
   encryption, repeat suppression, sync).
 - `mod.rs`: locates and starts the processes, wires them (bits to `tetra-rx`'s stdin, a loopback UDP
@@ -277,6 +331,8 @@ directory of the fork is not used and not copied (`docs/third-party.md`).
   state machine (set-up, repeats, transmit grants, release, a call from voice alone, a channel
   reused, encryption and muting, idle timeout), repeat suppression, sync loss, configuration and the
   search for the decoder and the codec.
+- `voice.rs` / `timeline.rs` / `call.rs` unit tests: two calls at once, hang time, priority and
+  preference, fixed slot and SSI, block list, encrypted calls, segments, slot gaps, cell change.
 - `tests/tetra_golden.rs`: **golden event test.** Transcripts of the datagrams
   (`tests/tetra/transcripts/*.udp`) must give exactly the events in `*.expected.json`, every event
   validated against the schema. `generator-sync.udp` is **captured**: a real `tetra-rx` (built from the

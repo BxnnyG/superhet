@@ -311,7 +311,17 @@
           "call",
           "encrypted",
           "started_unix_ms"
-        ]
+        ],
+        "properties": {
+          "audio": {
+            "enum": [
+              "heard",
+              "withheld",
+              "not-selected"
+            ],
+            "description": "Whether this call is heard. Absent while nothing can be heard (no codec) unless it is withheld."
+          }
+        }
       }
     },
     "last": {
@@ -330,6 +340,141 @@
     },
     "presence": {
       "type": "object"
+    },
+    "timeline": {
+      "type": "array",
+      "maxItems": 200,
+      "description": "What each downlink timeslot (direct mode: DM channel) carried in the last 120 s, by slot and then time.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "mode": {
+            "const": "dmo"
+          },
+          "channel": {
+            "enum": [
+              "A",
+              "B"
+            ]
+          },
+          "use": {
+            "enum": [
+              "unallocated",
+              "assigned-control",
+              "common-control",
+              "reserved",
+              "traffic"
+            ]
+          },
+          "from_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          },
+          "to_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms; absent while the segment lasts."
+          },
+          "call": {
+            "type": "string"
+          },
+          "dst": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          },
+          "talker": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          },
+          "encrypted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slot",
+          "use",
+          "from_unix_ms"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "audio": {
+      "type": "object",
+      "description": "The voice selection and the one call that is heard.",
+      "properties": {
+        "mode": {
+          "enum": [
+            "auto",
+            "slot",
+            "ssi"
+          ]
+        },
+        "selected_slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "selected_ssi": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777215
+        },
+        "blocked": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          }
+        },
+        "preferred": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215
+          }
+        },
+        "call": {
+          "type": "string",
+          "description": "The call that is heard."
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "Its timeslot, when known."
+        },
+        "silent": {
+          "enum": [
+            "disabled",
+            "no-codec",
+            "no-call",
+            "no-voice",
+            "hang",
+            "encrypted",
+            "slot-unknown",
+            "not-selected"
+          ],
+          "description": "Why no call is heard; present exactly when `call` is absent."
+        }
+      },
+      "required": [
+        "mode",
+        "blocked",
+        "preferred"
+      ],
+      "additionalProperties": false
     }
   }
 }

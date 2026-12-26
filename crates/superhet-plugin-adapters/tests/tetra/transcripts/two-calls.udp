@@ -1,0 +1,50 @@
+# Two clear group calls at the same time on two timeslots of the carrier. Hand-written in the formats
+# tetra-rx sends (see group-call.udp); not captured from a network.
+# `TNx` in a RESOURCE line is the timeslot bitmap, most significant bit first: TN4 is slot 2, TN2 slot 3.
+TETMON_begin FUNC:BURST RX:0 TETMON_end
+TETMON_begin FUNC:NETINFO1 CCODE:00 MCC:0106 MNC:002a DLF:392012500 ULF:382012500 LA:1 CRYPT:1 RX:0 TETMON_end
+---
+TETMON_begin FUNC:DSETUPDEC IDX:5 SSI:9001 SSI2:2630001 CID:77 NID:0 RX:0 TETMON_end
+console: RESOURCE Encr=0, Length=12 Addr=SSI + Usage Marker(9001/U5) ChanAlloc=Replace (TN4/Uplink + Downlink/392012500Hz) 
+TETMON_begin FUNC:DSETUPDEC IDX:6 SSI:9002 SSI2:2630002 CID:78 NID:0 RX:0 TETMON_end
+console: RESOURCE Encr=0, Length=12 Addr=SSI + Usage Marker(9002/U6) ChanAlloc=Replace (TN2/Uplink + Downlink/392012500Hz) 
+console: TMV-UNITDATA.ind 01/05/1/000 AACH CRC=1 ACCESS-ASSIGN
+console: ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic
+console: TMV-UNITDATA.ind 01/05/2/000 AACH CRC=1 ACCESS-ASSIGN
+console: ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic
+console: TMV-UNITDATA.ind 01/06/1/000 AACH CRC=1 ACCESS-ASSIGN
+console: ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic
+console: TMV-UNITDATA.ind 01/06/2/000 AACH CRC=1 ACCESS-ASSIGN
+console: ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic
+---
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+---
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+---
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+---
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+TRA 5
+TRA 6
+---
+TETMON_begin FUNC:DRELEASEDEC SSI:9001 CID:77 NID:12 [Call time-out] RX:0 TETMON_end
+TETMON_begin FUNC:DRELEASEDEC SSI:9002 CID:78 NID:12 [Call time-out] RX:0 TETMON_end
+---

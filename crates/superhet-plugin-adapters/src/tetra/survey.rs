@@ -24,6 +24,9 @@ pub const MAX_PDUS: usize = 32;
 pub const SLOT_MS: u64 = 10_000;
 /// The burst rate is averaged over this window.
 const BURST_WINDOW_MS: u64 = 5_000;
+/// An allocation this recent may belong to a call that is only now being set up (the console and
+/// the datagrams of the decoder are read separately).
+const ALLOCATION_RACE_MS: u64 = 1_000;
 /// Bursts kept for the rate: the window at the nominal 70.6 bursts per second, with margin.
 const MAX_BURSTS: usize = 512;
 
@@ -173,6 +176,41 @@ impl Survey {
             return true;
         }
         false
+    }
+
+    /// The confirmed use of each timeslot and when it was last read.
+    #[must_use]
+    pub fn slot_uses(&self) -> [Option<(SlotUse, Stamp)>; 4] {
+        std::array::from_fn(|i| self.slots[i].shown.map(|usage| (usage, self.slots[i].seen)))
+    }
+
+    /// Forget the timeslot readings (the cell is no longer heard).
+    pub fn reset_slots(&mut self) {
+        self.slots = Default::default();
+    }
+
+    /// The downlink carrier and timeslots just allocated to this usage marker or called party.
+    #[must_use]
+    pub fn just_allocated(
+        &self,
+        usage: Option<u32>,
+        dst: Option<u32>,
+        now: u64,
+    ) -> Option<(u32, Vec<u8>)> {
+        self.channels
+            .iter()
+            .filter(|c| {
+                let a = &c.allocation;
+                !c.seen.older_than(now, ALLOCATION_RACE_MS)
+                    && !a.slots.is_empty()
+                    && a.direction != Some("uplink")
+                    && match (a.usage.map(u32::from), usage) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => a.ssi.is_some() && a.ssi == dst,
+                    }
+            })
+            .max_by_key(|c| c.seen.ms)
+            .map(|c| (c.allocation.dl_hz, c.allocation.slots.clone()))
     }
 
     /// A channel allocation. One that only names a carrier (the decoder's frequency datagram)

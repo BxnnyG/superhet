@@ -139,6 +139,11 @@ fn an_encrypted_call_is_flagged_and_its_voice_withheld() {
 }
 
 #[test]
+fn two_calls_on_two_timeslots() {
+    check("two-calls");
+}
+
+#[test]
 fn everything_the_console_and_the_datagrams_say_about_a_cell() {
     check("cell-view");
 }

@@ -18,7 +18,24 @@
     "invert": {
       "description": "Conjugate the input, for a receiver chain that mirrors the spectrum.",
       "type": "boolean"
+    },
+    "voice": {
+      "description": "Which call is heard when the instance starts. Changed while running, without a restart, with the control message {\"cmd\": \"voice\", ...} of the same shape.",
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["auto", "slot", "ssi"] },
+        "slot": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "ssi": { "$ref": "#/$defs/ssi" },
+        "blocked": { "$ref": "#/$defs/ssis" },
+        "preferred": { "$ref": "#/$defs/ssis" }
+      },
+      "required": ["mode"],
+      "additionalProperties": false
     }
+  },
+  "$defs": {
+    "ssi": { "type": "integer", "minimum": 1, "maximum": 16777215 },
+    "ssis": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/ssi" } }
   },
   "additionalProperties": false
 }

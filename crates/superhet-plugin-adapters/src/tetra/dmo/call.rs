@@ -14,6 +14,8 @@ use super::burst::{FRAME, SLOT};
 use super::pdu::{self, Address, Comm, Encryption, Signalling, SyncInfo, message};
 use super::sds::{self, ShortData};
 use crate::tetra::call::{Emit, VOICE_FRAME_MS, Voice};
+use crate::tetra::timeline::{Content, InCall, Timeline};
+use crate::tetra::voice::Candidate;
 
 /// A call with no sign of life for this long is over (occupation and reservation messages come
 /// every six frames, about a third of a second).
@@ -239,6 +241,9 @@ pub struct Tracker {
     presence: Option<Presence>,
     recent: VecDeque<(String, u64)>,
     dirty: bool,
+    timeline: Timeline,
+    /// Unix time minus the monotonic clock, ms.
+    clock: u64,
 }
 
 impl Tracker {
@@ -253,6 +258,8 @@ impl Tracker {
             presence: None,
             recent: VecDeque::new(),
             dirty: false,
+            timeline: Timeline::default(),
+            clock: 0,
         }
     }
 
@@ -282,6 +289,19 @@ impl Tracker {
 
     /// A signalling message (from either burst type, reassembled when it was fragmented).
     pub fn signalling(
+        &mut self,
+        signalling: &Signalling,
+        context: Context,
+        now: u64,
+        unix_ms: u64,
+    ) -> Vec<Emit> {
+        self.clock = unix_ms.saturating_sub(now);
+        let out = self.on_signalling(signalling, context, now, unix_ms);
+        self.record(now);
+        out
+    }
+
+    fn on_signalling(
         &mut self,
         signalling: &Signalling,
         context: Context,
@@ -641,7 +661,60 @@ impl Tracker {
         {
             out.extend(self.end_at(i, "lost", None, now));
         }
+        self.record(now);
+        self.timeline.prune(self.clock + now);
         out
+    }
+
+    /// The calls on the air, for the choice of what is heard. Speech is in slot 1 of its channel.
+    #[must_use]
+    pub fn candidates(&self) -> Vec<Candidate> {
+        self.active.iter().map(|c| self.candidate_of(c)).collect()
+    }
+
+    /// Call `i` as a candidate (the index `traffic_slot` returns).
+    #[must_use]
+    pub fn candidate(&self, i: usize) -> Option<Candidate> {
+        self.active.get(i).map(|c| self.candidate_of(c))
+    }
+
+    fn candidate_of(&self, call: &Call) -> Candidate {
+        Candidate {
+            call: call.id.clone(),
+            dst: call.destination.ssi(),
+            src: call.src,
+            talker: call.talker,
+            priority: 0,
+            slots: vec![1],
+            withheld: self.mute_encrypted && call.encrypted(),
+        }
+    }
+
+    /// Put what the DM channels carry now into the timeline.
+    fn record(&mut self, now: u64) {
+        for call in &self.active {
+            let content = Content {
+                slot: 1,
+                channel: Some(channel_name(call.channel_b)),
+                usage: if call.transmitting {
+                    "traffic"
+                } else {
+                    "reserved"
+                },
+                call: Some(InCall {
+                    call: call.id.clone(),
+                    dst: call.destination.ssi(),
+                    talker: call.talker,
+                    encrypted: call.encrypted(),
+                }),
+            };
+            self.dirty |= self.timeline.set(
+                usize::from(call.channel_b),
+                content,
+                self.clock + call.last_activity,
+                self.clock + now,
+            );
+        }
     }
 
     pub fn shutdown(&mut self, now: u64) -> Vec<Emit> {
@@ -658,6 +731,9 @@ impl Tracker {
 
     /// Add what direct mode knows to the status document.
     pub fn describe(&self, status: &mut Value) {
+        if let Some(timeline) = status.get_mut("timeline").and_then(Value::as_array_mut) {
+            timeline.extend(self.timeline.describe());
+        }
         if let Some(now) = status.get_mut("now").and_then(Value::as_array_mut) {
             for call in &self.active {
                 let mut data = call.describe();
@@ -710,6 +786,8 @@ impl Tracker {
         } else {
             now
         };
+        self.timeline
+            .close(usize::from(call.channel_b), self.clock + until);
         let mut data = call.describe();
         data.insert(
             "duration_ms".into(),
@@ -843,6 +921,28 @@ mod tests {
             feed(&mut tracker, &other, 1),
             ["tetra.call.end", "tetra.call.start"]
         );
+    }
+
+    #[test]
+    fn the_dm_channel_has_a_timeline() {
+        let mut tracker = Tracker::new(true);
+        let group = Address::Ssi(9001);
+        feed(&mut tracker, &say(message::SETUP, true, A, group), 100);
+        feed(&mut tracker, &say(message::TX_CEASED, true, A, group), 200);
+        tracker.tick(200 + IDLE_END_MS);
+        let mut status = json!({"timeline": [], "now": [], "calls": 0, "messages": 0});
+        tracker.describe(&mut status);
+        let d = status["timeline"].as_array().expect("timeline");
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!(
+            (d[0]["use"].as_str(), d[1]["use"].as_str()),
+            (Some("traffic"), Some("reserved"))
+        );
+        assert_eq!(
+            (d[0]["slot"].as_u64(), d[0]["channel"].as_str()),
+            (Some(1), Some("A"))
+        );
+        assert_eq!(d[1]["to_unix_ms"], 200);
     }
 
     #[test]
