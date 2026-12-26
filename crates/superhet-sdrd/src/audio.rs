@@ -507,6 +507,10 @@ impl Slot {
         let Some(channel) = self.channel.as_ref() else {
             return;
         };
+        // Never details without a basic state: after the clearing message nothing follows.
+        if !self.rds_active {
+            return;
+        }
         let revision = channel.rds_details_revision();
         let due = channel.rds_synced() && self.rds_detail_at.elapsed() >= RDS_DETAIL_REPEAT;
         if revision == self.rds_detail_seen && !due {
