@@ -232,13 +232,19 @@ async fn next_text(ws: &mut Ws) -> Value {
     }
 }
 
+/// Subscribe and return the answer. What a VFO sends by itself (such as `tones`) may come first.
 async fn subscribe(ws: &mut Ws, vfos: &[u64]) -> Value {
     ws.send(Message::text(
         json!({"type": "subscribe", "vfos": vfos}).to_string(),
     ))
     .await
     .expect("send");
-    next_text(ws).await
+    loop {
+        let message = next_text(ws).await;
+        if message["type"] == "ack" || message["type"] == "error" {
+            return message;
+        }
+    }
 }
 
 /// True once the socket reports the end of the stream (closed or reset) within `within`.
