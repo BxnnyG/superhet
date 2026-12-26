@@ -7,8 +7,8 @@ const BY_ECC: Record<string, readonly string[]> = {
   E0: ["DE", "DZ", "AD", "IL", "IT", "BE", "RU", "PS", "AL", "AT", "HU", "MT", "DE", "", "EG"],
   E1: ["GR", "CY", "SM", "CH", "JO", "FI", "LU", "BG", "DK", "GI", "IQ", "GB", "LY", "RO", "FR"],
   E2: ["MA", "CZ", "PL", "VA", "SK", "SY", "TN", "", "LI", "IS", "MC", "LT", "RS", "ES", "NO"],
-  E3: ["ME", "IE", "TR", "", "", "", "", "NL", "LV", "LB", "AZ", "HR", "KZ", "SE", "BY"],
-  E4: ["MD", "EE", "", "", "", "UA", "", "PT", "SI", "AM", "", "GE", "", "", ""],
+  E3: ["ME", "IE", "TR", "MK", "", "", "", "NL", "LV", "LB", "AZ", "HR", "KZ", "SE", "BY"],
+  E4: ["MD", "EE", "KG", "", "", "UA", "XK", "PT", "SI", "AM", "", "GE", "", "", "BA"],
 };
 
 const names = new Intl.DisplayNames(["en"], { type: "region" });
