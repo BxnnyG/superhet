@@ -6,6 +6,7 @@ pub mod ctl;
 mod framed_session;
 pub mod inputs;
 pub mod metrics;
+pub mod orphans;
 pub mod outputs;
 pub mod registry;
 pub mod store;

@@ -1,3 +1,4 @@
+import { SERVER_CONNECTED_EVENT, emitAppEvent } from "../shell/appEvents";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AudioController } from "../audio/controller";
 import { Button, Select, TextField } from "../ui";
@@ -247,7 +248,10 @@ function Events({ token }: { token: string }) {
     const open = () => {
       if (closed) return;
       ws = new WebSocket(shareApi(token).events());
-      ws.onopen = () => (attempt = 0);
+      ws.onopen = () => {
+        attempt = 0;
+        emitAppEvent(SERVER_CONNECTED_EVENT);
+      };
       ws.onmessage = (ev: MessageEvent) => {
         try {
           const msg: unknown = JSON.parse(String(ev.data));

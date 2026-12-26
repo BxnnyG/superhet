@@ -3,6 +3,7 @@
 // and VFO controllers take their confirmed state from it (`bindState`). The socket reconnects
 // with backoff and stays down while the session is lost, like the spectrum and audio sockets.
 
+import { SERVER_CONNECTED_EVENT, emitAppEvent } from "../shell/appEvents";
 import { checkSessionAfterClose, isSessionLost } from "../auth/session";
 import { backoffDelay, type SocketStatus } from "../spectrum/socket";
 import { parseStateFrame, type StateDoc } from "./doc";
@@ -91,6 +92,7 @@ export class StateStore {
     ws.onopen = () => {
       this.attempt = 0;
       this.setStatus("connected");
+      emitAppEvent(SERVER_CONNECTED_EVENT);
     };
     ws.onmessage = (ev: MessageEvent) => {
       if (typeof ev.data !== "string") return;
