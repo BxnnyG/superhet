@@ -6,7 +6,6 @@ import { useEffect, useRef } from "react";
 import { MapCanvas, useBaseMap } from "../map/BaseMap";
 import type { MapConfig } from "../map/mapConfig";
 import { escapeHtml, textNode } from "../map/safeHtml";
-import { aprsSymbolName } from "../decoders/render";
 import { stationOpacity, type AprsStation } from "./aprsStations";
 
 interface Props {
@@ -29,20 +28,21 @@ interface Entry {
 /** The symbol table and code as a small badge: the code character on a coloured disc. */
 function iconFor(s: AprsStation, selected: boolean): { key: string; icon: L.DivIcon } {
   const code = s.symbol?.[1] ?? "?";
-  const key = `${code}|${s.live}|${selected}`;
-  const ring = selected ? '<span class="aprs-ring"></span>' : "";
+  const emergency = s.emergencyMs !== null;
+  const key = `${code}|${s.live}|${selected}|${emergency}`;
+  const ring =
+    (selected ? '<span class="aprs-ring"></span>' : "") +
+    (emergency ? '<span class="aprs-emergency"></span>' : "");
   const glyph = escapeHtml(code);
   const icon = L.divIcon({
     className: "aprs-icon",
-    html: `${ring}<span class="aprs-badge${s.live ? "" : " aprs-badge-dead"}">${glyph}</span>`,
+    html: `${ring}<span class="aprs-badge${s.live ? "" : " aprs-badge-dead"}${
+      emergency ? " aprs-badge-emergency" : ""
+    }">${glyph}</span>`,
     iconSize: [24, 24],
     iconAnchor: [12, 12],
   });
   return { key, icon };
-}
-
-export function symbolTitle(s: AprsStation): string | null {
-  return s.symbol === null ? null : aprsSymbolName(s.symbol);
 }
 
 export function AprsMap({ stations, selected, onSelect, fitSignal, nowMs, tiles }: Props) {
@@ -101,7 +101,8 @@ export function AprsMap({ stations, selected, onSelect, fitSignal, nowMs, tiles 
       }
       const opacity = stationOpacity(s, nowMs);
       entry.marker.setOpacity(opacity);
-      entry.marker.setZIndexOffset(isSelected ? 1000 : 0);
+      // Stations often sit on top of each other: an emergency is never hidden.
+      entry.marker.setZIndexOffset(s.emergencyMs !== null ? 2000 : isSelected ? 1000 : 0);
       entry.marker.getTooltip()?.setOpacity(opacity * 0.9);
       entry.track.setStyle({
         color: isSelected ? "#818cf8" : "#f59e0b",

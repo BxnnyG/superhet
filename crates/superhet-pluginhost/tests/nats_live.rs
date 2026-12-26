@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use superhet_bus::subjects;
 use superhet_pluginhost::ctl::{self, Host, QueueSink};
+use superhet_pluginhost::orphans::{BusVfos, DeviceVfos, Presence};
 use superhet_pluginhost::registry::Registry;
 use superhet_pluginhost::supervisor::{Policy, Supervisor};
 
@@ -141,4 +142,36 @@ format = "s16le"
     states.abort();
     publisher.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn vfo_presence_is_read_from_the_state_bucket() {
+    let Some(client) = connect().await else {
+        eprintln!("SUPERHET_TEST_NATS_URL not set, skipping");
+        return;
+    };
+    let js = async_nats::jetstream::new(client.clone());
+    let store = match js.get_key_value(subjects::STATE_BUCKET).await {
+        Ok(store) => store,
+        Err(_) => js
+            .create_key_value(async_nats::jetstream::kv::Config {
+                bucket: subjects::STATE_BUCKET.to_owned(),
+                ..Default::default()
+            })
+            .await
+            .expect("bucket"),
+    };
+    let device = format!("orphan{}", std::process::id());
+    let key = subjects::state_key(&device).expect("key");
+    let devices = BusVfos::new(client.clone());
+    assert_eq!(devices.presence(&device, 1).await, Presence::Unknown);
+    store
+        .put(&key, r#"{"vfos":[{"id":1}]}"#.into())
+        .await
+        .expect("put");
+    assert_eq!(devices.presence(&device, 1).await, Presence::Present);
+    assert_eq!(devices.presence(&device, 2).await, Presence::Gone);
+    // A graceful daemon shutdown removes the live entry: offline, not gone.
+    store.delete(&key).await.expect("delete");
+    assert_eq!(devices.presence(&device, 2).await, Presence::Unknown);
 }

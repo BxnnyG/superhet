@@ -16,6 +16,7 @@ import {
   groupOf,
   pointing,
   positioned,
+  remoteSites,
   vesselOpacity,
   type Vessel,
   type VesselGroup,
@@ -130,6 +131,36 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
     };
   }, []);
 
+  // Places weather was measured away from its sender: small rings, so that no station's symbol
+  // stands where only its report was made.
+  useEffect(() => {
+    const m = mapRef.current;
+    if (m === null) return;
+    const centre = centreLon(positioned(vessels).map((v) => v.lon));
+    const layer = L.layerGroup().addTo(m);
+    for (const v of vessels) {
+      for (const site of remoteSites(v)) {
+        if (site.lat === null || site.lon === null) continue;
+        L.circleMarker([site.lat, nearLon(site.lon, centre)], {
+          radius: 6,
+          color: "#0ea5e9",
+          weight: 3,
+          fillOpacity: 0.2,
+          className: "ais-weather-site",
+        })
+          .bindTooltip(textNode(`Weather reported by ${displayName(v)}`))
+          .on("click", (e) => {
+            L.DomEvent.stopPropagation(e);
+            onSelectRef.current(v.mmsi);
+          })
+          .addTo(layer);
+      }
+    }
+    return () => {
+      layer.remove();
+    };
+  }, [mapRef, vessels]);
+
   // Vessels: add, move, fade, remove.
   useEffect(() => {
     const m = mapRef.current;
@@ -197,8 +228,8 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
       entries.current.delete(mmsi);
     }
     // First time there is something to show: frame it (later the user owns the view).
-    if (!fitted.current && drawn.length > 0) {
-      fitAll(m, drawn);
+    if (!fitted.current && framed(vessels).length > 0) {
+      fitAll(m, framed(vessels));
       fitted.current = true;
     }
   }, [mapRef, vessels, selected, nowMs, labels]);
@@ -242,7 +273,7 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
   // "Fit" button.
   useEffect(() => {
     const m = mapRef.current;
-    if (m !== null && fitSignal > 0) fitAll(m, positioned(vessels));
+    if (m !== null && fitSignal > 0) fitAll(m, framed(vessels));
     // Only the signal triggers a fit, not every new picture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitSignal]);
@@ -265,6 +296,14 @@ export function AisMap({ vessels, selected, onSelect, fitSignal, nowMs, tiles }:
       stillShown="Vessels are still shown."
     />
   );
+}
+
+/** What "Fit" shows: the vessels and the places weather was measured. */
+function framed(vessels: readonly Vessel[]): { lat: number; lon: number }[] {
+  const sites = vessels
+    .flatMap(remoteSites)
+    .flatMap((w) => (w.lat === null || w.lon === null ? [] : [{ lat: w.lat, lon: w.lon }]));
+  return [...positioned(vessels), ...sites];
 }
 
 function fitAll(m: L.Map, vessels: readonly { lat: number; lon: number }[]): void {

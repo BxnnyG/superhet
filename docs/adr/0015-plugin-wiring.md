@@ -58,6 +58,13 @@ first real plugins (multimon-ng, direwolf, rtl_433, readsb, welle-cli) need all 
 10. **Roles:** installing and removing plugins is `admin`; listing plugins and starting, stopping
     and restarting instances is `operator` (listing is not `admin`-only because the start dialog
     needs the manifests). All changes are audited.
+11. **A shared instance ends with its VFO**, decided in the host. It compares its instances with
+    the device state in the `STATE` KV bucket every 5 s rather than reacting to a delete
+    message: that one rule covers every way a VFO disappears (api, guest cleanup, profile load,
+    a restore that drops it) and deletions while the host was down. Removal needs a live state
+    entry without the VFO, a restore snapshot that does not list it either, and two sweeps in a
+    row; an unknown or offline device removes nothing. VFO ids are not reused while the daemon
+    runs (a profile load assigns new ones), so a profile cannot race with the removal.
 
 ## Consequences
 

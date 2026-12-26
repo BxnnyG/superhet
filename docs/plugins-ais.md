@@ -6,7 +6,8 @@ Identification System of ships on the two marine VHF channels, 161.975 MHz (AIS 
 and 162.025 MHz (AIS 2, "channel B"). It decodes position reports of class A and class B
 transponders, the static data of ships (name, callsign, IMO number, type, size, destination, ETA,
 draught), shore base stations, aids to navigation (buoys, lights, beacons) and search-and-rescue
-aircraft, and shows them on the same map the ADS-B and APRS views use.
+aircraft, binary messages (weather and water, inland ship data, persons on board) and safety
+related texts, and shows them on the same map the ADS-B and APRS views use.
 
 Alternatives (not used): `rtl_ais` (a plain two-channel decoder, no longer developed),
 OpenCPN with an AIS plugin (a chart plotter, not a web receiver), a hardware receiver such as
@@ -30,7 +31,20 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
   place in the hull `dim_bow_m`, `dim_stern_m`, `dim_port_m`, `dim_starboard_m` (AIS dimensions A,
   B, C, D), `rot_deg_min` (rate of turn, positive to starboard), `msg_types` (AIS message types
   heard since the decoder started), `messages` (messages decoded), `mothership_mmsi` (auxiliary
-  craft, MMSI 98xxxxxxx, instead of dimensions) and `summary`.
+  craft, MMSI 98xxxxxxx, instead of dimensions), `accuracy_high`, `raim`, `epfd` (position
+  device), `ais_version`, `maneuver` (special manoeuvre), `utc` (base station time),
+  `virtual_aton`, `off_position`, `signal_db` and `ppm` (level relative to full scale and
+  frequency offset of the last message) and `summary`.
+- **Messages.** Types 6, 8, 12 and 14 make `ais.message` events: `safety` with `text` (12, 14;
+  `dest_mmsi` when addressed), or `dac`, `fid` with a decoded `app`: meteorological and hydrological
+  data (`met`; DAC 1, FI 31 of IMO SN.1/Circ.289 and the older FI 11), inland ship static data
+  (`inland`; DAC 200, FI 10) or persons on board (`persons`; DAC 1, FI 16, addressed). Every other
+  payload stays visible as `data` (hex) with `data_bits`. A safety text repeats at most once a
+  minute, an unchanged or raw payload at most every `event_interval_s`. Weather is kept per
+  measuring position: a sender that reports from elsewhere keeps its own place, the site is a
+  small ring on the map and the panel names its position. A sender with nothing but reports
+  from one position is put there. Inland load status follows the Inland AIS standard (EU
+  2019/838: 1 loaded, 2 unloaded), not gpsd's table.
 - **Map and list.** In the output dock of the receiver, **List / Map**. The map has one symbol per
   vessel: an arrow in the heading (else the course) for vessels under way, a dot for vessels at
   rest, a diamond for aids to navigation, a square for base stations, a small aircraft for SAR
@@ -43,6 +57,10 @@ the dAISy. AIS-catcher is the actively developed SDR decoder and reads IQ from s
   anchored** (a status of "at anchor" or "moored" counts as moored whatever the speed); sort by
   last heard, name or speed. Every row shows the flag, name, type, destination, speed and age. The
   map draws what the list shows.
+- **Alerts, distance.** Distress (navigational status 14, or a SART, MOB or EPIRB
+  beacon that sends no status; status 15 is shown as a beacon test) and safety texts of the last half hour are listed above the map. With a receiver position
+  (the one of the ADS-B view, or entered here) every row and the panel show distance and bearing,
+  and the list can be sorted by distance.
 - **Vessel panel.** Pick a vessel in the list or on the map; the panel replaces the list until
   you close it. Everything in it comes from the receiver and from tables in the web bundle, nothing
   is fetched from a third party:
@@ -101,8 +119,9 @@ receiver is set to 150 kHz bandwidth, squelch off, the plugin starts on it. Tune
   of the instance are loaded into the browser. In a busy harbour that can be the last 10 to 20
   minutes only; raise `event_interval_s` to cover a longer time. The event rate is rationed
   per vessel (ADR-0031), so the history is "who passed where", not every message.
-- **Not decoded:** binary messages (weather, ferry timetables), safety text messages, type 20
-  and the regional extensions. Messages with a bad checksum are dropped.
+- **Not decoded:** most application payloads of binary messages (timetables, route plans, inland
+  water levels and others are shown as hex), acknowledgements (7, 13), type 20 and other channel
+  management. Messages with a bad checksum are dropped.
 - **Do not use it for navigation.** AIS-catcher's own disclaimer applies, and the position of a
   vessel can be minutes old when it is shown.
 - **Bookmarks** save and restore the AIS mode like the other digital modes (migration 0021).
@@ -117,9 +136,11 @@ if the guest policy allows). The install dialog says so.
 ## How it is built
 
 `superhet-plugin-adapter ais` starts `AIS-catcher -r cu8 . -s 192000 -o 1` (`.` is AIS-catcher's
-name for standard input, `-o 1` prints plain NMEA `!AIVDM` sentences). `src/ais/payload.rs`
+name for standard input, `-o 2 -M D` prints NMEA `!AIVDM` sentences followed by
+`( MSG: .., signalpower: .., ppm: .. )`). `src/ais/payload.rs`
 checks the NMEA checksum, joins multi-sentence messages and decodes the 6-bit payload (ITU-R
-M.1371-5: types 1, 2, 3, 4, 5, 9, 11, 18, 19, 21, 24, 27), `src/ais/tracker.rs` merges by MMSI and
+M.1371-5: types 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 14, 18, 19, 21, 24, 27), `src/ais/binary.rs`
+the application payloads (layouts as tabulated in gpsd's AIVDM description), `src/ais/tracker.rs` merges by MMSI and
 rations the events. The image builds AIS-catcher from a pinned upstream commit (Dockerfile stage
 `ais`, tag v0.71) without any SDR library, web viewer, database or TLS; the build stage decodes a
 synthetic GMSK frame made by `scripts/gen-ais-iq.py` as a self-test, and
@@ -127,7 +148,8 @@ synthetic GMSK frame made by `scripts/gen-ais-iq.py` as a self-test, and
 
 ## Tests
 
-- Unit tests: the decoder against gpsd's published sentence and against sentences built field by
+- Unit tests: the decoder against gpsd's published sentences (position, safety, weather, inland,
+  persons; expected values are gpsd's decoding) and against sentences built field by
   field, multi-sentence reassembly, the tracker's rationing and merging (`cargo test -p
   superhet-plugin-adapters`).
 - `tests/datalink_plugins.rs`: the real adapter binary with a stand-in `AIS-catcher`

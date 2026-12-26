@@ -73,6 +73,10 @@ an instance, `201` with `{"instance":InstanceInfo}`. Unknown fields are `400`.
   when another exclusive instance or a user lock holds the device.
 - `device` only: informational binding, no input. `vfo` without `device`: `400`.
 - The instance is stored and starts again after a plugin host restart.
+- A shared instance lives as long as its VFO. Once the VFO is deleted (by a user, the guest
+  cleanup, a profile load), the host stops and forgets the instance within about 10 s, also one
+  restored at start-up, and records `plugin.orphan_removed`. A paused VFO or a device that is
+  offline keeps its decoder; exclusive instances are bound to the device, not to a VFO.
 
 `POST /api/v1/plugin-instances/{id}/stop` – stops the process (stdin closed, killed after 5 s,
 whole process group), forgets the instance. `200` with the final `InstanceInfo` (`stopped`).
@@ -106,7 +110,7 @@ it, also from `error` or `backoff`. Other fields than `config` are `400`, unknow
 versions), `plugin.start` (instance id; plugin id, device, vfo, freq_hz), `plugin.stop`, `plugin.restart` and
 `plugin.reconfigure` (instance id; plugin id) and `plugin.control` (instance id; details: the message). Refusals by the host (conflict, not found, invalid) are recorded
 with outcome `denied`, other failures with `error`. Role refusals (403) are not recorded by the
-route (like the other routes). Plugin crashes are the host's to report (`sh.v1.audit.>`).
+route (like the other routes). Plugin crashes and removed orphans (`plugin.orphan_removed`: instance id; plugin id, device, vfo, reason) are the host's to report (`sh.v1.audit.>`).
 
 ## Events
 

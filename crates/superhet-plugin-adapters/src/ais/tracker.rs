@@ -8,6 +8,10 @@
 //! arrives or changes, and then at most one per vessel per `event_interval` while it keeps
 //! sending positions. Every event carries everything known about the vessel (merged), so the map
 //! can be rebuilt from the newest event per MMSI.
+//!
+//! Binary and safety related messages (types 6, 8, 12, 14) become `ais.message` events of their
+//! own. They are rationed per station and payload: a safety text is repeated at most once a minute,
+//! an unchanged or raw payload at most every `event_interval`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -15,8 +19,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use super::payload::{
-    Class, Dims, Fragments, Message, aton_type_text, decode, parse_sentence, ship_type_text,
-    status_text,
+    Class, Dims, Extra, Fragments, Message, aton_type_text, decode, epfd_text, parse_sentence,
+    ship_type_text, status_text,
 };
 use crate::event::{event, truncate};
 
@@ -24,6 +28,15 @@ use crate::event::{event, truncate};
 const MAX_VESSELS: usize = 8192;
 /// A vessel not heard for this long is forgotten when the memory is full.
 const FORGET_AFTER: Duration = Duration::from_secs(3600);
+
+/// Rationing entries of `ais.message` events at most.
+const MAX_MESSAGE_KEYS: usize = 4096;
+/// An unchanged safety text is reported again after this long.
+const SAFETY_REPEAT: Duration = Duration::from_secs(60);
+
+/// MMSI, message type, DAC, FID and what tells apart payloads a station sends in turns: the
+/// safety text and its recipient, or the place a weather report was measured.
+type MessageKey = (u32, u8, u16, u8, String);
 
 /// Everything known about one vessel.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -48,6 +61,17 @@ struct Record {
     dims: Option<Dims>,
     mothership_mmsi: Option<u32>,
     rot_deg_min: Option<f64>,
+    accuracy: Option<bool>,
+    raim: Option<bool>,
+    epfd: Option<u8>,
+    ais_version: Option<u8>,
+    maneuver: Option<bool>,
+    utc: Option<String>,
+    virtual_aton: Option<bool>,
+    off_position: Option<bool>,
+    /// Level of the last message with one, dB relative to the receiver's full scale.
+    signal_db: Option<f64>,
+    ppm: Option<f64>,
     /// Bit `n` set: a message of type `n` was heard (types go up to 27).
     msg_types: u32,
     /// Messages of this vessel decoded since the adapter started.
@@ -82,6 +106,18 @@ impl Record {
         }
         if matches!(m.msg_type, 1..=3) {
             self.rot_deg_min = m.rot_deg_min;
+            self.maneuver = m.maneuver;
+        }
+        self.accuracy = m.accuracy.or(self.accuracy);
+        self.raim = m.raim.or(self.raim);
+        self.epfd = m.epfd.or(self.epfd);
+        self.ais_version = m.ais_version.or(self.ais_version);
+        self.virtual_aton = m.virtual_aton.or(self.virtual_aton);
+        if m.msg_type == 21 {
+            self.off_position = m.off_position;
+        }
+        if m.utc.is_some() {
+            self.utc.clone_from(&m.utc);
         }
         if m.dims.is_some() {
             self.dims = m.dims;
@@ -185,6 +221,16 @@ impl Record {
         put("mothership_mmsi", self.mothership_mmsi.map(|v| json!(v)));
         put("rot_deg_min", self.rot_deg_min.map(|v| json!(v)));
         let types: Vec<u32> = (0..32).filter(|n| self.msg_types & (1 << n) != 0).collect();
+        put("accuracy_high", self.accuracy.map(|v| json!(v)));
+        put("raim", self.raim.map(|v| json!(v)));
+        put("epfd", self.epfd.map(|v| json!(epfd_text(v))));
+        put("ais_version", self.ais_version.map(|v| json!(v)));
+        put("maneuver", self.maneuver.map(|v| json!(v)));
+        put("utc", self.utc.as_ref().map(|v| json!(v)));
+        put("virtual_aton", self.virtual_aton.map(|v| json!(v)));
+        put("off_position", self.off_position.map(|v| json!(v)));
+        put("signal_db", self.signal_db.map(|v| json!(v)));
+        put("ppm", self.ppm.map(|v| json!(v)));
         put("msg_types", (!types.is_empty()).then(|| json!(types)));
         put("messages", Some(json!(self.messages)));
         d.insert("summary".into(), json!(truncate(&self.summary(mmsi), 256)));
@@ -211,6 +257,8 @@ pub struct Tracker {
     interval: Duration,
     fragments: Fragments,
     vessels: HashMap<u32, Vessel>,
+    /// What was last reported per station and payload, and when.
+    messages: HashMap<MessageKey, (Value, Instant)>,
 }
 
 impl Tracker {
@@ -220,6 +268,7 @@ impl Tracker {
             interval,
             fragments: Fragments::default(),
             vessels: HashMap::new(),
+            messages: HashMap::new(),
         }
     }
 
@@ -244,6 +293,10 @@ impl Tracker {
         let sentence = parse_sentence(line)?;
         let (payload, fill) = self.fragments.push(sentence)?;
         let message = decode(&payload, fill)?;
+        let signal = signal_of(line);
+        if let Some(extra) = &message.extra {
+            return self.message_event(&message, extra, signal, now);
+        }
         let vessel = self.vessels.entry(message.mmsi).or_insert_with(|| Vessel {
             record: Record::default(),
             last_seen: now,
@@ -251,6 +304,10 @@ impl Tracker {
         });
         vessel.last_seen = now;
         let delta = vessel.record.merge(&message);
+        if let Some((level, ppm)) = signal {
+            vessel.record.signal_db = Some(level);
+            vessel.record.ppm = Some(ppm);
+        }
         let due = match vessel.last_emit {
             None => true,
             Some(at) => {
@@ -266,6 +323,103 @@ impl Tracker {
         let data = vessel.record.data(message.mmsi);
         self.trim(now);
         Some(event("ais.vessel", data))
+    }
+
+    /// A binary or safety message. It does not create a vessel (it says nothing about what the
+    /// sender is), only counts for one that is known.
+    fn message_event(
+        &mut self,
+        m: &Message,
+        extra: &Extra,
+        signal: Option<(f64, f64)>,
+        now: Instant,
+    ) -> Option<Value> {
+        let mut name = None;
+        if let Some(vessel) = self.vessels.get_mut(&m.mmsi) {
+            vessel.last_seen = now;
+            vessel.record.messages += 1;
+            vessel.record.msg_types |= 1 << m.msg_type;
+            name.clone_from(&vessel.record.name);
+        }
+        let mut d = Map::new();
+        d.insert("mmsi".into(), json!(m.mmsi));
+        d.insert("msg_type".into(), json!(m.msg_type));
+        let who = match &name {
+            Some(name) => format!("{name} ({})", m.mmsi),
+            None => format!("MMSI {}", m.mmsi),
+        };
+        if let Some(name) = name {
+            d.insert("name".into(), json!(name));
+        }
+        // What decides whether this is news.
+        let (key, content, repeat_after, summary) = match extra {
+            Extra::Safety { dest, text } => {
+                d.insert("safety".into(), json!(true));
+                d.insert("text".into(), json!(text));
+                if let Some(dest) = dest {
+                    d.insert("dest_mmsi".into(), json!(dest));
+                }
+                (
+                    (m.mmsi, m.msg_type, 0, 0, json!([dest, text]).to_string()),
+                    Value::Null,
+                    SAFETY_REPEAT,
+                    format!("SAFETY {who}: {text}"),
+                )
+            }
+            Extra::Binary {
+                dest,
+                dac,
+                fid,
+                data,
+                bits,
+                app,
+            } => {
+                if let Some(dest) = dest {
+                    d.insert("dest_mmsi".into(), json!(dest));
+                }
+                d.insert("dac".into(), json!(dac));
+                d.insert("fid".into(), json!(fid));
+                let (content, summary) = match app {
+                    Some(app) => {
+                        d.insert("app".into(), json!(app.name));
+                        d.insert(app.key.into(), app.value.clone());
+                        (app.value.clone(), format!("{who}: {}", app.name))
+                    }
+                    None => {
+                        d.insert("data".into(), json!(truncate(data, 512)));
+                        d.insert("data_bits".into(), json!(bits));
+                        (
+                            Value::Null,
+                            format!("{who}: binary message DAC {dac} FI {fid}"),
+                        )
+                    }
+                };
+                let site = json!([content.get("lat"), content.get("lon")]).to_string();
+                (
+                    (m.mmsi, m.msg_type, *dac, *fid, site),
+                    content,
+                    self.interval,
+                    summary,
+                )
+            }
+        };
+        let news = match self.messages.get(&key) {
+            None => true,
+            Some((last, at)) => *last != content || now.duration_since(*at) >= repeat_after,
+        };
+        if !news {
+            return None;
+        }
+        if self.messages.len() >= MAX_MESSAGE_KEYS {
+            self.messages.clear();
+        }
+        self.messages.insert(key, (content, now));
+        if let Some((level, ppm)) = signal {
+            d.insert("signal_db".into(), json!(level));
+            d.insert("ppm".into(), json!(ppm));
+        }
+        d.insert("summary".into(), json!(truncate(&summary, 256)));
+        Some(event("ais.message", d))
     }
 
     fn trim(&mut self, now: Instant) {
@@ -286,6 +440,19 @@ impl Tracker {
             self.vessels.remove(&oldest);
         }
     }
+}
+
+/// The level and frequency offset AIS-catcher appends to a sentence with `-o 2 -M D`:
+/// `... ( MSG: 1, REPEAT: 0, MMSI: 1, signalpower: -12.5, ppm: 0.3)`.
+fn signal_of(line: &str) -> Option<(f64, f64)> {
+    let (_, rest) = line.split_once("signalpower: ")?;
+    let (level, rest) = rest.split_once(", ppm: ")?;
+    let ppm = rest.split([',', ')']).next()?;
+    let parse = |t: &str| -> Option<f64> {
+        let v: f64 = t.trim().parse().ok()?;
+        v.is_finite().then_some((v * 10.0).round() / 10.0)
+    };
+    Some((parse(level)?, parse(ppm)?))
 }
 
 #[cfg(test)]
@@ -399,6 +566,151 @@ mod tests {
         assert!(feed(&mut t, "AIS-catcher (build 1)", now).is_none());
         assert!(feed(&mut t, "!AIVDM,1,1,,A,zz,0*00", now).is_none());
         assert!(t.is_empty());
+    }
+
+    // Published sentences from gpsd's test/sample.aivdm.
+    const SAFETY: &str = "!AIVDM,1,1,,A,>5?Per18=HB1U:1@E=B0m<L,2*51";
+    const MET_FIRST: &str =
+        "!AIVDM,2,1,9,B,8>j`;MP0GhRHI1S`CrTW2?u2Ot1owwnews0F003wwwwwww0001wwwwwwwwh0,0*02";
+    const MET_SECOND: &str = "!AIVDM,2,2,9,B,00,4*18";
+
+    #[test]
+    fn safety_text_is_an_event_of_its_own_and_not_repeated_at_once() {
+        let mut t = Tracker::new(INTERVAL);
+        let t0 = Instant::now();
+        let e = feed(&mut t, SAFETY, t0).expect("safety");
+        assert_eq!(e["type"], "ais.message");
+        assert_eq!(e["data"]["safety"], true);
+        assert_eq!(e["data"]["text"], "RCVD YR TEST MSG");
+        assert_eq!(
+            e["data"]["summary"],
+            "SAFETY MMSI 351809000: RCVD YR TEST MSG"
+        );
+        // Nothing is made up about the sender.
+        assert!(t.is_empty());
+        assert!(feed(&mut t, SAFETY, t0 + Duration::from_secs(10)).is_none());
+        assert!(feed(&mut t, SAFETY, t0 + SAFETY_REPEAT).is_some());
+    }
+
+    fn safety(mmsi: u32, text: &str) -> String {
+        use super::super::payload::testing::{push, push_text, sentences};
+        let mut b = Vec::new();
+        push(&mut b, 14, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, u64::from(mmsi), 30);
+        push(&mut b, 0, 2);
+        push_text(&mut b, text, text.len());
+        sentences(&b, "", 60).remove(0)
+    }
+
+    /// A DAC 1, FI 31 report measured at `lat`/`lon`, everything else "not available".
+    fn weather_at(lat: f64, lon: f64) -> String {
+        use super::super::payload::testing::{push, push_signed, sentences};
+        let mut b = Vec::new();
+        push(&mut b, 8, 6);
+        push(&mut b, 0, 2);
+        push(&mut b, 2_655_000, 30);
+        push(&mut b, 0, 2);
+        push(&mut b, 1, 10);
+        push(&mut b, 31, 6);
+        push_signed(&mut b, (lon * 60_000.0).round() as i64, 25);
+        push_signed(&mut b, (lat * 60_000.0).round() as i64, 24);
+        while b.len() < 360 {
+            b.push(1);
+        }
+        sentences(&b, "", 80).remove(0)
+    }
+
+    #[test]
+    fn alternating_texts_and_sites_stay_rationed() {
+        let mut t = Tracker::new(INTERVAL);
+        let t0 = Instant::now();
+        let lines = [
+            safety(211_000_001, "ONE"),
+            safety(211_000_001, "TWO"),
+            weather_at(57.0, 11.0),
+            weather_at(58.0, 12.0),
+        ];
+        for line in &lines {
+            assert!(feed(&mut t, line, t0).is_some(), "{line}");
+        }
+        for line in &lines {
+            assert!(
+                feed(&mut t, line, t0 + Duration::from_secs(5)).is_none(),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn weather_message_values() {
+        // gpsd's decoding of the same sentences, converted: 17 kn, airtemp 14 (0.1 C),
+        // pressure 214 (+799 hPa), water level 1538 (0.01 m, -10 m).
+        let mut t = Tracker::new(INTERVAL);
+        let t0 = Instant::now();
+        assert!(feed(&mut t, MET_FIRST, t0).is_none());
+        let e = feed(&mut t, MET_SECOND, t0).expect("weather");
+        let d = &e["data"];
+        assert_eq!((&d["dac"], &d["fid"]), (&json!(1), &json!(31)));
+        let met = &d["met"];
+        assert_eq!(met["lat"], 54.41118);
+        assert_eq!(met["lon"], 18.77667);
+        assert_eq!(met["time"], "day 20 18:28 UTC");
+        assert_eq!(met["wind_kmh"], 31.48);
+        assert_eq!(met["wind_dir_deg"], 132);
+        assert_eq!(met["temperature_c"], 1.4);
+        assert_eq!(met["dew_point_c"], -0.1);
+        assert_eq!(met["pressure_hpa"], 1013);
+        assert_eq!(met["water_level_m"], 5.38);
+        assert_eq!(met["water_temp_c"], -0.1);
+        assert_eq!(met["wave_height_m"], 0);
+        for absent in [
+            "gust_kmh",
+            "humidity_pct",
+            "visibility_km",
+            "swell_height_m",
+            "sea_state_bf",
+            "precipitation",
+        ] {
+            assert!(met.get(absent).is_none(), "{absent}");
+        }
+    }
+
+    #[test]
+    fn superseded_weather_layout() {
+        // gpsd: lat 3879000, lon 1464000, 11/12 kn, airtemp 473, pressure 232, rising.
+        let mut t = Tracker::new(INTERVAL);
+        let e = feed(
+            &mut t,
+            "!AIVDM,1,1,,A,8@2<HW@0BkdhF0dcH59=RiRRDqnJ7wfRwwwwwwwwwwwwwwwwwwwwwwwwwt0,2*7D",
+            Instant::now(),
+        )
+        .expect("weather");
+        let met = &e["data"]["met"];
+        assert_eq!((&met["lat"], &met["lon"]), (&json!(64.65), &json!(24.4)));
+        assert_eq!(
+            (&met["wind_kmh"], &met["gust_kmh"]),
+            (&json!(20.37), &json!(22.22))
+        );
+        assert_eq!(met["temperature_c"], -12.7);
+        assert_eq!(met["pressure_hpa"], 1032);
+        assert_eq!(met["pressure_trend"], "increasing");
+        assert!(met.get("dew_point_c").is_none() && met.get("visibility_km").is_none());
+    }
+
+    #[test]
+    fn signal_level_and_new_position_fields() {
+        let mut t = Tracker::new(INTERVAL);
+        let line = format!(
+            "{} ( MSG: 1, REPEAT: 0, MMSI: 244670316, signalpower: -23.45, ppm: 1.25)",
+            position_report(244_670_316, 52.0, 4.0, 100, 900)
+        );
+        let e = feed(&mut t, &line, Instant::now()).expect("report");
+        assert_eq!(e["data"]["signal_db"], -23.5);
+        assert_eq!(e["data"]["ppm"], 1.3);
+        assert_eq!(e["data"]["accuracy_high"], true);
+        assert_eq!(e["data"]["raim"], false);
+        assert!(e["data"].get("maneuver").is_none());
     }
 
     #[test]

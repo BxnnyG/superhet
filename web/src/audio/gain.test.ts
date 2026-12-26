@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateLatency, transitMs, volumeToGain } from "./gain";
+import { estimateLatency, outputLatencyMs, transitMs, volumeToGain } from "./gain";
 
 describe("volumeToGain", () => {
   it("is a squared curve, clamped, 0 when muted", () => {
@@ -22,5 +22,24 @@ describe("latency", () => {
       outputMs: 12,
       totalMs: 262,
     });
+  });
+});
+
+describe("outputLatencyMs", () => {
+  it("adds the fixed and the device latency", () => {
+    const chrome =
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36";
+    expect(outputLatencyMs({ baseLatency: 0.01, outputLatency: 0.02 }, chrome)).toBeCloseTo(30);
+  });
+
+  it("never touches the getter that can hang Firefox", () => {
+    const ctx = {
+      baseLatency: 0.01,
+      get outputLatency(): number {
+        throw new Error("read");
+      },
+    };
+    const firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0";
+    expect(outputLatencyMs(ctx, firefox)).toBeCloseTo(10);
   });
 });

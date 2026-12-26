@@ -4,12 +4,23 @@
 // loads when the map is opened.
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { AdsbStore } from "../adsb/store";
 import type { DecoderEvent } from "../decoders/events";
+import { ReceiverPrompt, useReceiverPosition } from "../map/receiver";
 import { useMapConfig } from "../map/mapConfig";
-import { Badge, Button, CloseIcon, ExpandIcon, IconButton, SegmentedControl, cn } from "../ui";
+import {
+  Badge,
+  Button,
+  CloseIcon,
+  ExpandIcon,
+  IconButton,
+  PlainButton,
+  SegmentedControl,
+  cn,
+} from "../ui";
 import { applyFilter, NO_FILTER, sortVessels, type SortKey, type VesselFilter } from "./filters";
 import type { AisApi } from "./history";
-import { positioned, vessels as buildVessels } from "./model";
+import { displayName, inDistress, positioned, safetyTexts, vessels as buildVessels } from "./model";
 import { SPEED_UNIT_LABEL, SPEED_UNITS, loadUnit, saveUnit, type SpeedUnit } from "./units";
 import { VesselList } from "./VesselList";
 import { VesselPanel } from "./VesselPanel";
@@ -18,17 +29,23 @@ const AisMap = lazy(() => import("./AisMap").then((m) => ({ default: m.AisMap })
 
 /** How often "heard 3 min ago" and the fading are refreshed. */
 const TICK_MS = 15_000;
+/** A safety text stays in the banner this long. */
+const BANNER_MS = 30 * 60_000;
 
 export function AisMapView({
   events,
   api,
   startExpanded = false,
+  adsb,
 }: {
   events: readonly DecoderEvent[];
   api?: AisApi;
   /** Open full screen (the dock is too small for the panel); closing it leaves the dock view. */
   startExpanded?: boolean;
+  /** Knows the receiver position while ADS-B runs. */
+  adsb?: AdsbStore;
 }) {
+  const [receiver, setReceiver] = useReceiverPosition(adsb);
   const tiles = useMapConfig();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -77,7 +94,16 @@ export function AisMapView({
   // The event log changes with every report; `now` only moves the fading along.
   const all = useMemo(() => buildVessels(events, now), [events, now]);
   const filtered = useMemo(() => applyFilter(all, filter), [all, filter]);
-  const shown = useMemo(() => sortVessels(filtered, sort), [filtered, sort]);
+  const shown = useMemo(() => sortVessels(filtered, sort, receiver), [filtered, sort, receiver]);
+  const distress = all.filter(inDistress);
+  const texts = useMemo(
+    () => safetyTexts(events).filter((t) => now - t.tsMs <= BANNER_MS),
+    [events, now],
+  );
+  const nameOf = (mmsi: number) => {
+    const v = all.find((x) => x.mmsi === mmsi);
+    return v === undefined ? String(mmsi) : displayName(v);
+  };
   const onMap = positioned(filtered).length;
   const chosen = all.find((v) => v.mmsi === selected) ?? null;
 
@@ -126,6 +152,35 @@ export function AisMapView({
             <CloseIcon />
           </IconButton>
         </header>
+      )}
+      {(distress.length > 0 || texts.length > 0) && (
+        <ul
+          aria-label="Distress and safety messages"
+          className="max-h-24 shrink-0 overflow-y-auto"
+          data-testid="ais-alerts"
+        >
+          {distress.map((v) => (
+            <li key={`d${v.mmsi}`}>
+              <PlainButton
+                onClick={() => setSelected(v.mmsi)}
+                className="focus-ring block w-full bg-danger px-3 py-1 text-left text-sm font-semibold text-white max-phone:min-h-11"
+              >
+                Distress: {displayName(v)} ({v.statusText ?? "safety beacon"})
+              </PlainButton>
+            </li>
+          ))}
+          {texts.map((t) => (
+            <li key={`${t.from}-${t.dest}-${t.text}`}>
+              <PlainButton
+                onClick={() => setSelected(t.from)}
+                className="focus-ring block w-full border-b border-border bg-warn/15 px-3 py-1 text-left text-sm break-words text-fg max-phone:min-h-11"
+              >
+                <span className="font-semibold">Safety message</span> from {nameOf(t.from)}
+                {t.dest !== null && ` to ${nameOf(t.dest)}`}: {t.text}
+              </PlainButton>
+            </li>
+          ))}
+        </ul>
       )}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <div className="relative min-h-0 flex-1">
@@ -201,21 +256,26 @@ export function AisMapView({
                 onUnit={changeUnit}
                 onClose={() => setSelected(null)}
                 api={api}
+                receiver={receiver}
               />
             </div>
           ) : (
-            <VesselList
-              all={all}
-              shown={shown}
-              filter={filter}
-              onFilter={setFilter}
-              sort={sort}
-              onSort={setSort}
-              selected={selected}
-              onSelect={setSelected}
-              nowMs={now}
-              unit={unit}
-            />
+            <>
+              <ReceiverPrompt receiver={receiver} onSave={setReceiver} />
+              <VesselList
+                all={all}
+                shown={shown}
+                filter={filter}
+                onFilter={setFilter}
+                sort={sort}
+                onSort={setSort}
+                selected={selected}
+                onSelect={setSelected}
+                nowMs={now}
+                unit={unit}
+                receiver={receiver}
+              />
+            </>
           )}
         </section>
       </div>
