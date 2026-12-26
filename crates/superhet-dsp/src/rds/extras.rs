@@ -426,11 +426,7 @@ impl Extras {
                 }
             }
             // 15B: DI repeated (TA and M/S are taken by the group decoder).
-            31 => {
-                if clean_b {
-                    self.decoder_bit(b);
-                }
-            }
+            31 if clean_b => self.decoder_bit(b),
             _ => {}
         }
     }
@@ -627,11 +623,7 @@ impl Extras {
                 changed |= self.eon[n].pty.offer((c >> 11) as u8, clean_c);
                 changed |= self.eon[n].ta.offer(c & 1 != 0, clean_c);
             }
-            14 => {
-                if pin_of(c).is_some() {
-                    changed |= self.eon[n].pin.offer(c, clean_c);
-                }
-            }
+            14 if pin_of(c).is_some() => changed |= self.eon[n].pin.offer(c, clean_c),
             _ => {}
         }
         self.changed(changed);
