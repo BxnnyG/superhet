@@ -12,7 +12,7 @@ import { PluginStore } from "../plugins/store";
 import { TETRA_ID, fakePluginApi, instance, tetra as tetraManifest } from "../plugins/testing";
 import { vfo } from "../shell/fixtures";
 import { toasts } from "../ui";
-import { TetraNow } from "./TetraNow";
+import { TetraMonitor } from "./TetraMonitor";
 import {
   EMPTY_STATUS,
   cellEncryptionLabel,
@@ -329,114 +329,114 @@ describe("TETRA events in the log", () => {
   });
 });
 
-describe("Now (TETRA)", () => {
+describe("TETRA monitor: what the old panel said", () => {
   const live = { started_unix_ms: Date.now() };
+  const show = (status: TetraStatus, stale = false) =>
+    render(
+      <TetraMonitor instanceId="i-1" poll={{ status, stale }} running events={[]} tuning={null} />,
+    );
 
   it("shows the cell in sync and the call on the air with its talker", () => {
-    render(
-      <TetraNow
-        status={doc({ now: [{ ...CALL, ...live, talker: 2630002 }], neighbours: [{ dl_hz: 1 }] })}
-        stale={false}
-        running
-      />,
-    );
-    const box = screen.getByTestId("tetra-now");
-    expect(box).toHaveTextContent("Cell in sync");
-    expect(screen.getByTestId("tetra-cell")).toHaveTextContent("262/42 · LA 1 · CC 0");
-    expect(box).toHaveTextContent("1 neighbour cell");
-    expect(box).toHaveTextContent("-120 Hz");
+    show(doc({ now: [{ ...CALL, ...live, talker: 2630002 }], neighbours: [{ dl_hz: 1 }] }));
+    const line = screen.getByTestId("tetra-cell-line");
+    expect(line).toHaveTextContent("Cell in sync");
+    for (const text of ["Network 262/42", "Area 1", "Colour code 0", "Offset -120 Hz"]) {
+      expect(line).toHaveTextContent(text);
+    }
+    expect(line).toHaveTextContent("Neighbour cells 1");
     const call = screen.getByTestId("tetra-now-call");
-    expect(screen.getByTestId("tetra-now-src")).toHaveTextContent("2630002");
+    expect(within(call).getByTestId("tetra-talker")).toHaveTextContent("2630002");
     expect(call).toHaveTextContent("9001");
-    expect(call).toHaveTextContent("TCH 5");
+    act(() =>
+      within(call)
+        .getByRole("button", { name: /Details of the call/ })
+        .click(),
+    );
+    expect(call).toHaveTextContent("Traffic channel (TCH, usage marker)5");
     expect(screen.queryByTestId("tetra-needs-codec")).toBeNull();
   });
 
   it("flags an encrypted call as muted and the cell's encryption", () => {
-    render(
-      <TetraNow
-        status={doc({
-          cell: { ...CELL, encryption: "air-interface" },
-          now: [{ ...CALL, ...live, encrypted: true, muted: true }],
-        })}
-        stale={false}
-        running
-      />,
+    show(
+      doc({
+        cell: { ...CELL, encryption: "air-interface" },
+        now: [{ ...CALL, ...live, encrypted: true, muted: true }],
+      }),
     );
-    expect(screen.getByTestId("tetra-now")).toHaveTextContent("air interface encryption on");
+    expect(screen.getByTestId("tetra-cell-line")).toHaveTextContent("air interface encryption on");
     expect(screen.getByTestId("tetra-now-call")).toHaveTextContent("encrypted · muted");
   });
 
-  it("searches while there is no sync and is idle between calls", () => {
-    render(
-      <TetraNow
-        status={doc({
-          cell: null,
-          signal: { sync: false },
-          last: { ...CALL, duration_ms: 5000 },
-        })}
-        stale={false}
-        running
-      />,
-    );
-    const box = screen.getByTestId("tetra-now");
-    expect(box).toHaveTextContent("Searching for a cell");
-    expect(box).toHaveTextContent("Last: 2630001 → 9001 · 5.0 s");
+  it("searches while there is no sync and keeps the last call between calls", () => {
+    show(doc({ cell: null, signal: { sync: false }, last: { ...CALL, duration_ms: 5000 } }));
+    expect(screen.getByTestId("tetra-cell-line")).toHaveTextContent("Searching for a cell");
+    const last = screen.getByTestId("tetra-call");
+    for (const text of ["2630001", "9001", "5.0 s"]) expect(last).toHaveTextContent(text);
     expect(screen.queryByTestId("tetra-cell")).toBeNull();
   });
 
   it("does not claim a call when the status is stale", () => {
-    render(<TetraNow status={doc({ now: [{ ...CALL, ...live }] })} stale running />);
-    expect(screen.getByTestId("tetra-now")).toHaveTextContent("Status unavailable");
+    show(doc({ now: [{ ...CALL, ...live }] }), true);
+    expect(screen.getByTestId("tetra-cell-line")).toHaveTextContent("Status unavailable");
     expect(screen.queryByTestId("tetra-now-call")).toBeNull();
   });
 
-  it("says voice needs the ETSI codec while the rest keeps showing", () => {
-    render(<TetraNow status={doc({ codec: CODEC_MISSING })} stale={false} running />);
-    const box = screen.getByTestId("tetra-needs-codec");
-    expect(box).toHaveTextContent("Voice needs the ETSI codec");
-    expect(box).toHaveTextContent("SUPERHET_TETRA_CODEC_DIR");
-    expect(box).toHaveTextContent("docs/plugins-tetra.md");
-    expect(box).toHaveTextContent("never downloaded");
-    expect(box).toHaveTextContent("Looked for: SUPERHET_TETRA_CODEC_DIR is not set");
-    // The signalling is still there.
-    expect(screen.getByTestId("tetra-now")).toHaveTextContent("Cell in sync");
-    expect(screen.getByTestId("tetra-cell")).toBeInTheDocument();
+  it("says once that voice needs the codec, links the steps and stays dismissed", () => {
+    const first = show(doc({ codec: CODEC_MISSING, now: [{ ...CALL, ...live }] }));
+    const notice = screen.getByTestId("tetra-needs-codec");
+    expect(notice).toHaveTextContent("Voice needs the ETSI codec");
+    expect(within(notice).getByRole("link", { name: "Show the steps" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("docs/plugins-tetra.md"),
+    );
+    // Where it was looked for is in the Cell tab.
+    act(() => screen.getByRole("radio", { name: "Cell" }).click());
+    expect(screen.getByTestId("tetra-cell-card")).toHaveTextContent(
+      "SUPERHET_TETRA_CODEC_DIR is not set",
+    );
+    act(() =>
+      within(notice)
+        .getByRole("button", { name: /Dismiss/ })
+        .click(),
+    );
+    expect(screen.queryByTestId("tetra-needs-codec")).toBeNull();
+    first.unmount();
+    show(doc({ codec: CODEC_MISSING }));
+    expect(screen.queryByTestId("tetra-needs-codec")).toBeNull();
   });
 
   it("shows a stopped codec as an error and a deliberately off one not at all", () => {
-    const { unmount } = render(
-      <TetraNow
-        status={doc({ codec: { state: "failed", detail: "the codec programs ended" } })}
-        stale={false}
-        running
-      />,
+    const { unmount } = show(
+      doc({ codec: { state: "failed", detail: "the codec programs ended" } }),
     );
     expect(screen.getByTestId("tetra-needs-codec")).toHaveTextContent("The ETSI codec stopped");
     expect(screen.getByTestId("tetra-needs-codec")).toHaveTextContent("the codec programs ended");
     unmount();
-    render(<TetraNow status={doc({ codec: { state: "disabled" } })} stale={false} running />);
+    show(doc({ codec: { state: "disabled" } }));
     expect(screen.queryByTestId("tetra-needs-codec")).toBeNull();
   });
 
-  it("asks for tetra-rx instead of showing a channel when it is not installed", () => {
-    const missing = parseStatus({
-      status: {
-        tool: { state: "missing", message: "tetra-rx is not installed.", searched: ["PATH"] },
-      },
-    });
-    render(<TetraNow status={missing} stale={false} running />);
+  it("asks for tetra-rx instead of showing lanes when it is not installed", () => {
+    show(
+      parseStatus({
+        status: {
+          tool: { state: "missing", message: "tetra-rx is not installed.", searched: ["PATH"] },
+        },
+      }),
+    );
     const box = screen.getByTestId("tetra-needs-tool");
     expect(box).toHaveTextContent("tetra-rx not found");
     expect(box).toHaveTextContent("SUPERHET_TETRA_RX_PATH");
-    expect(screen.queryByTestId("tetra-now")).toBeNull();
+    expect(screen.queryByTestId("tetra-lanes")).toBeNull();
+    expect(screen.getByTestId("tetra-empty")).toHaveTextContent("Waiting for tetra-rx");
   });
 
   it("shows a decoder that cannot be started as an error", () => {
-    const failed = parseStatus({
-      status: { tool: { state: "failed", message: "cannot start: permission denied" } },
-    });
-    render(<TetraNow status={failed} stale={false} running />);
+    show(
+      parseStatus({
+        status: { tool: { state: "failed", message: "cannot start: permission denied" } },
+      }),
+    );
     expect(screen.getByTestId("tetra-tool-failed")).toHaveTextContent("permission denied");
   });
 });
@@ -494,11 +494,16 @@ describe("TETRA in the output dock", () => {
     ]);
     const dock = screen.getByTestId("digital-dock");
     expect(dock).toHaveAttribute("aria-label", "TETRA decoder output");
-    const rows = within(dock).getAllByRole("row");
-    // Header + call end + message + status.
-    expect(rows).toHaveLength(4);
-    expect(within(dock).getByTestId("tetra-now-src")).toHaveTextContent("999");
-    expect(within(dock).getAllByText("Hello team").length).toBeGreaterThan(0);
+    // The call on the air, then the finished one.
+    const calls = within(dock).getByRole("table", { name: "Calls" });
+    expect(within(calls).getAllByTestId("tetra-now-call")).toHaveLength(1);
+    expect(within(calls).getAllByTestId("tetra-call")).toHaveLength(1);
+    expect(within(calls).getByTestId("tetra-now-call")).toHaveTextContent("999");
+    act(() => within(dock).getByRole("radio", { name: "Messages" }).click());
+    const messages = within(dock).getByRole("table", { name: "Messages" });
+    expect(within(messages).getAllByRole("row")).toHaveLength(3);
+    expect(messages).toHaveTextContent("Hello team");
+    expect(messages).toHaveTextContent("Status message 32770");
     store.stop();
   });
 
@@ -511,7 +516,7 @@ describe("TETRA in the output dock", () => {
       "Voice needs the ETSI codec",
     );
     expect(within(dock).queryByText("needs tetra-rx")).toBeNull();
-    expect(screen.getByTestId("dock-empty")).toHaveTextContent("Listening");
+    expect(screen.getByTestId("tetra-empty")).toHaveTextContent("Listening");
     store.stop();
   });
 
@@ -521,11 +526,11 @@ describe("TETRA in the output dock", () => {
     const store = await setup([], { device: null, onTune });
     const dock = screen.getByTestId("digital-dock");
     act(() => within(dock).getByRole("radio", { name: "Neighbours 1" }).click());
-    expect(screen.queryByTestId("dock-empty")).toBeNull();
+    expect(screen.queryByTestId("tetra-empty")).toBeNull();
     act(() => within(dock).getByRole("button", { name: "Tune to 392.0375 MHz" }).click());
     expect(onTune).toHaveBeenCalledWith(392_037_500);
-    act(() => within(dock).getByRole("radio", { name: "Log" }).click());
-    expect(screen.getByTestId("dock-empty")).toBeInTheDocument();
+    act(() => within(dock).getByRole("radio", { name: "Calls" }).click());
+    expect(screen.getByTestId("tetra-empty")).toBeInTheDocument();
     store.stop();
   });
 
@@ -539,7 +544,7 @@ describe("TETRA in the output dock", () => {
     const store = await setup([]);
     const dock = screen.getByTestId("digital-dock");
     expect(within(dock).getByText("needs tetra-rx")).toBeInTheDocument();
-    expect(screen.getByTestId("dock-empty")).toHaveTextContent("Waiting for tetra-rx");
+    expect(screen.getByTestId("tetra-empty")).toHaveTextContent("Waiting for tetra-rx");
     store.stop();
   });
 });
@@ -567,7 +572,7 @@ describe("useTetraStatus", () => {
     expect(result.current.stale).toBe(true);
     // Without an instance nothing is polled.
     const idle = renderHook(() => real(null, fetchStatus));
-    expect(idle.result.current).toEqual({ status: EMPTY_STATUS, stale: false });
+    expect(idle.result.current).toMatchObject({ status: EMPTY_STATUS, stale: false });
     expect(fetchStatus).toHaveBeenCalledTimes(2);
   });
 });
@@ -610,7 +615,15 @@ describe("TETRA direct mode", () => {
       cell: null,
       now: [DMO_CALL],
     });
-    render(<TetraNow status={status} stale={false} running />);
+    render(
+      <TetraMonitor
+        instanceId="i-1"
+        poll={{ status, stale: false }}
+        running
+        events={[]}
+        tuning={null}
+      />,
+    );
     expect(screen.getByText("Direct mode in sync")).toBeTruthy();
     const call = screen.getByTestId("tetra-now-call");
     expect(within(call).getByText("DMO via repeater 613")).toBeTruthy();
@@ -622,8 +635,17 @@ describe("TETRA direct mode", () => {
       signal: { sync: true, mode: "dmo" },
       now: [{ ...DMO_CALL, talker: undefined }],
     });
-    render(<TetraNow status={status} stale={false} running />);
+    render(
+      <TetraMonitor
+        instanceId="i-1"
+        poll={{ status, stale: false }}
+        running
+        events={[]}
+        tuning={null}
+      />,
+    );
     const call = screen.getByTestId("tetra-now-call");
-    expect(within(call).getByText("talker unknown")).toBeTruthy();
+    expect(within(call).getByTestId("tetra-talker")).toHaveTextContent("unknown");
+    expect(screen.getByTestId("tetra-dm-lane")).toHaveTextContent("Talker unknown");
   });
 });

@@ -20,8 +20,7 @@ import { DsdNow } from "../dsd/DsdNow";
 import { DSD_CALL_END, DSD_PLUGIN_ID, sourceLabel, type DsdStatus } from "../dsd/model";
 import { useDsdStatus } from "../dsd/useDsdStatus";
 import { M17_CALL_END, M17_PLUGIN_ID, type M17Status } from "../m17/model";
-import { TetraNow } from "../tetra/TetraNow";
-import { TetraDetails, TetraViewTabs, type TetraTuning, type TetraView } from "../tetra/TetraViews";
+import { TetraMonitor, type TetraPollState, type TetraTuning } from "../tetra/TetraMonitor";
 import { tuneBlockReason } from "../tetra/tune";
 import type { DeviceState } from "../spectrum/api";
 import {
@@ -30,7 +29,6 @@ import {
   TETRA_SDS,
   TETRA_STATUS,
   sourceLabel as tetraSourceLabel,
-  type TetraStatus,
 } from "../tetra/model";
 import { useTetraStatus } from "../tetra/useTetraStatus";
 import { NowTalking } from "../m17/NowTalking";
@@ -462,7 +460,7 @@ function Output({
   /** DRM only: the plugin's status poll. */
   drm: { status: DrmStatus; stale: boolean } | null;
   /** TETRA only: the plugin's status poll. */
-  tetra: { status: TetraStatus; stale: boolean } | null;
+  tetra: TetraPollState | null;
   /** ACARS / VDL2: the ADS-B picture the messages are linked to. */
   adsb: AdsbStore | undefined;
   /** TETRA only: tuning to a neighbour cell; null when the viewer has no receiver to tune. */
@@ -499,7 +497,6 @@ function Output({
     .slice(0, MAX_ROWS);
   const [h1, h2, h3] = COLUMNS[mode.id];
   const [view, setView] = useState<"list" | "map">("list");
-  const [tetraView, setTetraView] = useState<TetraView>("log");
   const hasMap = mode.id === "aprs" || mode.id === "ais";
   // Datalink messages that name an aircraft the ADS-B decoder currently sees get a button.
   const linkable = mode.id === "acars" || mode.id === "vdl2";
@@ -587,11 +584,12 @@ function Output({
         />
       )}
       {tetra !== null && (
-        <TetraNow
-          status={tetra.status}
-          stale={tetra.stale}
-          running={instance.state === "running" && verdictTone === "success"}
-          compact={tetraView !== "log"}
+        <TetraMonitor
+          instanceId={instance.id}
+          poll={tetra}
+          running={instance.state === "running"}
+          events={rows}
+          tuning={tetraTuning}
         />
       )}
       {drm !== null && (
@@ -622,17 +620,7 @@ function Output({
           />
         </div>
       )}
-      {tetra !== null && (
-        <TetraViewTabs status={tetra.status} value={tetraView} onChange={setTetraView} />
-      )}
-      {tetra !== null && tetraView !== "log" ? (
-        <TetraDetails
-          view={tetraView}
-          status={tetra.status}
-          stale={tetra.stale}
-          tuning={tetraTuning}
-        />
-      ) : OVERVIEWS[mode.id] !== undefined ? (
+      {tetra !== null ? null : OVERVIEWS[mode.id] !== undefined ? (
         <Overview mode={mode} device={device} store={store} snap={snap} log={log} />
       ) : hasMap && view === "map" && rows.length > 0 ? (
         <Suspense

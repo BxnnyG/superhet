@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { FULL_ACCESS, readOnlyOnDevice, type Permissions } from "../auth/permissions";
 import type { DeviceState } from "../spectrum/api";
 import { vfo } from "../shell/fixtures";
-import { TetraDetails, sortRows, type TetraTuning, type TetraView } from "./TetraViews";
+import { TetraMonitor, type TetraTab, type TetraTuning } from "./TetraMonitor";
+import { sortRows } from "./TetraViews";
 import { ago, callFacts, loadLabel, parseCall, parseStatus } from "./model";
 import { tuneBlockReason } from "./tune";
 
@@ -73,8 +74,26 @@ const doc = (over: Record<string, unknown> = {}) =>
     },
   });
 
-function show(view: Exclude<TetraView, "log">, tuning: TetraTuning | null = null) {
-  return render(<TetraDetails view={view} status={doc()} stale={false} tuning={tuning} />);
+const TAB_NAME: Record<TetraTab, RegExp> = {
+  calls: /^Calls/,
+  neighbours: /^Neighbours/,
+  groups: /^Groups/,
+  cell: /^Cell/,
+  messages: /^Messages/,
+};
+
+function show(tab: TetraTab, tuning: TetraTuning | null = null, status = doc()) {
+  const view = render(
+    <TetraMonitor
+      instanceId="i-1"
+      poll={{ status, stale: false }}
+      running
+      events={[]}
+      tuning={tuning}
+    />,
+  );
+  fireEvent.click(screen.getByRole("radio", { name: TAB_NAME[tab] }));
+  return view;
 }
 
 describe("TETRA details model", () => {
@@ -123,8 +142,8 @@ describe("TETRA details model", () => {
   });
 });
 
-describe("TETRA views", () => {
-  it("shows the cell card with its services and the signalling seen", () => {
+describe("TETRA tabs", () => {
+  it("shows the cell card with its services, allocations and the signalling seen", () => {
     show("cell");
     const card = screen.getByTestId("tetra-cell-card");
     for (const text of [
@@ -133,12 +152,14 @@ describe("TETRA views", () => {
       "medium",
       "70 /s",
       "-120 Hz",
-      "1 min 05 s",
+      /1 min 0\d s/,
       "circuit mode data",
       "D-TX CEASED",
+      "TS2 In use",
     ]) {
       expect(card).toHaveTextContent(text);
     }
+    expect(screen.getByRole("table", { name: "Channel allocations" })).toHaveTextContent("9001");
   });
 
   it("lists neighbours sortable and tunes to one", () => {
@@ -158,7 +179,7 @@ describe("TETRA views", () => {
     expect(onTune).toHaveBeenCalledWith(392_037_500);
   });
 
-  it("says why a neighbour cannot be tuned, and offers nothing to a viewer without a receiver", () => {
+  it("says why a neighbour cannot be tuned, also without a receiver", () => {
     const { unmount } = show("neighbours", {
       freqHz: 392_037_500,
       blocked: () => "Locked by you: outside the tuned window",
@@ -169,17 +190,13 @@ describe("TETRA views", () => {
     expect(screen.getByText("tuned")).toBeInTheDocument();
     unmount();
     show("neighbours");
-    expect(screen.queryByRole("button", { name: /Tune to/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Tune to 392.050 MHz" })).toBeDisabled();
+    expect(screen.getByText("No receiver to tune here")).toBeInTheDocument();
   });
 
-  it("shows the timeslots, allocations, groups and radios", () => {
-    const { unmount } = show("channels");
-    expect(screen.getByTestId("tetra-slot-2")).toHaveTextContent("traffic→ 9001");
-    expect(screen.getByTestId("tetra-slot-1")).toHaveTextContent("—");
-    expect(screen.getByRole("table", { name: "Channel allocations" })).toHaveTextContent("9001");
-    unmount();
-    show("ssis");
-    const table = screen.getByRole("table", { name: "Groups and subscribers" });
+  it("shows the groups and radios", () => {
+    show("groups");
+    const table = screen.getByRole("table", { name: "Groups and radios" });
     for (const text of ["9001", "group", "2 calls · 1 msg", "2630001", /1\d s ago/]) {
       expect(table).toHaveTextContent(text);
     }
@@ -187,11 +204,9 @@ describe("TETRA views", () => {
 
   it("says when there is nothing yet", () => {
     const empty = parseStatus({ status: {} });
-    for (const view of ["cell", "neighbours", "channels", "ssis"] as const) {
-      const { unmount } = render(
-        <TetraDetails view={view} status={empty} stale={false} tuning={null} />,
-      );
-      expect(screen.getByTestId(`tetra-view-${view}`).textContent).toMatch(/No |yet/);
+    for (const tab of ["calls", "neighbours", "groups", "cell", "messages"] as const) {
+      const { unmount } = show(tab, null, empty);
+      expect(screen.getByTestId(`tetra-view-${tab}`).textContent).toMatch(/No |yet/);
       unmount();
     }
   });
