@@ -1,48 +1,500 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DMR / dPMR / NXDN events",
-  "description": "Validated against the complete event object (envelope included). A call produces one dsd.call.start when its link control is decoded and one dsd.call.end (same call id and fields, plus the outcome) when it is over. DMR has two slots, so calls on both can overlap.",
+  "description": "Validated against the complete event object (envelope included). A call produces one dsd.call.start when its link control is decoded and one dsd.call.end (same call id and fields, plus the outcome) when it is over. DMR has two slots, so calls on both can overlap. The other kinds say what was sent besides voice; every one has a summary line for the history. Members are only ever added.",
   "$defs": {
     "call": {
       "type": "object",
       "properties": {
-        "call": { "description": "Id of the call (its start time in Unix ms, plus the slot for DMR).", "type": "string" },
-        "mode": { "enum": ["dmr", "dpmr", "nxdn", "unknown"] },
-        "slot": { "description": "DMR time slot.", "type": "integer", "minimum": 1, "maximum": 2 },
-        "src": { "description": "Source (radio) ID.", "type": "integer", "minimum": 0 },
-        "dst": { "description": "Destination ID: the talkgroup of a group call, a radio ID for a private call.", "type": "integer", "minimum": 0 },
-        "group": { "description": "True for a group call (dst is a talkgroup), false for a private call.", "type": "boolean" },
-        "cc": { "description": "DMR / dPMR colour code.", "type": "integer", "minimum": 0, "maximum": 15 },
-        "ran": { "description": "NXDN radio access number.", "type": "integer", "minimum": 0, "maximum": 63 },
-        "encrypted": { "description": "The call is encrypted (privacy flag or algorithm seen).", "type": "boolean" },
-        "algorithm": { "description": "Encryption algorithm as the decoder printed it, for example 0x21.", "type": "string" }
+        "call": {
+          "description": "Id of the call (its start time in Unix ms, plus the slot for DMR).",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "dmr",
+            "dpmr",
+            "nxdn",
+            "unknown"
+          ]
+        },
+        "slot": {
+          "description": "DMR time slot.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "src": {
+          "description": "Source (radio) ID.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dst": {
+          "description": "Destination ID: the talkgroup of a group call, a radio ID for a private call.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "group": {
+          "description": "True for a group call (dst is a talkgroup), false for a private call.",
+          "type": "boolean"
+        },
+        "cc": {
+          "description": "DMR / dPMR colour code.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "ran": {
+          "description": "NXDN radio access number.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        },
+        "encrypted": {
+          "description": "The call is encrypted (privacy flag or algorithm seen).",
+          "type": "boolean"
+        },
+        "algorithm": {
+          "description": "Encryption algorithm as the decoder printed it, for example 0x21.",
+          "type": "string"
+        },
+        "key_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "Key identifier of the privacy header. Never a key."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "fid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "Manufacturer feature set of the link control."
+        },
+        "vendor": {
+          "type": "string"
+        },
+        "alias": {
+          "type": "string",
+          "description": "Talker alias, as far as received."
+        },
+        "emergency": {
+          "type": "boolean"
+        },
+        "broadcast": {
+          "type": "boolean"
+        },
+        "ovcm": {
+          "type": "boolean",
+          "description": "Open voice channel mode."
+        },
+        "summary": {
+          "type": "string"
+        }
       },
-      "required": ["call", "mode", "encrypted"]
+      "required": [
+        "call",
+        "mode",
+        "encrypted"
+      ]
     }
   },
   "oneOf": [
     {
       "properties": {
-        "type": { "const": "dsd.call.start" },
-        "data": { "$ref": "#/$defs/call" }
+        "type": {
+          "const": "dsd.call.start"
+        },
+        "data": {
+          "$ref": "#/$defs/call"
+        }
       },
-      "required": ["type", "data"]
+      "required": [
+        "type",
+        "data"
+      ]
     },
     {
       "properties": {
-        "type": { "const": "dsd.call.end" },
+        "type": {
+          "const": "dsd.call.end"
+        },
         "data": {
-          "allOf": [{ "$ref": "#/$defs/call" }],
+          "allOf": [
+            {
+              "$ref": "#/$defs/call"
+            }
+          ],
           "properties": {
-            "duration_ms": { "type": "integer", "minimum": 0 },
-            "audio_ms": { "description": "Length of the decoded voice.", "type": "integer", "minimum": 0 },
-            "muted": { "description": "True when the audio was withheld (encrypted call).", "type": "boolean" },
-            "reason": { "enum": ["eos", "lost", "new-call", "stop"] }
+            "duration_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "audio_ms": {
+              "description": "Length of the decoded voice.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "muted": {
+              "description": "True when the audio was withheld (encrypted call).",
+              "type": "boolean"
+            },
+            "reason": {
+              "enum": [
+                "eos",
+                "lost",
+                "new-call",
+                "stop"
+              ]
+            },
+            "errors": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Bursts of the slot that failed their check during the call."
+            },
+            "voice_errors": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Bits of vocoder frames the error correction reported."
+            }
           },
-          "required": ["duration_ms", "audio_ms", "reason"]
+          "required": [
+            "duration_ms",
+            "audio_ms",
+            "reason"
+          ]
         }
       },
-      "required": ["type", "data"]
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "dsd.position"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "dmr",
+                "dpmr",
+                "nxdn",
+                "unknown"
+              ]
+            },
+            "slot": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2,
+              "description": "DMR time slot."
+            },
+            "summary": {
+              "type": "string"
+            },
+            "lat": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "lon": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            "source": {
+              "enum": [
+                "embedded",
+                "lip",
+                "lrrp",
+                "locn",
+                "gps"
+              ],
+              "description": "embedded: in the voice call's link control."
+            },
+            "speed_kmh": {
+              "type": "number"
+            },
+            "course_deg": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 360
+            },
+            "accuracy_m": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "altitude_m": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "id": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Radio the position belongs to."
+            }
+          },
+          "required": [
+            "mode",
+            "summary",
+            "lat",
+            "lon",
+            "source"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "dsd.message"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "dmr",
+                "dpmr",
+                "nxdn",
+                "unknown"
+              ]
+            },
+            "slot": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2,
+              "description": "DMR time slot."
+            },
+            "summary": {
+              "type": "string"
+            },
+            "src": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dst": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "group": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "mode",
+            "summary",
+            "text"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "dsd.data"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "dmr",
+                "dpmr",
+                "nxdn",
+                "unknown"
+              ]
+            },
+            "slot": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2,
+              "description": "DMR time slot."
+            },
+            "summary": {
+              "type": "string"
+            },
+            "src": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dst": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "group": {
+              "type": "boolean"
+            },
+            "delivery": {
+              "enum": [
+                "unconfirmed",
+                "confirmed",
+                "response",
+                "short",
+                "udt",
+                "other"
+              ]
+            }
+          },
+          "required": [
+            "mode",
+            "summary",
+            "delivery"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "dsd.grant"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "dmr",
+                "dpmr",
+                "nxdn",
+                "unknown"
+              ]
+            },
+            "slot": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2,
+              "description": "DMR time slot."
+            },
+            "summary": {
+              "type": "string"
+            },
+            "src": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dst": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "group": {
+              "type": "boolean"
+            },
+            "lcn": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "data": {
+              "type": "boolean"
+            },
+            "emergency": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "mode",
+            "summary",
+            "data",
+            "emergency"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "dsd.site"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "dmr",
+                "dpmr",
+                "nxdn",
+                "unknown"
+              ]
+            },
+            "slot": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2,
+              "description": "DMR time slot."
+            },
+            "summary": {
+              "type": "string"
+            },
+            "system": {
+              "enum": [
+                "tier3",
+                "capacity-plus",
+                "connect-plus",
+                "xpt",
+                "nxdn"
+              ]
+            },
+            "model": {
+              "type": "string"
+            },
+            "net": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "site": {
+              "type": "string"
+            },
+            "syscode": {
+              "type": "string"
+            },
+            "rest_lsn": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "mode",
+            "summary",
+            "system"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
     }
   ]
 }

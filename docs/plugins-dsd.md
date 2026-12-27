@@ -30,14 +30,70 @@ you do, the plugin shows "needs dsd-fme" and does nothing else.
   `InstanceInfo.audio_vfo`, `docs/protocol-audio.md`, "Plugin audio"); the web UI mixes it like a VFO
   and mutes the receiver's own audio (the raw 4FSK buzz) while the decoder runs.
 - **Encrypted calls** (privacy flag in the DMR service options, or an encryption algorithm in the
-  privacy header) are reported and, by default, **not played**; nothing is decrypted
-  (`mute_encrypted: false` plays whatever `dsd-fme` produces). The encryption state can arrive after
-  the call started (DMR sends the privacy header with the first frames), so the start event may still
-  say `encrypted: false` for a call whose end event says `true`.
-- **Status document** (`GET /api/v1/plugin-instances/{id}/status`): `tool` (`state` `ready`,
-  `missing` or `failed`, the `path`, and for `missing` the places that were searched), `now` (the
-  calls on the air, with `started_unix_ms`), `last` (the last finished call) and `calls` (count since
-  the plugin started). The UI polls it once a second.
+  privacy header) are reported and, by default, **not played**, per slot: a clear call on the other
+  slot is still heard. Nothing is decrypted (`mute_encrypted: false` plays whatever `dsd-fme`
+  produces). The encryption state can arrive after the call started (DMR sends the privacy header
+  with the first frames), so the start event may still say `encrypted: false` for a call whose end
+  event says `true`.
+
+## Which slot you hear
+
+The same selection as TETRA's (`docs/plugins-tetra.md`), with the two DMR slots. Config member
+`voice` at the start, and the control message while running
+(`POST /api/v1/plugin-instances/{id}/control` with `{"cmd": "voice", ...}`, no restart):
+
+| Member | Meaning |
+|---|---|
+| `mode` | `auto` (default: the first call, kept for a hang time of 3 s), `slot` (with `slot`: 1 or 2), `ssi` (with `ssi`: the radio ID or talkgroup to follow) or `both` (both slots mixed) |
+| `blocked` | radio IDs and talkgroups never played (at most 64) |
+| `preferred` | radio IDs and talkgroups that take over in `auto` (at most 64) |
+
+Up to now both slots were always mixed; that is `mode: "both"`. The status document says what was
+chosen and what is heard in `audio` (`call`, `slot`, `calls` for `both`, or `silent` with the
+reason), and marks every call in `now` with `audio`: `heard`, `withheld` (encrypted) or
+`not-selected`.
+
+`dsd-fme` writes one channel per slot, and copies the only talking slot to both channels. The
+adapter takes that apart: two different channels are the two slots; two equal ones are one stream,
+attributed to the slot whose voice bursts arrived last (the one talking longest while both seem to).
+At the edges of an overlap a few tens of milliseconds can therefore still come from the other slot,
+and an encrypted slot that `dsd-fme` did not silence itself is withheld from the moment its
+encryption is known.
+
+## Events
+
+Every event has `mode`, and all but the call events a `summary` line for the history. `slot` is the
+DMR time slot. Schema: `plugins/dsd/schema/events.json`; members are only added.
+
+| Type | Content |
+|---|---|
+| `dsd.call.start` | `call`, `src`, `dst` with `group` (talkgroup, or radio ID of a private call), `cc` (colour code), `ran` (NXDN), `encrypted`, `algorithm`, `key_id` (never a key), `emergency`, `priority`, `broadcast`, `ovcm`, `fid` / `vendor`, `alias` |
+| `dsd.call.end` | the same, plus `reason` (`eos`, `lost`, `new-call`, `stop`; a retune ends calls as `lost`), `duration_ms`, `audio_ms`, `muted`, `errors` (bursts that failed their check), `voice_errors` (bits the vocoder's error correction reported) |
+| `dsd.position` | `id`, `lat`, `lon`, `source` (`embedded` = in the call's link control, `lip`, `lrrp`, `locn`, `gps`), `speed_kmh`, `course_deg`, `accuracy_m`, `altitude_m` |
+| `dsd.message` | `src`, `dst`, `group`, `text` |
+| `dsd.data` | a data transfer: `src`, `dst`, `group`, `delivery` |
+| `dsd.grant` | a trunking channel grant: `lcn`, `ts`, `src`, `dst`, `group`, `data`, `emergency` |
+| `dsd.site` | the trunking system, when it changes: `system` (`tier3`, `capacity-plus`, `connect-plus`, `xpt`, `nxdn`), `model`, `net`, `site`, `syscode`, `rest_lsn` |
+
+## Status document
+
+`GET /api/v1/plugin-instances/{id}/status`, schema `plugins/dsd/schema/status.json`:
+
+- `tool` (`state` `ready`, `missing` or `failed`, the `path`, and for `missing` the places that were
+  searched), `now` (the calls on the air, with `started_unix_ms`, `errors`, `voice_errors`,
+  `position`, `audio`), `last` (the last finished call), `calls` and `messages` (counts).
+- `signal`: `mode` (`repeater` or `simplex`), `cc`, `ran`. A colour code counts only after several
+  readings, and replaces a known one only after many: one bad burst cannot put a false one into a
+  call.
+- `slots`: per DMR slot `use` (`idle`, `traffic`, `data`, `control`), `errors`, `voice_errors`.
+- `timeline`: what each slot carried in the last 120 s (same shape as TETRA's).
+- `audio`: see above.
+- `ids`: radios and talkgroups heard, latest first, with counts, partner, alias and position
+  (at most 100, aged out after 1 h).
+- `site` (with `neighbours` and, for Capacity Plus, `lsns`) and `channels` (grants of the last 60 s).
+
+When the host says that the receiver was moved (capability `tuned`, ADR-0044) by 2 kHz or more, all
+of this is forgotten.
 
 ## Installing dsd-fme (you do this)
 
@@ -94,6 +150,7 @@ API: start with `POST /api/v1/plugin-instances` (`plugin_id`, `device`, `vfo`, `
 | `protocol` | `auto` | `auto`, `dmr`, `dpmr` or `nxdn`: the frame-type switch passed to `dsd-fme` (`-fa`, `-fs`, `-fm`, `-fn`). Events of a protocol the instance is not set to are ignored. Set it whenever you know it: in `auto`, `dsd-fme` took a repeater with calls in both slots for P25 phase 2 (same symbol rate) and lost the calls. |
 | `audio` | `true` | `false` runs `dsd-fme` with `-o null`: no voice, call events only. |
 | `mute_encrypted` | `true` | do not play the audio of encrypted calls |
+| `voice` | `{"mode": "auto"}` | which slot is heard ("Which slot you hear") |
 | `frame_flag` | none | overrides the frame-type switch (`-f` plus one or two letters or digits) for `dsd-fme` builds that spell it differently |
 
 ## Without the vocoder
@@ -120,7 +177,8 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
   on the content of radio traffic that is not meant for you or the public, which can reach what you
   overhear when decoding voice; that is mentioned here as a pointer, not as legal advice. The project takes no
   position and keeps the responsibility with you.
-- **Personal data.** Source IDs, talkgroups and call times are kept in the decoder history until the
+- **Personal data.** Source IDs, talkgroups, call times, talker aliases, positions and text messages
+  are kept in the decoder history until the
   retention period ends (`SUPERHET_EVENT_RETENTION_DAYS`). Do not share what you hear without
   checking the rules where you live.
 
@@ -132,8 +190,12 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
   protocol, it locks faster and avoids false calls (the web UI always sets it).
 - **NXDN is the 12.5 kHz variant** (NXDN96, 9600 baud). NXDN48 (6.25 kHz) needs a narrower filter
   than the 12.5 kHz this plugin asks for and a different `frame_flag`; it is not a tested path.
-- **DMR Tier III / trunked systems:** only what the channel carries is decoded; there is no control
-  channel following or talkgroup hunting.
+- **DMR Tier III / trunked systems:** only what the channel carries is decoded and listed; there is
+  no control channel following or talkgroup hunting, and channel numbers are not turned into
+  frequencies.
+- **Not reported:** message indicators of encryption, preambles and acknowledgements, service
+  requests and supplementary services (stun, kill, radio check), channel moves, broadcast time and
+  call timers, XPT status lines. Keys are never read, and there is no way to enter one.
 - **Listeners can hear it.** The instance and its audio stream are announced to listeners (and to
   guests while the guest policy shows decoder output) through the read-only
   `GET /api/v1/plugin-streams` (no configuration); the web UI then shows the call log and mixes the
@@ -148,12 +210,16 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 
 - `lines.rs` parses the log `dsd-fme` writes on stderr: ANSI colours are stripped, then keywords and
   `KEY=value` / `Key: value` pairs are looked for (`Sync: +DMR ... Color Code=01`, `Slot 1`,
-  `TGT=` / `Target:`, `SRC=` / `Source:`, `FLCO=`, `SVC=`, `ALG ID:`, terminators). The last column
+  `TGT=` / `Target:`, `SRC=` / `Source:`, `FLCO=`, `SVC=`, `ALG ID:`, terminators; `lines/extra.rs`:
+  data headers, text, positions, grants, site information). The tool runs with `-Z`, which adds the
+  manufacturer and the vocoder error counts; payload dumps are not forwarded to the plugin log. The last column
   of a DMR sync line names the burst (`VC1` to `VC6` voice, `VLC` header, `TLC` terminator) and
   `[SLOT1]` its slot; the link control printed after a terminator does not start the call again. The service
   options byte (bit 6, privacy) and the link control opcode (0 group, 3 unit to unit) are decoded
   per the DMR specification.
-- `call.rs` is the pure call state machine (one call per DMR slot, start, refine, end, mute).
+- `call.rs` is the pure call state machine (one call per DMR slot, start, refine, end, mute),
+  `survey.rs` what was heard besides calls (radios, messages, positions, the trunking system),
+  `choice.rs` the slot selection (on TETRA's selector; the timeline is TETRA's too).
 - `mod.rs` locates and starts the tool (via `stdbuf -o0`), feeds it the `samples` frames, resamples
   its 8 kHz voice and sends events, status and audio to the host. A tool that dies ends the plugin
   with an error (the last lines of its output are in the message), so the host's supervisor
@@ -162,22 +228,25 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 ## Tests
 
 - `lines.rs` / `call.rs` / `mod.rs` unit tests: line parsing (DMR, dPMR, NXDN, colours, private and
-  group calls, privacy bit, algorithm, terminators, chatter), the call state machine, configuration
+  group calls, privacy bit, algorithm, terminators, chatter), the call state machine, the colour
+  code filter, retune, slot selection, configuration
   and the search for the tool.
 - `tests/dsd_golden.rs`: **golden parser test.** Transcripts of the tool's log
   (`tests/dsd/transcripts/*.log`) must give exactly the events in `*.expected.json`, and every event
-  must satisfy the events schema. `dmr-simplex` and `dmr-repeater` are **captures of a real
-  `dsd-fme`** decoding the synthetic signals of `scripts/gen-dmr-iq.py`; the others (another DMR
-  layout, a privacy header with ANSI colours, NXDN with a release, dPMR ending by silence) are written
+  must satisfy the events and status schemas. `dmr-simplex`, `dmr-repeater`, `dmr-talker` and
+  `dmr-data` are **captures of a real `dsd-fme`** decoding the synthetic signals of
+  `scripts/gen-dmr-iq.py`; the others (another DMR layout, a privacy header with ANSI colours,
+  Capacity Plus, Tier III neighbours, LIP, NXDN with a release, dPMR ending by silence) are written
   by hand.
 - `tests/dsd_plugin.rs` against a fake host with a **stand-in for dsd-fme** (`tests/dsd/fake-dsd-fme`,
-  needs `python3`, replays the transcripts and writes a sine as "voice"): calls on both slots
+  needs `python3`, replays the transcripts and writes one sine per slot as "voice"): each selection
+  hears its slot, the control message, a retune, calls on both slots
   announced, played and closed, the tool's command line, an encrypted call withheld (and played
   with `mute_encrypted: false`), a vanished transmitter, `audio: false`, the tool named by
   `SUPERHET_DSD_FME_PATH` only, a dying tool, **the missing-tool state** (status `missing`, the
   places searched, the plugin stays up and ends cleanly), and the manifest.
 - `the_real_tool_*` in the same file run **your own `dsd-fme`** end to end on those signals (who, slot,
-  encryption, end of call, audible voice). They are skipped unless you name it:
+  encryption, end of call, the audio of the chosen slot, alias, position, text message). They are skipped unless you name it:
   `SUPERHET_TEST_DSD_FME=/path/to/dsd-fme cargo test -p superhet-plugin-adapters --test dsd_plugin`
   (needs `python3` with numpy).
 - `plugins/dsd` schemas: `crates/superhet-plugin-protocol/tests/shipped_plugin_configs.rs`.
@@ -187,13 +256,17 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 ## Not verified
 
 Checked with a real `dsd-fme` (branch `audio_work`, commit 44422a1, built with
-`scripts/build-dsd-fme.sh`) on synthetic DMR signals: the command line (`-i - -o - -fs`), the log on
-stderr, the voice format (8 kHz s16le, two channels), simplex and repeater calls in both slots, group and
-private calls, the encryption flag and the terminator. Still assumptions:
+`scripts/build-dsd-fme.sh`) on synthetic DMR signals: the command line (`-i - -o - -fs -Z`), the log
+on stderr, the voice format (8 kHz s16le, two channels), simplex and repeater calls in both slots,
+group and private calls, the encryption flag, the privacy header, the terminator, talker alias,
+position in link control, a text message, an LRRP position, a Tier III system broadcast and grant,
+and Connect Plus grant and neighbours. Still assumptions:
 
 1. **NXDN and dPMR.** Their log lines and mono voice output are taken from the sources of `dsd-fme`,
    not from a running decode.
-2. **Privacy headers** (`ALG ID`), data, talker aliases and positions have not been seen in a real log.
+2. **Capacity Plus, XPT, Tier III neighbours, LIP, NMEA positions, encrypted data** are parsed after
+   the sources of `dsd-fme` only.
+3. **The synthetic signals are not real radios.** Vendors add their own layouts.
 
 Open: a real DMR recording (an amateur repeater, DMR hotspot or a DMR-MARC / BrandMeister network
 channel on 70 cm) through an RTL-SDR, to confirm call start, slot, IDs, colour code and the audio.

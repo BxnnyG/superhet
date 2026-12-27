@@ -157,6 +157,16 @@ impl Selector {
         &self.selection
     }
 
+    /// What was offered as `from` turns out to be the call `to`: its set-up arrived late.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        let heard = self.current.iter_mut().map(|c| &mut c.heard);
+        for call in heard.chain(self.fresh.iter_mut().map(|(c, ..)| c)) {
+            if call.call == from {
+                to.clone_into(&mut call.call);
+            }
+        }
+    }
+
     /// The receiver was moved: nothing is waited for.
     pub fn reset(&mut self) {
         self.current = None;

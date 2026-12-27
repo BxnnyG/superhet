@@ -18,11 +18,15 @@
 //! from logs of a real `dsd-fme`; NXDN and dPMR are still written by hand after its sources, see
 //! `docs/plugins-dsd.md`, "Not verified".
 
-use serde_json::Value;
+mod extra;
+
+/// Characters kept of a text message.
+const MAX_TEXT: usize = 512;
 
 /// The digital voice protocols this plugin follows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Protocol {
+    #[default]
     Dmr,
     Dpmr,
     Nxdn,
@@ -40,8 +44,24 @@ impl Protocol {
     }
 }
 
+/// What a DMR burst carries, from the last column of its sync line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Burst {
+    Voice,
+    /// Voice header or privacy header.
+    Header,
+    Terminator,
+    Idle,
+    /// Control signalling (CSBK, MBC).
+    Control,
+    /// A data header or a data block.
+    Data,
+    #[default]
+    Other,
+}
+
 /// A `Sync:` line: the decoder locked onto a frame of this protocol.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sync {
     pub protocol: Protocol,
     /// The burst carries voice (as opposed to data or control).
@@ -49,12 +69,17 @@ pub struct Sync {
     /// The burst is a terminator: the transmission in this slot is over. The link control line
     /// that follows repeats who it was.
     pub terminator: bool,
+    pub burst: Burst,
     /// DMR time slot of the burst, when the line marks one (`[SLOT1]`).
     pub slot: Option<u8>,
     /// DMR / dPMR colour code.
     pub cc: Option<u8>,
     /// NXDN radio access number.
     pub ran: Option<u8>,
+    /// Some(true): a repeater with two slots; Some(false): one radio (direct or simplex).
+    pub repeater: Option<bool>,
+    /// The burst did not decode cleanly.
+    pub error: bool,
 }
 
 /// What a link-control or call line says about a call.
@@ -71,12 +96,104 @@ pub struct CallInfo {
     pub encrypted: Option<bool>,
     /// Algorithm identifier as printed (`0x21`, `AES256`).
     pub algorithm: Option<String>,
+    /// Key **identifier** of the privacy header, never a key.
+    pub key_id: Option<u8>,
     pub cc: Option<u8>,
     pub ran: Option<u8>,
+    pub emergency: bool,
+    pub broadcast: bool,
+    /// Open voice channel mode.
+    pub ovcm: bool,
+    /// Priority level 1 to 3.
+    pub priority: Option<u8>,
+    /// Manufacturer feature set (FID) of the link control.
+    pub fid: Option<u8>,
+    /// Capacity Plus: the rest channel named along with the call.
+    pub rest_lsn: Option<u8>,
+}
+
+/// A position as a line of the log gives it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Position {
+    pub lat: f64,
+    pub lon: f64,
+    /// `embedded` (link control), `lip`, `lrrp`, `locn` or `gps`.
+    pub source: &'static str,
+    /// Radio ID named by the line itself.
+    pub id: Option<u32>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<u16>,
+    pub accuracy_m: Option<u32>,
+    pub altitude_m: Option<u32>,
+}
+
+/// A further fact about the position of the line before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Detail {
+    Speed(f64),
+    Course(u16),
+    Accuracy(u32),
+    Altitude(u32),
+}
+
+/// A data transfer announced by its header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataHeader {
+    pub slot: Option<u8>,
+    pub src: Option<u32>,
+    pub dst: Option<u32>,
+    pub group: Option<bool>,
+    /// `unconfirmed`, `confirmed`, `response`, `short`, `udt` or `other`.
+    pub delivery: &'static str,
+}
+
+/// A channel grant of a trunked system.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grant {
+    /// Logical channel number.
+    pub lcn: Option<u32>,
+    /// Timeslot of that channel.
+    pub ts: Option<u8>,
+    pub src: Option<u32>,
+    pub dst: Option<u32>,
+    pub group: Option<bool>,
+    pub data: bool,
+    pub emergency: bool,
+}
+
+/// What a system says about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    /// `tier3`, `capacity-plus`, `connect-plus` or `xpt`.
+    pub system: &'static str,
+    /// Tier III model: tiny, small, large or huge.
+    pub model: Option<String>,
+    pub net: Option<u32>,
+    /// Site number as printed (`3` or `1.2`).
+    pub site: Option<String>,
+    pub syscode: Option<String>,
+    pub rest_lsn: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Neighbour {
+    pub system: &'static str,
+    pub net: Option<u32>,
+    pub site: String,
+    pub rest_lsn: Option<u8>,
+}
+
+/// State of a logical slot of a Capacity Plus system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lsn {
+    pub lsn: u8,
+    /// `group`, `private`, `idle` or `rest`.
+    pub usage: &'static str,
+    pub id: Option<u32>,
 }
 
 /// One interesting line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Sync(Sync),
     Call(CallInfo),
@@ -84,6 +201,43 @@ pub enum Line {
     End {
         slot: Option<u8>,
     },
+    /// Talker alias, possibly partial: characters not received yet are blanks.
+    Alias {
+        slot: Option<u8>,
+        text: String,
+    },
+    Position(Position),
+    Detail(Detail),
+    /// A text message.
+    Text(String),
+    /// IP address of the transfer: the radio ID it stands for.
+    Address {
+        source: bool,
+        id: u32,
+    },
+    Data(DataHeader),
+    /// The data of this transfer is encrypted.
+    DataEncrypted,
+    /// `Preamble CSBK`: more control or data blocks follow between these two.
+    Preamble {
+        data: bool,
+        group: bool,
+        src: u32,
+        dst: u32,
+    },
+    /// The line before a Tier III grant: what kind it is.
+    GrantKind {
+        group: bool,
+        data: bool,
+    },
+    Grant(Grant),
+    Site(Site),
+    Neighbours(Vec<Neighbour>),
+    Lsns(Vec<Lsn>),
+    /// A block that failed its check (FEC or CRC).
+    Error,
+    /// Bits the vocoder frame FEC had to correct or could not.
+    VoiceError(u32),
 }
 
 /// Remove ANSI escape sequences (`dsd-fme` colours its log) and surrounding blanks.
@@ -119,8 +273,22 @@ pub fn parse_line(raw: &str) -> Option<Line> {
         return None;
     }
     let lower = line.to_ascii_lowercase();
+    // Lines with key material are never looked at (no keys are given to the tool).
+    if lower.starts_with("key:") || lower.starts_with("key ") {
+        return None;
+    }
     if let Some(at) = lower.find("sync:") {
         return parse_sync(&lower[at + 5..]).map(Line::Sync);
+    }
+    // Free text first: what a station wrote must not be read as anything else.
+    if let Some(found) = parse_alias(&line, &lower) {
+        return Some(found);
+    }
+    if let Some(found) = parse_text(&line, &lower) {
+        return found;
+    }
+    if let Some(found) = extra::parse(&line, &lower) {
+        return found;
     }
     let slot = slot_of(&lower);
     if is_terminator(&lower) {
@@ -129,21 +297,96 @@ pub fn parse_line(raw: &str) -> Option<Line> {
     parse_call(&line, &lower, slot).map(Line::Call)
 }
 
+/// `Talker Alias: name`. DMR numbers the slot from 0 in its block lines and from 1 elsewhere.
+fn parse_alias(line: &str, lower: &str) -> Option<Line> {
+    let at = lower.rfind("talker alias: ")?;
+    let text = line[at + "talker alias: ".len()..].to_owned();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let slot = if lower.contains("block num") {
+        lower
+            .strip_prefix("slot ")
+            .and_then(|r| r.chars().next())
+            .and_then(|c| c.to_digit(10))
+            .filter(|n| *n <= 1)
+            .map(|n| n as u8 + 1)
+    } else {
+        slot_of(lower)
+    };
+    Some(Line::Alias { slot, text })
+}
+
+/// `Text: ...` in one of the forms the tool prints. `Some(None)`: a text line with nothing in it.
+fn parse_text(line: &str, lower: &str) -> Option<Option<Line>> {
+    let start = [
+        "utf8 text: ",
+        "utf16 text: ",
+        "iso7 text: ",
+        "iso8 text: ",
+        "text: ",
+    ]
+    .iter()
+    .find_map(|key| {
+        let at = lower.find(key)?;
+        (at == 0 || lower[..at].trim_end().ends_with(';')).then_some(at + key.len())
+    })?;
+    // Padding is printed as "_".
+    let text = line[start..]
+        .trim_matches(|c: char| c == '_' || c.is_whitespace())
+        .chars()
+        .take(MAX_TEXT)
+        .collect::<String>();
+    Some((!text.is_empty()).then_some(Line::Text(text)))
+}
+
 fn parse_sync(lower: &str) -> Option<Sync> {
     let protocol = protocol_of(lower)?;
-    let voice = !lower.contains("data")
-        && !lower.contains(" err")
-        && (lower.contains("voice") || lower.split('|').any(is_voice_burst));
+    let error = lower.contains(" err");
+    let last = lower.rsplit('|').next().map_or("", str::trim);
+    let burst = if protocol != Protocol::Dmr {
+        if lower.contains("voice") {
+            Burst::Voice
+        } else {
+            Burst::Other
+        }
+    } else if word_at(lower, "tlc").is_some() {
+        Burst::Terminator
+    } else if error {
+        Burst::Other
+    } else if lower.split('|').any(is_voice_burst) {
+        Burst::Voice
+    } else {
+        match last {
+            "vlc" | "pi" => Burst::Header,
+            "idle" => Burst::Idle,
+            "csbk" | "mbch" | "mbcc" => Burst::Control,
+            "data" | "r12u" | "r12c" | "r34u" | "r34c" | "r_1u" | "r_1c" | "udtc" | "udtu"
+            | "usbd" => Burst::Data,
+            _ if !lower.contains("data") && lower.contains("voice") => Burst::Voice,
+            _ => Burst::Other,
+        }
+    };
+    let repeater = if lower.contains("ms/dm") || lower.contains("ms mode") {
+        Some(false)
+    } else if lower.contains("slot1") || lower.contains("bs ") {
+        Some(true)
+    } else {
+        None
+    };
     Some(Sync {
         protocol,
-        voice,
-        terminator: protocol == Protocol::Dmr && word_at(lower, "tlc").is_some(),
+        voice: burst == Burst::Voice,
+        terminator: burst == Burst::Terminator && protocol == Protocol::Dmr,
+        burst,
         slot: ["[slot1]", "[slot2]"]
             .iter()
             .zip(1..)
             .find_map(|(mark, slot)| lower.contains(mark).then_some(slot)),
         cc: small(lower, &["color code", "colour code", "cc"], 15),
         ran: small(lower, &["ran"], 63),
+        repeater: repeater.filter(|_| protocol == Protocol::Dmr),
+        error,
     })
 }
 
@@ -194,6 +437,10 @@ fn word_at(lower: &str, name: &str) -> Option<usize> {
 }
 
 fn is_terminator(lower: &str) -> bool {
+    // A "Data Terminator" closes a data transfer, not a call.
+    if lower.contains("data terminator") {
+        return false;
+    }
     word_at(lower, "tlc").is_some()
         || lower.contains("terminator")
         || lower.contains("tx_rel")
@@ -214,11 +461,36 @@ fn slot_of(lower: &str) -> Option<u8> {
 }
 
 fn parse_call(line: &str, lower: &str, slot: Option<u8>) -> Option<CallInfo> {
-    let src = number(lower, &["src", "source"]);
-    let dst = number(
-        lower,
-        &["tgt", "target", "tg", "dst", "dest", "destination"],
-    );
+    // "Source: / Target:" also appears in control signalling and data headers, which `extra`
+    // has taken or which say so here; `Src=` / `TGT=` are link control and call lines.
+    let signalling = [
+        "header",
+        "preamble",
+        "grant",
+        "assignment",
+        "data call",
+        "reason:",
+        "response",
+        "service:",
+        "lrrp",
+        "src(hash)",
+        "ahoy",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    let (mut src, mut dst) = (None, None);
+    let talk = lower.contains("tgt=")
+        || lower.contains("src=")
+        || lower.contains("vcall")
+        || word_at(lower, "voice").is_some()
+        || word_at(lower, "slot").is_some();
+    if talk && !signalling {
+        src = number(lower, &["src", "source"]);
+        dst = number(
+            lower,
+            &["tgt", "target", "tg", "dst", "dest", "destination"],
+        );
+    }
     let flco = hex(lower, &["flco"]);
     let group = if word_at(lower, "group").is_some() {
         Some(true)
@@ -244,6 +516,9 @@ fn parse_call(line: &str, lower: &str, slot: Option<u8>) -> Option<CallInfo> {
     if src.is_none() && dst.is_none() && slot.is_none() && algorithm.is_none() {
         return None;
     }
+    let svc = hex(lower, &["svc"]).unwrap_or(0);
+    let named = src.is_some() || dst.is_some();
+    let flag = |word: &str, bit: u32| named && (word_at(lower, word).is_some() || svc & bit != 0);
     Some(CallInfo {
         protocol: protocol_of(lower),
         slot,
@@ -252,9 +527,32 @@ fn parse_call(line: &str, lower: &str, slot: Option<u8>) -> Option<CallInfo> {
         group,
         encrypted,
         algorithm,
+        key_id: after(lower, "key id").and_then(|v| {
+            let v = v.strip_prefix("0x").unwrap_or(v);
+            u8::from_str_radix(&hex_digits(v), 16).ok()
+        }),
         cc: small(lower, &["color code", "colour code", "cc"], 15),
         ran: small(lower, &["ran"], 63),
+        emergency: flag("emergency", 0x80),
+        broadcast: flag("broadcast", 0x08),
+        ovcm: flag("ovcm", 0x04),
+        priority: named
+            .then(|| small(lower, &["priority"], 3).or(u8::try_from(svc & 3).ok()))
+            .flatten()
+            .filter(|p| *p > 0),
+        fid: hex(lower, &["fid"]).and_then(|v| u8::try_from(v).ok()),
+        rest_lsn: small(lower, &["rest lsn"], 31),
     })
+}
+
+/// The text after `key` and its separators.
+fn after<'a>(lower: &'a str, key: &str) -> Option<&'a str> {
+    let at = lower.find(key)?;
+    Some(lower[at + key.len()..].trim_start_matches([' ', ':', ';', '=']))
+}
+
+fn hex_digits(text: &str) -> String {
+    text.chars().take_while(char::is_ascii_hexdigit).collect()
 }
 
 /// Whether the line says the call is encrypted, and with which algorithm.
@@ -350,23 +648,6 @@ fn hex(lower: &str, keys: &[&str]) -> Option<u32> {
     u32::from_str_radix(&digits, 16).ok()
 }
 
-/// A `Line` as JSON, for tests and the golden transcript files.
-#[must_use]
-pub fn describe(line: &Line) -> Value {
-    match line {
-        Line::Sync(s) => serde_json::json!({
-            "line": "sync", "protocol": s.protocol.name(), "voice": s.voice,
-            "terminator": s.terminator, "slot": s.slot, "cc": s.cc, "ran": s.ran,
-        }),
-        Line::Call(c) => serde_json::json!({
-            "line": "call", "protocol": c.protocol.map(Protocol::name), "slot": c.slot,
-            "src": c.src, "dst": c.dst, "group": c.group, "encrypted": c.encrypted,
-            "algorithm": c.algorithm, "cc": c.cc, "ran": c.ran,
-        }),
-        Line::End { slot } => serde_json::json!({ "line": "end", "slot": slot }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +677,9 @@ mod tests {
                 voice: true,
                 terminator: false,
                 slot: None,
+                burst: Burst::Voice,
+                repeater: Some(true),
+                error: false,
                 cc: Some(5),
                 ran: None
             }))
@@ -537,5 +821,87 @@ mod tests {
         ] {
             assert_eq!(parse_line(line), None, "{line:?}");
         }
+    }
+    #[test]
+    fn signalling_that_names_sources_and_targets_is_not_a_call() {
+        for line in [
+            " Slot 1 Data Header - Indiv - Unconfirmed Delivery - Source: 1200001 Target: 1200002",
+            " Preamble CSBK - Individual CSBK - Source: 1200001 - Target: 1200002",
+            "  LPCN: 0018; TS: 1; LPCN+TS: 0037; Target: 00009001 - Source: 01200001",
+            " Connect Plus Group Voice Channel Grant; Target: 9001; Source: 1200001; LCN: 3; TS: 2;",
+            " Source: 100; Target: 200; Service: 00; Reason: 25;",
+            " Data Call Assignment (04) - Src=10 - Dst/TG=20",
+        ] {
+            let parsed = parse_line(line);
+            assert!(
+                !matches!(parsed, Some(Line::Call(_) | Line::End { .. })),
+                "{line:?} -> {parsed:?}"
+            );
+        }
+        let c = call(" VCALL Group Call Src=901 - Dst/TG=100");
+        assert_eq!((c.src, c.dst), (Some(901), Some(100)));
+    }
+
+    #[test]
+    fn a_station_cannot_write_lines_of_its_own_and_keys_are_never_read() {
+        assert_eq!(
+            parse_line(" Text: _Slot 1 TGT=9 SRC=5 TLC__"),
+            Some(Line::Text("Slot 1 TGT=9 SRC=5 TLC".into()))
+        );
+        assert_eq!(
+            parse_line(" Slot 0 - Talker Alias Block Num: 1; Valid Block; Talker Alias: TLC    "),
+            Some(Line::Alias {
+                slot: Some(1),
+                text: "TLC".into()
+            })
+        );
+        assert_eq!(parse_line(" Key: 0123456789"), None);
+    }
+
+    #[test]
+    fn the_service_options_say_more_than_group_and_private() {
+        let c = call(" SLOT 2 TGT=9 SRC=5 FLCO=0x00 FID=0x68 SVC=0x8E Group Call");
+        assert_eq!(
+            (c.emergency, c.broadcast, c.ovcm, c.priority, c.fid),
+            (true, true, true, Some(2), Some(0x68))
+        );
+        let c = call(" SLOT 1 TGT=9 SRC=5 Group Emergency OVCM Priority 3 Call");
+        assert_eq!(
+            (c.emergency, c.broadcast, c.ovcm, c.priority),
+            (true, false, true, Some(3))
+        );
+    }
+
+    #[test]
+    fn the_vocoder_error_counts() {
+        assert_eq!(
+            parse_line(" AMBE 509E7C0965DF80 err = [1] [2] "),
+            Some(Line::VoiceError(2))
+        );
+        assert_eq!(parse_line(" AMBE 509E7C0965DF80 err = [0] [0] "), None);
+    }
+
+    #[test]
+    fn nxdn_location_and_talker_alias() {
+        let Some(Line::Site(site)) =
+            parse_line(" Location Information - Cat: Local - Sys Code: 12 - Site Code 3 ")
+        else {
+            panic!("no site");
+        };
+        assert_eq!(
+            (site.system, site.syscode.as_deref(), site.site.as_deref()),
+            ("nxdn", Some("12"), Some("3"))
+        );
+        assert!(matches!(
+            parse_line(" Adjacent Information - Cat: Local - Sys Code: 12 - Site Code 4 "),
+            Some(Line::Neighbours(n)) if n[0].site == "4"
+        ));
+        assert_eq!(
+            parse_line(" Talker Alias: N0CALL"),
+            Some(Line::Alias {
+                slot: None,
+                text: "N0CALL".into()
+            })
+        );
     }
 }

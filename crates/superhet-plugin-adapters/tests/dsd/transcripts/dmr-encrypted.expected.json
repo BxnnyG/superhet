@@ -2,13 +2,15 @@
   {
     "data": {
       "call": "1700000001200-s1",
-      "cc": 7,
       "dst": 9,
       "encrypted": false,
+      "fid": 16,
       "group": true,
       "mode": "dmr",
       "slot": 1,
-      "src": 1234567
+      "src": 1234567,
+      "summary": "1234567 -> TG 9",
+      "vendor": "Motorola"
     },
     "type": "dsd.call.start",
     "v": 1
@@ -18,15 +20,20 @@
       "algorithm": "0x21",
       "audio_ms": 0,
       "call": "1700000001200-s1",
-      "cc": 7,
       "dst": 9,
       "duration_ms": 2000,
       "encrypted": true,
+      "errors": 0,
+      "fid": 16,
       "group": true,
+      "key_id": 1,
       "mode": "dmr",
       "reason": "eos",
       "slot": 1,
-      "src": 1234567
+      "src": 1234567,
+      "summary": "1234567 -> TG 9, encrypted",
+      "vendor": "Motorola",
+      "voice_errors": 0
     },
     "type": "dsd.call.end",
     "v": 1

@@ -433,12 +433,8 @@ fn dmr_calls_on_both_slots_are_announced_played_and_closed() {
         (Some(1), Some(3_101_234))
     );
     assert_eq!(
-        (
-            data(0)["dst"].as_u64(),
-            data(0)["group"].as_bool(),
-            data(0)["cc"].as_u64()
-        ),
-        (Some(91), Some(true), Some(1))
+        (data(0)["dst"].as_u64(), data(0)["group"].as_bool()),
+        (Some(91), Some(true))
     );
     assert_eq!(
         (data(1)["slot"].as_u64(), data(1)["group"].as_bool()),
@@ -481,7 +477,7 @@ fn dmr_calls_on_both_slots_are_announced_played_and_closed() {
     // The tool got stdin as input, stdout as the voice output and the DMR frame switch.
     assert_eq!(
         std::fs::read_to_string(&args).expect("args"),
-        "-i - -o - -fs"
+        "-i - -o - -fs -Z"
     );
     let _ = std::fs::remove_file(&args);
     assert!(rig.stop().success());
@@ -533,6 +529,107 @@ fn the_real_tool_follows_both_slots_of_a_repeater() {
             (1, 1_200_003, 9001, true, "eos".to_owned()),
         ]
     );
+    assert_events_match_the_manifest(&rig.host.frames);
+}
+
+#[test]
+fn the_real_tool_plays_the_slot_that_is_chosen() {
+    // Slot 1 hums at about 200 Hz, slot 2 at about 380 Hz; they overlap for two seconds.
+    let tones = |config: &str| {
+        let (tool, samples) = real_tool("repeater")?;
+        let mut rig = start(Tool::Real(&tool, samples), config);
+        rig.host.wait_for("all calls", 20, |f| ended(f, 3));
+        rig.host.drain(300);
+        assert_events_match_the_manifest(&rig.host.frames);
+        Some((
+            blocks_with(&rig.host.frames, 200.0),
+            blocks_with(&rig.host.frames, 383.0),
+        ))
+    };
+    let Some((one, two)) = tones(r#"{"protocol": "dmr", "voice": {"mode": "slot", "slot": 1}}"#)
+    else {
+        return;
+    };
+    assert!(one > 80 && two < 8, "slot 1: {one} and {two}");
+    let (one, two) =
+        tones(r#"{"protocol": "dmr", "voice": {"mode": "slot", "slot": 2}}"#).expect("tool");
+    assert!(two > 80 && one < 8, "slot 2: {one} and {two}");
+    let (one, two) = tones(r#"{"protocol": "dmr", "voice": {"mode": "both"}}"#).expect("tool");
+    assert!(one > 80 && two > 80, "both: {one} and {two}");
+}
+
+#[test]
+fn the_real_tool_reports_alias_position_and_encryption() {
+    let Some((tool, samples)) = real_tool("talker") else {
+        return;
+    };
+    let mut rig = start(Tool::Real(&tool, samples), r#"{"protocol": "dmr"}"#);
+    rig.host.wait_for("both calls", 20, |f| ended(f, 2));
+    let all = events(&rig.host.frames);
+    let end = |src: u64| {
+        all.iter()
+            .find(|e| e["type"] == "dsd.call.end" && e["data"]["src"] == src)
+            .map(|e| e["data"].clone())
+            .expect("call")
+    };
+    let talker = end(1_200_001);
+    assert_eq!(talker["alias"], "N0CALL Test Radio", "{talker}");
+    assert_eq!(
+        (&talker["emergency"], &talker["priority"], &talker["cc"]),
+        (&Value::from(true), &Value::from(2), &Value::from(1))
+    );
+    let private = end(1_200_002);
+    assert_eq!(
+        (&private["encrypted"], &private["key_id"], &private["muted"]),
+        (&Value::from(true), &Value::from(7), &Value::from(true)),
+        "{private}"
+    );
+    assert!(
+        all.iter()
+            .any(|e| e["type"] == "dsd.position" && e["data"]["id"] == 1_200_001),
+        "{all:?}"
+    );
+    assert_events_match_the_manifest(&rig.host.frames);
+}
+
+#[test]
+fn the_real_tool_reports_data_and_control_signalling() {
+    let Some((tool, samples)) = real_tool("data") else {
+        return;
+    };
+    let mut rig = start(Tool::Real(&tool, samples), r#"{"protocol": "dmr"}"#);
+    let wanted = |f: &[Frame]| {
+        [
+            "dsd.site",
+            "dsd.grant",
+            "dsd.data",
+            "dsd.message",
+            "dsd.position",
+        ]
+        .iter()
+        .all(|k| kinds(f).iter().any(|seen| seen == k))
+    };
+    rig.host.wait_for("every kind of signalling", 20, wanted);
+    rig.host.drain(1500);
+    let all = events(&rig.host.frames);
+    let message = all
+        .iter()
+        .find(|e| e["type"] == "dsd.message")
+        .expect("message");
+    assert_eq!(
+        (&message["data"]["src"], &message["data"]["text"]),
+        (
+            &Value::from(1_200_001),
+            &Value::from("Hello from the synthetic repeater")
+        )
+    );
+    assert!(
+        !kinds(&rig.host.frames)
+            .iter()
+            .any(|k| k == "dsd.call.start")
+    );
+    let status = last_status(&rig.host.frames).expect("status");
+    assert_eq!(status["messages"], 1);
     assert_events_match_the_manifest(&rig.host.frames);
 }
 
@@ -614,7 +711,7 @@ fn without_audio_the_tool_gets_no_output_device_and_events_still_flow() {
     assert_eq!(audio_bytes(&rig.host.frames), 0);
     assert_eq!(
         std::fs::read_to_string(&args).expect("args"),
-        "-i - -o null -fn"
+        "-i - -o null -fn -Z"
     );
     let _ = std::fs::remove_file(&args);
     assert!(rig.stop().success());
@@ -664,6 +761,149 @@ fn a_tool_that_stops_reading_does_not_hang_the_stop() {
     );
     // 96 kB/s and more of samples fill the pipe to the tool within this.
     rig.host.drain(3000);
+    assert!(rig.stop().success());
+}
+
+// ------------------------------------------------------------------ which slot is heard
+
+/// The share of the audio (48 kHz s16le mono) that is a tone of `hz`, by the Goertzel sum over
+/// blocks of 20 ms: how many of them carry it.
+fn blocks_with(frames: &[Frame], hz: f64) -> usize {
+    let samples: Vec<f64> = frames
+        .iter()
+        .filter(|f| f.kind == FrameKind::Audio)
+        .flat_map(|f| f.payload.as_chunks::<2>().0)
+        .map(|p| f64::from(i16::from_le_bytes(*p)) / 32768.0)
+        .collect();
+    let coefficient = 2.0 * (std::f64::consts::TAU * hz / 48_000.0).cos();
+    samples
+        .as_chunks::<960>()
+        .0
+        .iter()
+        .filter(|block| {
+            let (mut a, mut b) = (0.0, 0.0);
+            for v in *block {
+                (a, b) = (v + coefficient * a - b, a);
+            }
+            let magnitude = (a * a + b * b - coefficient * a * b).max(0.0).sqrt();
+            magnitude / 480.0 > 0.1
+        })
+        .count()
+}
+
+/// Play a transcript of two calls to its end; how much of each slot's tone came out.
+fn heard(transcript: &str, config: &str) -> (usize, usize, Rig) {
+    let mut rig = start(Tool::OnPath(transcript, &[]), config);
+    rig.host.wait_for("both calls to end", 20, |f| ended(f, 2));
+    rig.host.drain(300);
+    let tones = (
+        blocks_with(&rig.host.frames, 440.0),
+        blocks_with(&rig.host.frames, 880.0),
+    );
+    (tones.0, tones.1, rig)
+}
+
+fn audio_members(frames: &[Frame]) -> Vec<Value> {
+    statuses(frames)
+        .into_iter()
+        .map(|s| s["audio"].clone())
+        .collect()
+}
+
+#[test]
+fn auto_hears_the_first_call_and_keeps_off_the_other_slot() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let (one, two, mut rig) = heard("dmr-both.log", "null");
+    // 20 steps of 40 ms; slot 2 goes on for 400 ms after slot 1, within the hang time.
+    assert!(one >= 30 && two <= 1, "slot 1: {one}, slot 2: {two}");
+    assert!(
+        audio_members(&rig.host.frames)
+            .iter()
+            .any(|a| a["mode"] == "auto" && a["slot"] == 1),
+        "{:?}",
+        audio_members(&rig.host.frames)
+    );
+    assert!(
+        statuses(&rig.host.frames)
+            .iter()
+            .any(|s| { s["now"][0]["audio"] == "heard" && s["now"][1]["audio"] == "not-selected" })
+    );
+    assert_events_match_the_manifest(&rig.host.frames);
+    assert!(rig.stop().success());
+}
+
+#[test]
+fn a_chosen_slot_or_both_are_heard() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let (one, two, _rig) = heard("dmr-both.log", r#"{"voice": {"mode": "slot", "slot": 2}}"#);
+    assert!(two >= 30 && one <= 1, "slot 1: {one}, slot 2: {two}");
+    let (one, two, _rig) = heard("dmr-both.log", r#"{"voice": {"mode": "both"}}"#);
+    assert!(one >= 30 && two >= 30, "slot 1: {one}, slot 2: {two}");
+    let (one, two, _rig) = heard(
+        "dmr-both.log",
+        r#"{"voice": {"mode": "both", "blocked": [9001]}}"#,
+    );
+    assert!(two >= 30 && one <= 1, "slot 1: {one}, slot 2: {two}");
+}
+
+#[test]
+fn an_encrypted_slot_is_withheld_while_the_other_one_plays() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let config = r#"{"voice": {"mode": "both"}}"#;
+    let (one, two, mut rig) = heard("dmr-both-encrypted.log", config);
+    assert!(one >= 30 && two <= 1, "slot 1: {one}, slot 2: {two}");
+    let ends: Vec<Value> = events(&rig.host.frames)
+        .into_iter()
+        .filter(|e| e["type"] == "dsd.call.end")
+        .collect();
+    assert_eq!(ends[1]["data"]["muted"], true, "{ends:?}");
+    assert!(rig.stop().success());
+}
+
+fn send(rig: &mut Rig, message: &str) {
+    let wire = framed::encode(FrameKind::Control, message.as_bytes()).expect("encode");
+    rig.host.stream.write_all(&wire).expect("control");
+}
+
+#[test]
+fn the_selection_changes_while_running_and_a_retune_resets() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let mut rig = start(Tool::Missing(None), "null");
+    rig.host
+        .wait_for("a status", 5, |f| last_status(f).is_some());
+    send(&mut rig, r#"{"cmd": "voice", "mode": "slot", "slot": 2}"#);
+    rig.host.wait_for("the new selection", 5, |f| {
+        last_status(f).is_some_and(|s| s["audio"]["selected_slot"] == 2)
+    });
+    drop(rig);
+
+    // A tool that stays quiet after the start of a call.
+    let mut rig = start(Tool::OnPath("dmr-both.log", &[]), "null");
+    rig.host.wait_for("a call", 20, |f| !events(f).is_empty());
+    send(&mut rig, r#"{"cmd": "tuned", "freq_hz": 439000000}"#);
+    rig.host.wait_for("the reset", 5, |f| {
+        ended(f, 1)
+            && statuses(f)
+                .iter()
+                .any(|s| s["calls"] == 0 && s["timeline"] == serde_json::json!([]))
+    });
+    let end = events(&rig.host.frames)
+        .into_iter()
+        .find(|e| e["type"] == "dsd.call.end")
+        .expect("end");
+    assert_eq!(end["data"]["reason"], "lost");
     assert!(rig.stop().success());
 }
 

@@ -1,0 +1,99 @@
+[
+  {
+    "data": {
+      "mode": "dmr",
+      "model": "tiny",
+      "net": 3,
+      "site": "1.1",
+      "summary": "tier3 net 3 site 1.1",
+      "syscode": "0010",
+      "system": "tier3"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "data": false,
+      "dst": 9001,
+      "emergency": false,
+      "group": false,
+      "lcn": 18,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200001,
+      "summary": "grant to 9001 on channel 18",
+      "ts": 1
+    },
+    "type": "dsd.grant",
+    "v": 1
+  },
+  {
+    "data": {
+      "delivery": "unconfirmed",
+      "dst": 1200002,
+      "group": false,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1200001,
+      "summary": "data 1200001 -> 1200002"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "dst": 1200002,
+      "group": false,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1200001,
+      "summary": "1200001 -> 1200002: Hello from the synthetic repeater",
+      "text": "Hello from the synthetic repeater"
+    },
+    "type": "dsd.message",
+    "v": 1
+  },
+  {
+    "data": {
+      "delivery": "unconfirmed",
+      "dst": 16777000,
+      "group": false,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200002,
+      "summary": "data 1200002 -> 16777000"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "id": 1200002,
+      "lat": 52.5163,
+      "lon": 13.3777,
+      "mode": "dmr",
+      "slot": 2,
+      "source": "lrrp",
+      "summary": "position 1200002: 52.51630, 13.37770"
+    },
+    "type": "dsd.position",
+    "v": 1
+  },
+  {
+    "data": {
+      "data": false,
+      "dst": 9001,
+      "emergency": false,
+      "group": true,
+      "lcn": 3,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200001,
+      "summary": "grant to TG 9001 on channel 3",
+      "ts": 2
+    },
+    "type": "dsd.grant",
+    "v": 1
+  }
+]

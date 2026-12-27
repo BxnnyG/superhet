@@ -6,33 +6,40 @@
 //! ```text
 //!  host (48 kHz FM discriminator audio, s16le, `samples` frames) --> dsd-fme -i -  stdin
 //!  host <-- audio (48 kHz mono) <-- resampler <-- 8 kHz decoded voice <-- dsd-fme -o -  stdout
-//!  host <-- event / status       <-- call tracker <-- log lines (sync, link control, terminators)
-//!                                                 <-- dsd-fme stderr
+//!  host <-- event / status       <-- call tracker <-- log lines (sync, link control, data,
+//!                                   + survey          trunking signalling) <-- dsd-fme stderr
 //! ```
+//!
+//! The tool writes one channel per DMR slot, and copies the only talking slot to both. `play`
+//! takes it apart again, so that one slot can be heard and an encrypted one withheld.
 //!
 //! Without the tool the plugin stays up and reports `tool.state = "missing"` in its status
 //! document (the web UI shows "needs dsd-fme" and where to read how to install it); with a tool
 //! that decodes but cannot produce audio, the events still flow.
 
 pub mod call;
+pub mod choice;
 pub mod lines;
+pub mod survey;
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use superhet_dsp::resample::Resampler;
+use superhet_plugin_protocol::framed::{CAPABILITY_TUNED, FrameKind, TUNED_COMMAND};
 
 use crate::dab::link::{self, Link};
 use crate::m17::{HEARTBEAT_EVERY, INPUT_QUEUE, TICK, feed, handle, spawn, unix_ms};
 use call::{Emit, Tracker};
+use choice::{Choice, Wish};
 use lines::{Line, Protocol};
 
 /// Name of the tool, looked up on `PATH` and in `bin/` of the plugin directory.
@@ -45,6 +52,18 @@ const EOS_GRACE: Duration = Duration::from_millis(80);
 const MAX_LOGGED_LINES: usize = 20;
 /// Last lines of the tool's output kept for the error report when it dies.
 const KEEP_LINES: usize = 6;
+/// Times and counters alone are published this often.
+const STALE_EVERY: Duration = Duration::from_secs(2);
+/// The tool logs a burst before it writes its voice, but on another pipe: give that line's
+/// thread the time to be first.
+const AUDIO_LAG: Duration = Duration::from_millis(20);
+/// Voice frames handled at once (20 ms).
+const BLOCK: usize = 160;
+/// A tuning change smaller than this is the same channel (fine tuning).
+const SAME_CARRIER_HZ: u64 = 2_000;
+/// After a retune the tool still works on samples of the old carrier; what it says this long is
+/// ignored.
+const RETUNE_HOLD_MS: u64 = 500;
 
 /// Instance configuration (`plugins/dsd/schema/config.json`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +77,10 @@ pub struct Config {
     /// Overrides the tool's frame-type switch (`-fs`, `-fn`, ...), for builds that spell it
     /// differently.
     pub frame_flag: Option<String>,
+    /// Which slot is heard at the start (the control message `voice` changes it while running).
+    pub voice: Wish,
+    /// Why the config member `voice` was not taken over (`auto` applies then).
+    pub voice_refused: Option<String>,
 }
 
 impl Default for Config {
@@ -67,6 +90,8 @@ impl Default for Config {
             audio: true,
             mute_encrypted: true,
             frame_flag: None,
+            voice: Wish::default(),
+            voice_refused: None,
         }
     }
 }
@@ -84,6 +109,14 @@ impl Config {
             };
         };
         for (key, value) in object {
+            if key == "voice" {
+                // Not worth stopping the decoder for.
+                match Wish::from_json(value) {
+                    Ok(voice) => config.voice = voice,
+                    Err(err) => config.voice_refused = Some(err),
+                }
+                continue;
+            }
             let flag = || {
                 value
                     .as_bool()
@@ -159,7 +192,8 @@ impl Config {
         ["-i", "-", "-o", output]
             .into_iter()
             .map(str::to_owned)
-            .chain([self.frame_switch()])
+            // -Z: payload lines carry the manufacturer and the vocoder error counts.
+            .chain([self.frame_switch(), "-Z".to_owned()])
             .collect()
     }
 }
@@ -240,6 +274,14 @@ fn tool_status(
 struct Shared {
     link: Arc<Link>,
     tracker: Mutex<Tracker>,
+    /// Which slot is heard. Always locked after the tracker.
+    choice: Mutex<Choice>,
+    /// Why nothing can be heard at all.
+    unavailable: Option<&'static str>,
+    /// Where the receiver is.
+    tuned_hz: Mutex<Option<u64>>,
+    /// Time (ms since `epoch`, plus one) of the last retune; 0: none.
+    retuned_at: AtomicU64,
     tool: Value,
     epoch: Instant,
     stopping: AtomicBool,
@@ -259,17 +301,100 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn choice(&self) -> std::sync::MutexGuard<'_, Choice> {
+        self.choice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Send events and, when anything changed, the new status. Called with the tracker lock held
     /// so the host sees the events in the order they happened.
     fn publish(&self, tracker: &mut Tracker, emits: &[Emit]) {
-        let dirty = tracker.take_dirty();
+        let now = self.now();
+        let selection_changed = {
+            let mut choice = self.choice();
+            for emit in emits {
+                let Some(call) = emit.data["call"].as_str() else {
+                    continue;
+                };
+                if emit.kind == "dsd.call.end" {
+                    choice.ended(call, now);
+                } else if emit.kind == "dsd.call.start" {
+                    let lane = usize::from(emit.data["slot"] == 2);
+                    choice.rename(&call::anonymous(lane), call);
+                }
+            }
+            choice.take_changed(now)
+        };
+        let dirty = tracker.take_dirty() | selection_changed;
         if emits.is_empty() && !dirty {
             return;
         }
         for emit in emits {
             let _ = self.link.event(emit.kind, &emit.data);
         }
-        let _ = self.link.status(&tracker.status(&self.tool));
+        self.publish_status(tracker);
+    }
+
+    fn publish_status(&self, tracker: &Tracker) {
+        let mut status = tracker.status(&self.tool);
+        self.choice().describe(
+            &mut status,
+            &tracker.candidates(),
+            self.unavailable,
+            self.now(),
+        );
+        let _ = self.link.status(&status);
+    }
+
+    /// The tool may still report what it heard before the last retune.
+    fn settling(&self) -> bool {
+        let at = self.retuned_at.load(Ordering::SeqCst);
+        at != 0 && self.now().saturating_sub(at - 1) < RETUNE_HOLD_MS
+    }
+
+    /// The host says the receiver is on `hz`.
+    fn retune(&self, hz: u64) {
+        let mut tracker = self.tracker();
+        let moved = {
+            let mut tuned = self
+                .tuned_hz
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let moved = tuned.is_some_and(|old| old.abs_diff(hz) >= SAME_CARRIER_HZ);
+            if moved || tuned.is_none() {
+                *tuned = Some(hz);
+            }
+            moved
+        };
+        if !moved {
+            return;
+        }
+        let now = self.now();
+        let emits = tracker.retune(now);
+        self.retuned_at.store(now + 1, Ordering::SeqCst);
+        self.publish(&mut tracker, &emits);
+        self.choice().reset();
+        self.publish_status(&tracker);
+    }
+
+    /// A control message of the host: `{"cmd": "voice", ...}` changes which slot is heard,
+    /// `{"cmd": "tuned", ...}` says where the receiver is.
+    fn control(&self, payload: &[u8]) {
+        match parse_control(payload) {
+            Ok(Control::Voice(wish)) => {
+                let tracker = self.tracker();
+                let mut choice = self.choice();
+                choice.select(wish);
+                choice.take_changed(self.now());
+                drop(choice);
+                self.publish_status(&tracker);
+            }
+            Ok(Control::Tuned(hz)) => self.retune(hz),
+            Err(err) => {
+                let _ = self.link.log(&format!("control message refused: {err}"));
+            }
+        }
     }
 
     fn stop(&self) {
@@ -298,7 +423,7 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (link, mut incoming, _hello) = match link::connect(socket) {
+    let (link, mut incoming, hello) = match link::connect_with(socket, &[CAPABILITY_TUNED]) {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("cannot reach the host at {socket}: {err}");
@@ -306,6 +431,9 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
         }
     };
     let link = Arc::new(link);
+    if let Some(err) = &config.voice_refused {
+        let _ = link.log(&format!("config.voice refused, using auto: {err}"));
+    }
     let located = locate(
         std::env::var(PATH_ENV).ok().as_deref(),
         std::env::var_os("PATH").as_deref(),
@@ -337,6 +465,10 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
     let shared = Arc::new(Shared {
         link: Arc::clone(&link),
         tracker: Mutex::new(Tracker::new(config.mute_encrypted, config.protocol)),
+        choice: Mutex::new(Choice::new(config.voice.clone())),
+        unavailable: (!config.audio).then_some("disabled"),
+        tuned_hz: Mutex::new(hello.freq_hz),
+        retuned_at: AtomicU64::new(0),
         tool,
         epoch: Instant::now(),
         stopping: AtomicBool::new(false),
@@ -345,7 +477,7 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
     });
     {
         let mut tracker = shared.tracker();
-        let _ = link.status(&tracker.status(&shared.tool));
+        shared.publish_status(&tracker);
         tracker.take_dirty();
     }
 
@@ -365,6 +497,7 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
             let mut last_beat = Instant::now();
+            let mut last_stale = Instant::now();
             while !shared.stopping.load(Ordering::SeqCst) {
                 std::thread::sleep(TICK);
                 if last_beat.elapsed() >= HEARTBEAT_EVERY {
@@ -376,6 +509,10 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
                 let mut tracker = shared.tracker();
                 let emits = tracker.tick(shared.now());
                 shared.publish(&mut tracker, &emits);
+                if last_stale.elapsed() >= STALE_EVERY && tracker.take_stale() {
+                    shared.publish_status(&tracker);
+                    last_stale = Instant::now();
+                }
             }
         });
     }
@@ -386,6 +523,7 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
 
     loop {
         match incoming.read_frame() {
+            Ok(Some(frame)) if frame.kind == FrameKind::Control => shared.control(&frame.payload),
             Ok(Some(frame)) => handle(&frame, &input),
             Ok(None) => break,
             Err(err) => {
@@ -451,12 +589,17 @@ fn idle_without_tool(
         searched.join(", ")
     ));
     let tracker = Tracker::new(config.mute_encrypted, config.protocol);
-    let status = tracker.status(&tool_status("missing", None, searched, None));
-    let _ = link.status(&status);
+    let mut choice = Choice::new(config.voice.clone());
+    let unavailable = Some("no-codec");
+    let mut document = tracker.status(&tool_status("missing", None, searched, None));
+    choice.describe(&mut document, &[], unavailable, 0);
+    let _ = link.status(&document);
+    let status = Arc::new(Mutex::new(document));
     let stopping = Arc::new(AtomicBool::new(false));
     {
         let link = Arc::clone(link);
         let stopping = Arc::clone(&stopping);
+        let status = Arc::clone(&status);
         std::thread::spawn(move || {
             let mut last_beat = Instant::now();
             let mut last_status = Instant::now();
@@ -470,7 +613,9 @@ fn idle_without_tool(
                 }
                 // A late joiner of the status document gets the state again now and then.
                 if last_status.elapsed() >= Duration::from_secs(30) {
-                    let _ = link.status(&status);
+                    if let Ok(status) = status.lock() {
+                        let _ = link.status(&status);
+                    }
                     last_status = Instant::now();
                 }
             }
@@ -480,22 +625,112 @@ fn idle_without_tool(
         let link = Arc::clone(link);
         watch_stdin(move || link.close());
     }
-    // The samples the host sends have nowhere to go.
-    while let Ok(Some(_)) = incoming.read_frame() {}
+    // The samples the host sends have nowhere to go; the selection is still kept and shown.
+    while let Ok(Some(frame)) = incoming.read_frame() {
+        if frame.kind != FrameKind::Control {
+            continue;
+        }
+        match parse_control(&frame.payload) {
+            // Nothing is received, so nothing depends on the frequency.
+            Ok(Control::Tuned(_)) => {}
+            Ok(Control::Voice(wish)) => {
+                choice.select(wish);
+                if let Ok(mut status) = status.lock() {
+                    choice.describe(&mut status, &[], unavailable, 0);
+                    let _ = link.status(&status);
+                }
+            }
+            Err(err) => {
+                let _ = link.log(&format!("control message refused: {err}"));
+            }
+        }
+    }
     stopping.store(true, Ordering::SeqCst);
     ExitCode::SUCCESS
 }
 
-/// Mixes the whole interleaved frames of `samples` down to mono and leaves a partial frame behind
-/// for the next read. The idle DMR slot is silence, so a call keeps its level.
-fn downmix(samples: &mut Vec<f32>, channels: usize) -> Vec<f32> {
-    let whole = samples.len() - samples.len() % channels;
-    let mono = samples[..whole]
-        .chunks_exact(channels)
-        .map(|frame| frame.iter().sum::<f32>().clamp(-1.0, 1.0))
-        .collect();
-    samples.drain(..whole);
-    mono
+enum Control {
+    Voice(Wish),
+    Tuned(u64),
+}
+
+/// `{"cmd": "voice", "mode": ..}` (see [`Wish::from_json`]) or `{"cmd": "tuned", "freq_hz": ..}`.
+fn parse_control(payload: &[u8]) -> Result<Control, String> {
+    let mut message: Value = serde_json::from_slice(payload).map_err(|err| err.to_string())?;
+    let object = message.as_object_mut().ok_or("not an object")?;
+    match object.remove("cmd").as_ref().and_then(Value::as_str) {
+        Some("voice") => Wish::from_json(&message).map(Control::Voice),
+        Some(TUNED_COMMAND) => message["freq_hz"]
+            .as_u64()
+            .map(Control::Tuned)
+            .ok_or_else(|| "freq_hz must be a number".to_owned()),
+        _ => Err("cmd must be \"voice\"".to_owned()),
+    }
+}
+
+/// The two channels of a block, when they differ: one per slot then. When they are the same, the
+/// tool carries one slot on both (or nothing).
+fn split(block: &[f32], channels: usize) -> Option<[Vec<f32>; 2]> {
+    let frames = block.as_chunks::<2>().0;
+    if channels != 2 || frames.iter().all(|f| f[0] == f[1]) {
+        return None;
+    }
+    Some([0, 1].map(|c| frames.iter().map(|f| f[c]).collect()))
+}
+
+/// What of a block of the tool's voice (`channels` interleaved) is to be heard, as mono; `None`
+/// when nothing of it is.
+fn play(block: &[f32], channels: usize, shared: &Shared) -> Option<Vec<f32>> {
+    let slots = split(block, channels);
+    let frames = block.len() / channels;
+    let mut tracker = shared.tracker();
+    let now = shared.now();
+    let lanes = match slots {
+        Some(_) => vec![0, 1],
+        None => {
+            let mut lanes = tracker.voiced(now);
+            // One stream is one slot's voice. While two seem to talk, the second has only just
+            // begun (or the first has ended unnoticed): it is the one talking longer.
+            if block.iter().any(|v| *v != 0.0) {
+                lanes.truncate(1);
+            }
+            lanes
+        }
+    };
+    let mut choice = shared.choice();
+    let mut mix = vec![0.0f32; frames];
+    let mut heard = false;
+    for lane in lanes {
+        let candidate = tracker.candidate(lane, now);
+        tracker.decoded(lane, frames as u64, now);
+        // A silent channel is nobody talking (or withheld by the tool itself).
+        let channel = slots.as_ref().map(|s| &s[lane]);
+        if channel.is_some_and(|c| c.iter().all(|v| *v == 0.0)) {
+            continue;
+        }
+        if !choice.offer(candidate, now) {
+            continue;
+        }
+        match channel {
+            Some(channel) => {
+                for (out, v) in mix.iter_mut().zip(channel) {
+                    *out = (*out + v).clamp(-1.0, 1.0);
+                }
+            }
+            // One stream on both channels.
+            None => {
+                for (out, frame) in mix.iter_mut().zip(block.chunks_exact(channels)) {
+                    *out = frame[0];
+                }
+            }
+        }
+        heard = true;
+    }
+    if choice.take_changed(now) {
+        drop(choice);
+        shared.publish_status(&tracker);
+    }
+    heard.then_some(mix)
 }
 
 /// Decoded voice (8 kHz s16le, `channels` interleaved) to 48 kHz s16le mono for the host.
@@ -517,18 +752,18 @@ fn voice(mut stdout: impl Read, channels: usize, shared: &Shared) {
                 None => carry = Some(low),
             }
         }
-        let input = downmix(&mut pending, channels);
-        if input.is_empty() {
-            continue;
-        }
-        let play = shared.tracker().audio(input.len() as u64, shared.now());
-        if !play {
-            // Keep the filter state in step with the stream, send nothing.
-            resampler.reset();
-            continue;
-        }
+        std::thread::sleep(AUDIO_LAG);
+        // Whole frames only; a partial one waits for the next read.
+        let whole = pending.len() - pending.len() % channels;
         output.clear();
-        resampler.process(&input, &mut output);
+        for block in pending[..whole].chunks(BLOCK * channels) {
+            match play(block, channels, shared) {
+                Some(mono) => resampler.process(&mono, &mut output),
+                // Keep the filter state in step with the stream, send nothing.
+                None => resampler.reset(),
+            }
+        }
+        pending.drain(..whole);
         let pcm: Vec<u8> = output
             .iter()
             .flat_map(|v| {
@@ -545,6 +780,19 @@ fn voice(mut stdout: impl Read, channels: usize, shared: &Shared) {
         shared.tool_died.store(true, Ordering::SeqCst);
         shared.stop();
     }
+}
+
+/// A line that is not for the host's log: frame dumps (which carry what stations sent) and
+/// anything with key material.
+fn private(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("ambe ")
+        || lower.starts_with("sb:")
+        || lower.contains("payload")
+        || lower.contains("key")
+        || lower
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || " []".contains(c))
 }
 
 /// The tool's log: link control starts calls, terminators and silence end them.
@@ -565,21 +813,23 @@ fn watch_stderr(stderr: impl Read, shared: &Shared) {
             if part.is_empty() {
                 continue;
             }
-            if let Ok(mut recent) = shared.recent.lock() {
+            if !private(&part)
+                && let Ok(mut recent) = shared.recent.lock()
+            {
                 if recent.len() == KEEP_LINES {
                     recent.pop_front();
                 }
                 recent.push_back(part.clone());
             }
             match lines::parse_line(&part) {
-                Some(line @ Line::End { .. }) => {
-                    // The last frame's audio may still be on its way on the other pipe.
-                    std::thread::sleep(EOS_GRACE);
-                    let mut tracker = shared.tracker();
-                    let emits = tracker.line(line, shared.now(), unix_ms());
-                    shared.publish(&mut tracker, &emits);
-                }
+                Some(_) if shared.settling() => {}
                 Some(line) => {
+                    // The last frame's audio may still be on its way on the other pipe.
+                    if matches!(line, Line::End { .. })
+                        || matches!(line, Line::Sync(s) if s.terminator)
+                    {
+                        std::thread::sleep(EOS_GRACE);
+                    }
                     let mut tracker = shared.tracker();
                     let emits = tracker.line(line, shared.now(), unix_ms());
                     shared.publish(&mut tracker, &emits);
@@ -587,7 +837,7 @@ fn watch_stderr(stderr: impl Read, shared: &Shared) {
                 None => {
                     // Mention what the parser skipped, a few lines only: it helps to tell a
                     // tool whose log looks different from one that is merely quiet.
-                    if logged < MAX_LOGGED_LINES && !part.starts_with("Sync:") {
+                    if logged < MAX_LOGGED_LINES && !part.starts_with("Sync:") && !private(&part) {
                         logged += 1;
                         let _ = shared.link.log(&part);
                     }
@@ -606,7 +856,7 @@ mod tests {
     fn defaults_detect_the_protocol_and_play_clear_audio() {
         let config = Config::from_json(&Value::Null).expect("null is fine");
         assert_eq!(config, Config::default());
-        assert_eq!(config.args(), ["-i", "-", "-o", "-", "-fa"]);
+        assert_eq!(config.args(), ["-i", "-", "-o", "-", "-fa", "-Z"]);
         assert_eq!(config.output_channels(), 2);
         assert!(config.mute_encrypted);
     }
@@ -624,13 +874,13 @@ mod tests {
         }
         let config =
             Config::from_json(&json!({"protocol": "dmr", "frame_flag": "-fr"})).expect("valid");
-        assert_eq!(config.args().last().map(String::as_str), Some("-fr"));
+        assert_eq!(config.args().get(4).map(String::as_str), Some("-fr"));
     }
 
     #[test]
     fn without_audio_the_tool_gets_no_output_device() {
         let config = Config::from_json(&json!({"audio": false})).expect("valid");
-        assert_eq!(config.args(), ["-i", "-", "-o", "null", "-fa"]);
+        assert_eq!(config.args(), ["-i", "-", "-o", "null", "-fa", "-Z"]);
     }
 
     #[test]
@@ -675,14 +925,12 @@ mod tests {
     }
 
     #[test]
-    fn stereo_voice_is_mixed_to_mono_across_reads() {
-        let mut pending = vec![0.25, 0.0, 0.5];
-        assert_eq!(downmix(&mut pending, 2), vec![0.25]);
-        assert_eq!(pending, vec![0.5]);
-        pending.push(0.25);
-        assert_eq!(downmix(&mut pending, 2), vec![0.75]);
-        assert!(pending.is_empty());
-        let mut mono = vec![0.5, -0.5];
-        assert_eq!(downmix(&mut mono, 1), vec![0.5, -0.5]);
+    fn two_equal_channels_are_one_slot_and_different_ones_are_two() {
+        assert_eq!(split(&[0.5, 0.5, 0.25, 0.25], 2), None);
+        assert_eq!(
+            split(&[0.5, 0.0, 0.25, 0.125], 2),
+            Some([vec![0.5, 0.25], vec![0.0, 0.125]])
+        );
+        assert_eq!(split(&[0.5, 0.25], 1), None);
     }
 }
