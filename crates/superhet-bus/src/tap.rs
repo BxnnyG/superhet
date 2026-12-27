@@ -21,6 +21,9 @@ pub const VERSION: u32 = 1;
 pub const LEASE_TTL: Duration = Duration::from_secs(15);
 /// The host refreshes its leases this often.
 pub const LEASE_REFRESH: Duration = Duration::from_secs(4);
+/// Message header of `audio` and `iq` tap chunks: the frequency (Hz) the VFO was on when it
+/// demodulated them.
+pub const TUNED_HEADER: &str = "Sh-Tuned-Hz";
 /// Most taps per device.
 pub const MAX_TAPS: usize = 16;
 /// Lowest accepted tap sample rate (Hz).

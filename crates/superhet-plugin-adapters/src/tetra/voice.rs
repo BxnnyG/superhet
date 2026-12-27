@@ -157,6 +157,12 @@ impl Selector {
         &self.selection
     }
 
+    /// The receiver was moved: nothing is waited for.
+    pub fn reset(&mut self) {
+        self.current = None;
+        self.fresh.clear();
+    }
+
     /// Change the selection. The call being heard stays when the new selection allows it;
     /// otherwise the choice is made anew at the next block.
     pub fn select(&mut self, selection: Selection) {

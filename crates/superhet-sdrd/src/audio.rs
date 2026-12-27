@@ -324,7 +324,9 @@ impl Slot {
     }
 
     /// Convert the block just processed for every tap.
-    fn feed_taps(&mut self, sink: &mut dyn FnMut(&str, Vec<u8>)) {
+    fn feed_taps(&mut self, out: &mut crate::tap::TapSinkFn) {
+        let tuned_hz = self.vfo.freq_hz;
+        let sink: &mut dyn FnMut(&str, Vec<u8>) = &mut |id, bytes| out(id, Some(tuned_hz), bytes);
         let Some(channel) = self.channel.as_ref() else {
             return;
         };
@@ -767,7 +769,14 @@ fn run(
                 if tap.open.rate == block.sample_rate
                     && tap.open.center_hz.is_none_or(|c| c == block.center_hz)
                 {
-                    tap.push_iq(&block.samples, f64::from(block.sample_rate), &mut *out.sink);
+                    let sink = &mut out.sink;
+                    tap.push_iq(
+                        &block.samples,
+                        f64::from(block.sample_rate),
+                        &mut |id, b| {
+                            sink(id, None, b);
+                        },
+                    );
                 }
             }
         }
@@ -963,7 +972,10 @@ mod tests {
         let (tx, rx) = channel::<(String, Vec<u8>)>();
         let output = TapOutput {
             shared: Arc::clone(&table),
-            sink: Box::new(move |id, bytes| {
+            sink: Box::new(move |id, tuned_hz, bytes| {
+                // VFO taps say where their VFO is.
+                assert!(tuned_hz.is_none_or(|hz| hz.abs_diff(CENTER) <= 1_000_000));
+                assert_eq!(tuned_hz.is_none(), id == "w", "{id}");
                 let _ = tx.send((id.to_owned(), bytes));
             }),
         };

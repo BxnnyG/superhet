@@ -203,7 +203,7 @@ ends the session.
 |---|---|---|
 | 1 `hello` | both | JSON: `HostHello` (host to plugin: protocol, ids, device, freq, config) then `PluginHello` (protocol, capabilities) |
 | 2 `samples` | host to plugin | `u64 seq | u64 timestamp_ns | u32 tuning_epoch` + raw samples |
-| 3 `control` | host to plugin | JSON (config change, flush) |
+| 3 `control` | host to plugin | JSON (messages of the control API; `tuned`, below) |
 | 4 `event` | plugin to host | JSON event, same rules as a simple-transport line |
 | 5 `audio` | plugin to host | PCM s16le interleaved at `output.audio` |
 | 6 `voice_frame` | plugin to host | `u8 codec_len | codec | u64 call_id | u64 timestamp_ns` + codec bytes |
@@ -225,7 +225,7 @@ Session (ADR-0016):
   host closes it (and the socket) to ask the plugin to end, so the plugin should exit on either.
 - Input arrives in `samples` frames, never on `stdin`. `seq` counts frames from 0 and jumps over
   chunks the host had to drop (`input_dropped`), so a plugin sees losses; `tuning_epoch` counts the
-  retunes the plugin requested (`tune`). Input starts after the hello, so nothing is dropped while
+  retunes the plugin requested (`tune`) and those of the VFO the input comes from. Input starts after the hello, so nothing is dropped while
   the plugin starts.
 - Every frame from the plugin counts as activity for the watchdog (`heartbeat_timeout_s`, default 15 s
   for framed plugins); the host sends a `heartbeat` every 5 s. A closed socket, a malformed frame or
@@ -238,6 +238,9 @@ Session (ADR-0016):
   (`ctl.claim.acquire` with the new centre, which the daemon applies for the holder), updates
   `InstanceInfo.freq_hz` and stores it, so a host restart brings the instance back on that frequency.
   Anything else is logged and ignored.
+- `tuned` (ADR-0042): a plugin whose hello lists the capability `tuned` gets `control`
+  `{"cmd":"tuned","freq_hz":N}` before the first samples from a VFO frequency (the first one
+  included). Only the host sends it; the control API refuses that `cmd`.
 - `status` and `media` are cleared when the session ends.
 
 ## Lifecycle and supervision

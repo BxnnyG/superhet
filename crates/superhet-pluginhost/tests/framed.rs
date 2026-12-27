@@ -14,7 +14,7 @@ use superhet_plugin_protocol::ctl::{InstanceInfo, InstanceState, audio_vfo_of};
 use superhet_plugin_protocol::event::HostEvent;
 use superhet_pluginhost::outputs::{AudioOut, AudioSpec, Outputs};
 use superhet_pluginhost::supervisor::{
-    Attachment, EventSink, InputHealth, InputRequest, Inputs, Policy, StartError, StartSpec,
+    Attachment, Chunk, EventSink, InputHealth, InputRequest, Inputs, Policy, StartError, StartSpec,
     Supervisor,
 };
 use tokio::sync::{mpsc, watch};
@@ -140,7 +140,7 @@ impl Inputs for StreamInputs {
         let feeder = tx.clone();
         let task = tokio::spawn(async move {
             loop {
-                if feeder.send(vec![0x7f; BLOCK]).await.is_err() {
+                if feeder.send(vec![0x7f; BLOCK].into()).await.is_err() {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -499,4 +499,81 @@ async fn the_control_api_serves_status_media_and_control() {
         assert_eq!(reply["code"], "not_found", "{cmd}: {reply}");
     }
     rig.supervisor.shutdown().await;
+}
+
+/// Sends a chunk from each of these VFO frequencies in turn.
+struct TunedInputs(Vec<u64>);
+
+impl Inputs for TunedInputs {
+    fn attach(&self, _request: &InputRequest, _health: InputHealth) -> Option<Attachment> {
+        let (tx, rx) = mpsc::channel(16);
+        for hz in &self.0 {
+            tx.try_send(Chunk {
+                tuned_hz: Some(*hz),
+                bytes: vec![0x7f; BLOCK],
+            })
+            .expect("queue");
+        }
+        Some(Attachment {
+            retune: None,
+            chunks: rx,
+            guard: Box::new(tx),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_retune_of_the_receiver_is_counted_and_told_to_a_plugin_that_asks() {
+    const HERE: u64 = 178_352_000;
+    const THERE: u64 = 180_064_000;
+    for (capabilities, expected) in [
+        (
+            json!(["tuned"]),
+            json!([
+                {"cmd": "tuned", "freq_hz": HERE}, 0, 0,
+                {"cmd": "tuned", "freq_hz": THERE}, 1
+            ]),
+        ),
+        (json!([]), json!([0, 0, 1])),
+    ] {
+        let dir = TempDir::new();
+        let supervisor = Supervisor::with_io(
+            Policy::default(),
+            Arc::new(Collect::default()),
+            Arc::new(TunedInputs(vec![HERE, HERE, THERE])),
+            Arc::new(RecordedAudio::default()),
+        );
+        let info = supervisor
+            .start(
+                fake_plugin(&dir),
+                spec(json!({"capabilities": capabilities})),
+            )
+            .expect("start");
+        // The plugin reports with its 1st and 6th block and with every `tuned` notice.
+        wait_until("the instance", || {
+            supervisor
+                .status(&info.id)
+                .is_some_and(|s| !s.status.is_null())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        supervisor
+            .control(&info.id, &json!({"echo": 1}))
+            .expect("echo");
+        wait_until("the echo", || {
+            supervisor
+                .status(&info.id)
+                .is_some_and(|s| s.status["echo"] == 1)
+        })
+        .await;
+        let status = supervisor.status(&info.id).expect("status").status;
+        assert_eq!(status["heard"], expected);
+        assert!(
+            supervisor
+                .control(&info.id, &json!({"cmd": "tuned", "freq_hz": 1}))
+                .is_err(),
+            "only the host says where the receiver is"
+        );
+        supervisor.shutdown().await;
+    }
 }

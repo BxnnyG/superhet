@@ -102,13 +102,16 @@ mobility PDU.
   last read, and the gap stays a gap. A talker change starts a new segment; details learnt later
   about the same call are filled into the running one.
 - A call is in a slot only when the cell **allocated** it that slot on this carrier (a channel
-  allocation naming the call's usage marker or called party). "This carrier" is the frequency the
-  decoder was started on (`freq_hz`), within 12.5 kHz; it may be the main carrier or a traffic
-  carrier. When it is not known (started through the API without `freq_hz`), or after the cell
-  changed (the receiver was moved), **no call is put into a slot** and the slot selection hears
-  nothing (`slot-unknown`); restart the decoder. A receiver moved to another carrier of the same
-  cell without a restart is not noticed: restart the decoder after retuning. An allocation of a
-  slot takes it away from every other call. `tetra-rx` does not report the usage
+  allocation naming the call's usage marker or called party). "This carrier" is where the receiver
+  is, within 12.5 kHz; it may be the main carrier or a traffic carrier. The plugin host says where
+  that is, also after every retune of the VFO (`tuned`, `docs/plugin-contract.md`). An allocation
+  of a slot takes it away from every other call.
+- **Retuning** by half a carrier spacing or more (counted from where the history began): the calls
+  end (`lost`), timeline, slot readings and allocations are dropped, and reports of `tetra-rx` are
+  ignored for 500 ms while it works off the old samples. No restart is needed; calls on the new
+  carrier are attributed from their first allocation. With a device daemon that does not report the
+  frequency, the start `freq_hz` applies until the cell changes, after which no call is put into a
+  slot. `tetra-rx` does not report the usage
   marker per timeslot, so a call whose allocation was not received (late entry) is in no segment:
   the slot shows `traffic` without a call.
 - The timeline is dropped when the cell changes. Calls still open then end with reason `lost`.

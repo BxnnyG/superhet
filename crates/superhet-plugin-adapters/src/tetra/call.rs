@@ -265,6 +265,10 @@ pub struct Tracker {
     clock: Option<u64>,
     /// The frequency received; allocations on this carrier are what our timeslots carry.
     tuned_hz: Option<u64>,
+    /// Where the history began; a move of half a carrier spacing from here is another carrier.
+    anchor_hz: Option<u64>,
+    /// The host reports every retune, so nothing has to be concluded from the cell.
+    live_tuned: bool,
 }
 
 impl Tracker {
@@ -289,13 +293,41 @@ impl Tracker {
             timeline: Timeline::default(),
             clock: None,
             tuned_hz: None,
+            anchor_hz: None,
+            live_tuned: false,
         }
     }
 
-    /// The receiver is tuned to `hz`. Until then, and after the cell changed (the receiver was
-    /// moved), no call is put into a timeslot.
+    /// The frequency the instance was started on. Without one no call is put into a timeslot.
+    /// Unless the host reports retunes (`retune`), it is forgotten when the cell changes.
     pub fn set_tuned(&mut self, hz: Option<u64>) {
         self.tuned_hz = hz;
+        self.anchor_hz = hz;
+    }
+
+    /// The host says where the receiver is now. When that is another carrier, everything read
+    /// from the old one goes: its calls end, the timeline, slot readings and allocations are
+    /// dropped. Returns the events then.
+    pub fn retune(&mut self, hz: u64, now: u64) -> Option<Vec<Emit>> {
+        self.live_tuned = true;
+        self.tuned_hz = Some(hz);
+        self.dirty = true;
+        let Some(anchor) = self.anchor_hz else {
+            self.anchor_hz = Some(hz);
+            return None;
+        };
+        if anchor.abs_diff(hz) < CARRIER_TOLERANCE_HZ {
+            return None;
+        }
+        self.anchor_hz = Some(hz);
+        let mut out = Vec::new();
+        while !self.active.is_empty() {
+            out.extend(self.end_at(0, "lost", None, now));
+        }
+        self.pending.clear();
+        self.timeline.clear();
+        self.survey.retuned();
+        Some(out)
     }
 
     /// Feed one parsed datagram. `now` is monotonic ms, `unix_ms` the wall clock. Voice goes
@@ -1101,7 +1133,9 @@ impl Tracker {
             }
             self.pending.clear();
             self.timeline.clear();
-            self.tuned_hz = None;
+            if !self.live_tuned {
+                self.tuned_hz = None;
+            }
             self.survey.new_cell(new_network);
             self.load = None;
             // In sync since this cell was first heard.
@@ -1972,5 +2006,68 @@ mod tests {
                 _ => assert_eq!(last, expected),
             }
         }
+    }
+
+    /// Main carriers of the cell and of a neighbour, and a traffic carrier of the cell.
+    const NEIGHBOUR_HZ: u64 = 392_062_500;
+    const TRAFFIC_HZ: u64 = 392_037_500;
+
+    fn allocation_on(hz: u64, dst: u32, usage: u32, slot: u8) -> String {
+        allocation(dst, usage, slot).replace("392012500", &hz.to_string())
+    }
+
+    /// A call on slot 2 of the carrier `from`, in a tracker that was started on `start`.
+    fn on_a_call(start: Option<u64>, from: u64) -> Tracker {
+        let mut t = Tracker::new(true);
+        t.set_tuned(start);
+        assert!(t.retune(from, 800).is_none());
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, &allocation_on(from, 9001, 5, 2), 1100);
+        traffic(&mut t, 2, 1200);
+        assert_eq!(t.candidates()[0].slots, [2]);
+        assert!(timeline(&t).iter().any(|s| s["dst"] == 9001));
+        t
+    }
+
+    #[test]
+    fn a_retune_drops_the_old_carrier_and_attributes_the_new_one_at_once() {
+        let neighbour = NETINFO
+            .replace("LA:1", "LA:2")
+            .replace("DLF:392012500", "DLF:392062500");
+        for (from, to, netinfo) in [
+            // Main carrier to a neighbour's, to a traffic carrier of the cell, and back.
+            (TUNED, NEIGHBOUR_HZ, Some(neighbour.as_str())),
+            (TUNED, TRAFFIC_HZ, None),
+            (TRAFFIC_HZ, TUNED, None),
+        ] {
+            let mut t = on_a_call(Some(from), from);
+            let out = t.retune(to, 2000).expect("another carrier");
+            assert_eq!(out[0].kind, "tetra.call.end");
+            assert_eq!(out[0].data["reason"], "lost");
+            assert!(timeline(&t).is_empty());
+            assert!(t.candidates().is_empty());
+            assert_eq!(status(&t)["slots"], json!([]));
+            assert_eq!(status(&t)["channels"], json!([]));
+            if let Some(netinfo) = netinfo {
+                feed(&mut t, netinfo, 2100);
+            }
+            // The cell changing does not forget what the host said.
+            feed(&mut t, &SETUP.replace("CID:77", "CID:90"), 2200);
+            console(&mut t, &allocation_on(from, 9001, 5, 3), 2300);
+            assert!(t.candidates()[0].slots.is_empty(), "the old carrier's");
+            console(&mut t, &allocation_on(to, 9001, 5, 4), 2400);
+            assert_eq!(t.candidates()[0].slots, [4]);
+        }
+    }
+
+    #[test]
+    fn a_start_without_a_frequency_learns_it_from_the_host_and_fine_tuning_keeps_all() {
+        let mut t = on_a_call(None, TUNED);
+        assert!(t.retune(TUNED + 2_000, 2000).is_none());
+        assert_eq!(t.candidates()[0].slots, [2]);
+        // Small steps add up to another carrier.
+        assert!(t.retune(TUNED + 12_000, 2100).is_none());
+        assert!(t.retune(TUNED + 13_000, 2200).is_some());
     }
 }
