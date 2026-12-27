@@ -12,8 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use superhet_plugin_adapters::tetra::call::{Emit, Tracker, Voice};
+use superhet_plugin_adapters::tetra::call::{Emit, Tracker};
 use superhet_plugin_adapters::tetra::tetmon::{Console, Message, parse_datagram};
+use superhet_plugin_adapters::tetra::voice::Selector;
 use superhet_plugin_protocol::{ConfigValidator, Package};
 
 const START_UNIX_MS: u64 = 1_700_000_000_000;
@@ -22,11 +23,16 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tetra/transcripts")
 }
 
+/// The frequency the transcripts are received on.
+const TUNED_HZ: u64 = 392_012_500;
+
 /// Play a transcript: 100 ms per line, 500 ms per `---`, then thirty seconds of silence. Voice is
-/// played (not withheld) when the tracker says so; the tracker gets the codec's view too.
+/// played when the selection says so, as in the adapter.
 fn replay(name: &str, mute_encrypted: bool) -> Vec<Value> {
     let text = std::fs::read_to_string(dir().join(name)).expect("transcript");
     let mut tracker = Tracker::new(mute_encrypted);
+    tracker.set_tuned(Some(TUNED_HZ));
+    let mut selector = Selector::default();
     let schema = ConfigValidator::new(
         &serde_json::from_str(include_str!("../../../plugins/tetra/schema/status.json"))
             .expect("status schema json"),
@@ -35,8 +41,11 @@ fn replay(name: &str, mute_encrypted: bool) -> Vec<Value> {
     let mut events = Vec::new();
     let mut now = 1000u64;
     let mut console_reader = Console::default();
-    let mut push = |emits: Vec<Emit>| {
+    let mut push = |selector: &mut Selector, emits: Vec<Emit>, now: u64| {
         for emit in emits {
+            if emit.kind == "tetra.call.end" {
+                selector.ended(emit.data["call"].as_str().expect("call id"), now);
+            }
             events.push(json!({"v": 1, "type": emit.kind, "data": emit.data}));
         }
     };
@@ -46,31 +55,42 @@ fn replay(name: &str, mute_encrypted: bool) -> Vec<Value> {
         }
         if line.trim() == "---" {
             now += 500;
-            push(tracker.tick(now));
+            push(&mut selector, tracker.tick(now), now);
             continue;
         }
         now += 100;
         if let Some(console) = line.strip_prefix("console:") {
             for line in console_reader.line(console.trim()) {
-                push(tracker.console(line, now, START_UNIX_MS + now));
+                push(
+                    &mut selector,
+                    tracker.console(line, now, START_UNIX_MS + now),
+                    now,
+                );
             }
         } else if let Some(usage) = line.strip_prefix("TRA ") {
             let usage: u32 = usage.trim().parse().expect("usage marker");
-            let (action, emits) = tracker.voice(usage, now, START_UNIX_MS + now);
-            if action == Voice::Play {
+            let (_, emits) = tracker.voice(usage, now, START_UNIX_MS + now);
+            if tracker
+                .candidate(usage)
+                .is_some_and(|call| selector.offer(call, now))
+            {
                 tracker.played(usage);
             }
-            push(emits);
+            push(&mut selector, emits, now);
         } else if let Some(message) = parse_datagram(line.as_bytes()) {
             assert!(!matches!(message, Message::Voice { .. }));
-            push(tracker.message(message, now, START_UNIX_MS + now));
+            push(
+                &mut selector,
+                tracker.message(message, now, START_UNIX_MS + now),
+                now,
+            );
         }
     }
     let status = tracker.status(&json!({}), &json!({}), Some(100));
     schema
         .check(&status)
         .unwrap_or_else(|issue| panic!("{name}: {issue:?}\n{status}"));
-    push(tracker.tick(now + 30_000));
+    push(&mut selector, tracker.tick(now + 30_000), now + 30_000);
     events
 }
 

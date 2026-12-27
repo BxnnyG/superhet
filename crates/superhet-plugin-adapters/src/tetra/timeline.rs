@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 pub const KEEP_MS: u64 = 120_000;
 /// Segments kept, open ones included.
 pub const MAX_SEGMENTS: usize = 200;
+/// A wall clock this far behind what was seen has been set back.
+const STEP_MS: u64 = 2_000;
 
 /// The call in a segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,12 +64,33 @@ struct Segment {
 pub struct Timeline {
     open: Vec<(usize, Segment)>,
     done: VecDeque<Segment>,
+    /// The latest time seen.
+    latest: u64,
 }
 
 impl Timeline {
+    /// The time is `now`. A clock that was set back takes the history with it, so that no segment
+    /// overlaps another or lies in the future. Returns the time to use.
+    pub fn advance(&mut self, now: u64) -> u64 {
+        if now.saturating_add(STEP_MS) < self.latest {
+            let back = self.latest - now;
+            let open = self.open.iter_mut().map(|(_, s)| s);
+            for segment in self.done.iter_mut().chain(open) {
+                segment.from = segment.from.saturating_sub(back);
+                segment.to = segment.to.map(|to| to.saturating_sub(back));
+                segment.seen = segment.seen.saturating_sub(back);
+            }
+            self.latest = now;
+        }
+        self.latest = self.latest.max(now);
+        self.latest
+    }
+
     /// Lane `lane` carries `content`, confirmed at `seen`; a change took effect at `now`.
     /// True when the timeline changed.
     pub fn set(&mut self, lane: usize, content: Content, seen: u64, now: u64) -> bool {
+        let now = self.advance(now);
+        let seen = seen.min(now);
         if let Some((_, segment)) = self.open.iter_mut().find(|(l, _)| *l == lane) {
             if segment.content.completed_by(&content) {
                 segment.seen = segment.seen.max(seen);
@@ -95,7 +118,7 @@ impl Timeline {
             return false;
         };
         let (_, mut segment) = self.open.remove(i);
-        segment.to = Some(to.max(segment.from));
+        segment.to = Some(to.min(self.latest).max(segment.from));
         if self.done.len() >= MAX_SEGMENTS - 4 {
             self.done.pop_front();
         }
@@ -197,6 +220,28 @@ mod tests {
         );
         assert_eq!(d[0]["talker"], 1);
         assert_eq!(d[1]["to_unix_ms"], 40);
+    }
+
+    #[test]
+    fn a_clock_set_back_leaves_no_overlap_and_nothing_in_the_future() {
+        let mut t = Timeline::default();
+        t.set(0, traffic(Some(("a", None))), 100_000, 100_000);
+        t.set(0, traffic(Some(("b", None))), 110_000, 110_000);
+        // An hour is not needed: 50 s back.
+        t.set(0, traffic(Some(("c", None))), 60_000, 60_000);
+        let d = t.describe();
+        let times: Vec<_> = d
+            .iter()
+            .map(|s| (s["from_unix_ms"].as_u64(), s["to_unix_ms"].as_u64()))
+            .collect();
+        assert_eq!(
+            times,
+            [
+                (Some(50_000), Some(60_000)),
+                (Some(60_000), Some(60_000)),
+                (Some(60_000), None)
+            ]
+        );
     }
 
     #[test]

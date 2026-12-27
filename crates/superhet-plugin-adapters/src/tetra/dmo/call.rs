@@ -786,6 +786,7 @@ impl Tracker {
         } else {
             now
         };
+        self.timeline.advance(self.clock + now);
         self.timeline
             .close(usize::from(call.channel_b), self.clock + until);
         let mut data = call.describe();

@@ -92,6 +92,8 @@ pub struct Config {
     pub invert: bool,
     /// Which call is heard at the start (the control message `voice` changes it while running).
     pub voice: Selection,
+    /// Why the config member `voice` was not taken over (`auto` applies then).
+    pub voice_refused: Option<String>,
 }
 
 impl Default for Config {
@@ -102,6 +104,7 @@ impl Default for Config {
             mute_encrypted: true,
             invert: false,
             voice: Selection::default(),
+            voice_refused: None,
         }
     }
 }
@@ -129,7 +132,11 @@ impl Config {
                 continue;
             }
             if key == "voice" {
-                config.voice = Selection::from_json(value)?;
+                // Not worth stopping the decoder for.
+                match Selection::from_json(value) {
+                    Ok(voice) => config.voice = voice,
+                    Err(err) => config.voice_refused = Some(err),
+                }
                 continue;
             }
             let flag = value
@@ -335,11 +342,7 @@ impl Shared {
         if let Some(timeline) = status.get_mut("timeline").and_then(Value::as_array_mut) {
             newest(timeline, timeline::MAX_SEGMENTS);
         }
-        let unavailable = match status["codec"]["state"].as_str() {
-            Some("ready") => None,
-            Some("disabled") => Some("disabled"),
-            _ => Some("no-codec"),
-        };
+        let unavailable = unavailable(&status["codec"]);
         self.selector()
             .describe(&mut status, &calls, unavailable, self.now());
         status
@@ -441,7 +444,7 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (link, mut incoming, _hello) = match link::connect(socket) {
+    let (link, mut incoming, hello) = match link::connect(socket) {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("cannot reach the host at {socket}: {err}");
@@ -449,6 +452,9 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
         }
     };
     let link = Arc::new(link);
+    if let Some(err) = &config.voice_refused {
+        let _ = link.log(&format!("config.voice refused, using auto: {err}"));
+    }
     let codec_dir = std::env::var(CODEC_DIR_ENV).ok();
     let codec_state = if config.audio {
         match locate_codec(codec_dir.as_deref()) {
@@ -496,7 +502,11 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     };
     let shared = Arc::new(Shared {
         link: Arc::clone(&link),
-        tracker: Mutex::new(Tracker::new(config.mute_encrypted)),
+        tracker: Mutex::new({
+            let mut tracker = Tracker::new(config.mute_encrypted);
+            tracker.set_tuned(hello.freq_hz);
+            tracker
+        }),
         dmo: (config.mode != Mode::Tmo)
             .then(|| Mutex::new(dmo::Receiver::new(config.mute_encrypted))),
         dmo_synced_at: AtomicU64::new(0),
@@ -859,6 +869,15 @@ fn parse_control(payload: &[u8]) -> Result<Selection, String> {
     }
 }
 
+/// Why the codec cannot be given anything at all.
+fn unavailable(codec: &Value) -> Option<&'static str> {
+    match codec["state"].as_str() {
+        Some("ready") => None,
+        Some("disabled") => Some("disabled"),
+        _ => Some("no-codec"),
+    }
+}
+
 /// Keep the `max` segments that started last.
 fn newest(timeline: &mut Vec<Value>, max: usize) {
     if timeline.len() > max {
@@ -1023,11 +1042,16 @@ fn idle_without_tool(
 ) -> ExitCode {
     report_missing_tool(link, searched);
     let tracker = Tracker::new(config.mute_encrypted);
-    let status = tracker.status(&tool_status("missing", None, searched, None), codec, None);
-    let _ = link.status(&status);
+    let mut selector = Selector::new(config.voice.clone());
+    let unavailable = unavailable(codec);
+    let mut document = tracker.status(&tool_status("missing", None, searched, None), codec, None);
+    selector.describe(&mut document, &[], unavailable, 0);
+    let _ = link.status(&document);
+    let status = Arc::new(Mutex::new(document));
     let stopping = Arc::new(AtomicBool::new(false));
     {
         let link = Arc::clone(link);
+        let status = Arc::clone(&status);
         let stopping = Arc::clone(&stopping);
         std::thread::spawn(move || {
             let mut last_beat = Instant::now();
@@ -1041,7 +1065,9 @@ fn idle_without_tool(
                     last_beat = Instant::now();
                 }
                 if last_status.elapsed() >= Duration::from_secs(30) {
-                    let _ = link.status(&status);
+                    if let Ok(status) = status.lock() {
+                        let _ = link.status(&status);
+                    }
                     last_status = Instant::now();
                 }
             }
@@ -1051,8 +1077,24 @@ fn idle_without_tool(
         let link = Arc::clone(link);
         crate::dsd::watch_stdin(move || link.close());
     }
-    // The samples the host sends have nowhere to go.
-    while let Ok(Some(_)) = incoming.read_frame() {}
+    // The samples the host sends have nowhere to go; the selection is still kept and shown.
+    while let Ok(Some(frame)) = incoming.read_frame() {
+        if frame.kind != FrameKind::Control {
+            continue;
+        }
+        match parse_control(&frame.payload) {
+            Ok(selection) => {
+                selector.select(selection);
+                if let Ok(mut status) = status.lock() {
+                    selector.describe(&mut status, &[], unavailable, 0);
+                    let _ = link.status(&status);
+                }
+            }
+            Err(err) => {
+                let _ = link.log(&format!("control message refused: {err}"));
+            }
+        }
+    }
     stopping.store(true, Ordering::SeqCst);
     ExitCode::SUCCESS
 }
@@ -1087,6 +1129,42 @@ mod tests {
             json!([1]),
         ] {
             assert!(Config::from_json(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bad_voice_key_falls_back_to_auto() {
+        let config =
+            Config::from_json(&json!({"audio": false, "voice": {"mode": "slot"}})).expect("valid");
+        assert!(!config.audio && config.voice_refused.is_some());
+        assert_eq!(config.voice, Selection::default());
+    }
+
+    #[test]
+    fn the_config_schema_and_the_parser_agree_on_voice() {
+        let schema =
+            serde_json::from_str(include_str!("../../../../plugins/tetra/schema/config.json"))
+                .expect("schema json");
+        let schema = superhet_plugin_protocol::ConfigValidator::new(&schema).expect("schema");
+        for voice in [
+            json!({"mode": "auto"}),
+            json!({"mode": "slot", "slot": 2}),
+            json!({"mode": "slot", "slot": 2.0}),
+            json!({"mode": "ssi", "ssi": 9001.0, "blocked": [1.0], "preferred": []}),
+            json!({"mode": "slot"}),
+            json!({"mode": "ssi"}),
+            json!({"mode": "auto", "slot": 1}),
+            json!({"mode": "auto", "ssi": 1}),
+            json!({"mode": "slot", "slot": 1, "ssi": 1}),
+            json!({"mode": "slot", "slot": 5}),
+            json!({"mode": "slot", "slot": 1.5}),
+            json!({"slot": 1}),
+        ] {
+            assert_eq!(
+                schema.check(&json!({ "voice": voice })).is_ok(),
+                Selection::from_json(&voice).is_ok(),
+                "{voice}"
+            );
         }
     }
 

@@ -40,10 +40,18 @@ impl Selection {
     /// An unknown member, a missing or out of range value, or too long a list.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         let object = value.as_object().ok_or("voice must be an object")?;
+        // JSON Schema calls 2.0 an integer, so it is one here.
+        let integer = |v: &Value| {
+            v.as_u64().or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.fract() == 0.0 && (0.0..=MAX_SSI as f64).contains(f))
+                    .map(|f| f as u64)
+            })
+        };
         let number = |key: &str, max: u64| {
             object
                 .get(key)
-                .and_then(Value::as_u64)
+                .and_then(integer)
                 .filter(|v| (1..=max).contains(v))
                 .ok_or_else(|| format!("voice.{key} must be a number from 1 to {max}"))
         };
@@ -55,7 +63,7 @@ impl Selection {
                 .and_then(|a| {
                     a.iter()
                         .map(|v| {
-                            v.as_u64()
+                            integer(v)
                                 .filter(|v| (1..=MAX_SSI).contains(v))
                                 .and_then(|v| u32::try_from(v).ok())
                         })
@@ -110,9 +118,16 @@ impl Candidate {
     }
 }
 
+/// Whether `next` goes on the conversation of `last`: to the same group or subscriber, or the
+/// answer of an individual call, with the two parties the other way round.
+fn follows(next: &Candidate, last: &Candidate) -> bool {
+    let same = |a: Option<u32>, b: Option<u32>| a.is_some() && a == b;
+    same(next.dst, last.dst) || (same(next.dst, last.src) && same(next.src, last.dst))
+}
+
 struct Current {
-    call: String,
-    dst: Option<u32>,
+    /// The call as its latest block showed it.
+    heard: Candidate,
     /// Its latest voice block.
     voice: u64,
     ended: Option<u64>,
@@ -142,10 +157,13 @@ impl Selector {
         &self.selection
     }
 
-    /// Change the selection; the choice is made anew at the next block.
+    /// Change the selection. The call being heard stays when the new selection allows it;
+    /// otherwise the choice is made anew at the next block.
     pub fn select(&mut self, selection: Selection) {
         self.selection = selection;
-        self.current = None;
+        if self.current.as_ref().is_some_and(|c| !self.wants(&c.heard)) {
+            self.current = None;
+        }
     }
 
     /// Whether the selection allows this call (encryption aside).
@@ -182,9 +200,13 @@ impl Selector {
         }
         let allowed = !candidate.withheld && self.wants(&candidate);
         if let Some(current) = self.current.as_mut() {
-            if current.call == candidate.call {
+            if current.heard.call == candidate.call {
                 if allowed {
-                    current.dst = candidate.dst.or(current.dst);
+                    let dst = candidate.dst.or(current.heard.dst);
+                    let src = candidate.src.or(current.heard.src);
+                    current.heard = candidate;
+                    current.heard.dst = dst;
+                    current.heard.src = src;
                     current.voice = now;
                     current.ended = None;
                     return true;
@@ -200,12 +222,8 @@ impl Selector {
                     (Some(ended), _) => (ended, 0),
                 };
                 if now.saturating_sub(since) < wait {
-                    // The next transmission to the same group or subscriber goes on.
-                    if current.ended.is_some()
-                        && allowed
-                        && candidate.dst.is_some()
-                        && candidate.dst == current.dst
-                    {
+                    // The next transmission of the same conversation goes on.
+                    if current.ended.is_some() && allowed && follows(&candidate, &current.heard) {
                         self.take(&candidate, now);
                         return true;
                     }
@@ -229,8 +247,7 @@ impl Selector {
 
     fn take(&mut self, c: &Candidate, now: u64) {
         self.current = Some(Current {
-            call: c.call.clone(),
-            dst: c.dst,
+            heard: c.clone(),
             voice: now,
             ended: None,
         });
@@ -239,7 +256,7 @@ impl Selector {
     /// Whether the choice changed since the last call of this (the status document is due).
     pub fn take_changed(&mut self, now: u64) -> bool {
         let state = (
-            self.current.as_ref().map(|c| c.call.clone()),
+            self.current.as_ref().map(|c| c.heard.call.clone()),
             self.current.as_ref().is_some_and(|c| c.ended.is_some()),
             self.holding(now),
         );
@@ -261,7 +278,7 @@ impl Selector {
     /// A call is over.
     pub fn ended(&mut self, call: &str, now: u64) {
         self.fresh.retain(|(c, _, _)| c.call != call);
-        if let Some(current) = self.current.as_mut().filter(|c| c.call == call) {
+        if let Some(current) = self.current.as_mut().filter(|c| c.heard.call == call) {
             current.ended.get_or_insert(now);
         }
     }
@@ -278,7 +295,7 @@ impl Selector {
         let heard = match (&self.current, unavailable) {
             (Some(current), None) if current.ended.is_none() => calls
                 .iter()
-                .find(|c| c.call == current.call && !c.withheld && self.wants(c)),
+                .find(|c| c.call == current.heard.call && !c.withheld && self.wants(c)),
             _ => None,
         };
         if let Some(list) = status.get_mut("now").and_then(Value::as_array_mut) {
@@ -519,6 +536,51 @@ mod tests {
         });
         assert!(!s.offer(a, 10));
         assert!(s.offer(b, 20));
+    }
+
+    #[test]
+    fn the_answer_of_an_individual_call_goes_on_during_the_hang_time() {
+        let mut s = Selector::default();
+        assert!(s.offer(call("a", 200, 100), 0));
+        s.ended("a", 100);
+        assert!(!s.offer(call("other", 9001, 3), 200));
+        assert!(!s.offer(call("third", 100, 300), 200));
+        assert!(s.offer(call("answer", 100, 200), 300));
+    }
+
+    #[test]
+    fn a_new_selection_keeps_the_heard_call_while_it_is_allowed() {
+        let mut s = Selector::default();
+        let (a, b) = (call("a", 9001, 1), call("b", 9002, 2));
+        assert!(!s.offer(
+            Candidate {
+                withheld: true,
+                ..b.clone()
+            },
+            0
+        ));
+        assert!(s.offer(a.clone(), 10));
+        s.select(Selection {
+            blocked: vec![77],
+            preferred: vec![9002],
+            ..Selection::default()
+        });
+        assert!(!s.offer(b.clone(), 20));
+        assert!(s.offer(a.clone(), 30));
+        s.select(Selection {
+            blocked: vec![9001],
+            ..Selection::default()
+        });
+        assert!(!s.offer(a, 40));
+        assert!(s.offer(b, 50));
+    }
+
+    #[test]
+    fn integral_floats_are_integers() {
+        let s = Selection::from_json(&json!({"mode": "slot", "slot": 2.0, "blocked": [9001.0]}))
+            .expect("valid");
+        assert_eq!((s.rule, s.blocked), (Rule::Slot(2), vec![9001]));
+        assert!(Selection::from_json(&json!({"mode": "slot", "slot": 2.5})).is_err());
     }
 
     #[test]
