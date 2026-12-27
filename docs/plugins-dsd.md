@@ -22,7 +22,7 @@ you do, the plugin shows "needs dsd-fme" and does nothing else.
   took over the slot or channel, `stop` the plugin stopped). Fields: `mode` (`dmr`, `dpmr`, `nxdn`),
   `slot` (DMR 1 or 2; DMR can carry two calls at once), `src` (source ID), `dst` with `group`
   (talkgroup of a group call, radio ID of a private call), `cc` (DMR / dPMR colour code), `ran`
-  (NXDN radio access number), `encrypted` and `algorithm`; the end event adds `duration_ms`,
+  (NXDN radio access number), `encrypted` and `algorithm` (an identifier is written as `0x21`); the end event adds `duration_ms`,
   `audio_ms`, `muted`. The events are in the decoder history like every plugin event
   (`docs/api-decoder-events.md`); the schema is `plugins/dsd/schema/events.json`.
 - **Voice audio.** The decoded 8 kHz voice that `dsd-fme` writes to its standard output (`-o -`) is
@@ -36,6 +36,12 @@ you do, the plugin shows "needs dsd-fme" and does nothing else.
   with the first frames), so the start event may still say `encrypted: false` for a call whose end
   event says `true`.
 
+## Changed default: one slot instead of both
+
+Earlier versions always mixed both slots. The default is now `auto`, which plays one of them. To get
+both back, set the config member `voice` to `{"mode": "both"}`, or send the control message
+`{"cmd": "voice", "mode": "both"}`.
+
 ## Which slot you hear
 
 The same selection as TETRA's (`docs/plugins-tetra.md`), with the two DMR slots. Config member
@@ -44,11 +50,11 @@ The same selection as TETRA's (`docs/plugins-tetra.md`), with the two DMR slots.
 
 | Member | Meaning |
 |---|---|
-| `mode` | `auto` (default: the first call, kept for a hang time of 3 s), `slot` (with `slot`: 1 or 2), `ssi` (with `ssi`: the radio ID or talkgroup to follow) or `both` (both slots mixed) |
+| `mode` | `auto` (default: the first call; after its end a call on the other slot waits for a hang time of 3 s, while a new call on the same slot, or on a simplex channel, is heard at once), `slot` (with `slot`: 1 or 2), `ssi` (with `ssi`: the radio ID or talkgroup to follow) or `both` (both slots mixed) |
 | `blocked` | radio IDs and talkgroups never played (at most 64) |
 | `preferred` | radio IDs and talkgroups that take over in `auto` (at most 64) |
 
-Up to now both slots were always mixed; that is `mode: "both"`. The status document says what was
+The status document says what was
 chosen and what is heard in `audio` (`call`, `slot`, `calls` for `both`, or `silent` with the
 reason), and marks every call in `now` with `audio`: `heard`, `withheld` (encrypted) or
 `not-selected`.
@@ -71,7 +77,7 @@ DMR time slot. Schema: `plugins/dsd/schema/events.json`; members are only added.
 | `dsd.call.end` | the same, plus `reason` (`eos`, `lost`, `new-call`, `stop`; a retune ends calls as `lost`), `duration_ms`, `audio_ms`, `muted`, `errors` (bursts that failed their check), `voice_errors` (bits the vocoder's error correction reported) |
 | `dsd.position` | `id`, `lat`, `lon`, `source` (`embedded` = in the call's link control, `lip`, `lrrp`, `locn`, `gps`), `speed_kmh`, `course_deg`, `accuracy_m`, `altitude_m` |
 | `dsd.message` | `src`, `dst`, `group`, `text` |
-| `dsd.data` | a data transfer: `src`, `dst`, `group`, `delivery` |
+| `dsd.data` | a data transfer: `src`, `dst`, `group`, `delivery` (`udt` for Unified Data Transport, whose text is a `dsd.message`) |
 | `dsd.grant` | a trunking channel grant: `lcn`, `ts`, `src`, `dst`, `group`, `data`, `emergency` |
 | `dsd.site` | the trunking system, when it changes: `system` (`tier3`, `capacity-plus`, `connect-plus`, `xpt`, `nxdn`), `model`, `net`, `site`, `syscode`, `rest_lsn` |
 
@@ -90,7 +96,11 @@ DMR time slot. Schema: `plugins/dsd/schema/events.json`; members are only added.
 - `audio`: see above.
 - `ids`: radios and talkgroups heard, latest first, with counts, partner, alias and position
   (at most 100, aged out after 1 h).
-- `site` (with `neighbours` and, for Capacity Plus, `lsns`) and `channels` (grants of the last 60 s).
+- `site` (with `neighbours` and, for Capacity Plus, `lsns` with `use` `group`, `private`, `busy` (the tool shows only a number),
+  `idle` or `rest`) and `channels` (grants of the last 60 s).
+
+A status document that changes nothing about calls or the selection follows the previous one after
+500 ms at the earliest.
 
 When the host says that the receiver was moved (capability `tuned`, ADR-0044) by 2 kHz or more, all
 of this is forgotten.
@@ -193,9 +203,15 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 - **DMR Tier III / trunked systems:** only what the channel carries is decoded and listed; there is
   no control channel following or talkgroup hunting, and channel numbers are not turned into
   frequencies.
+- **What stations send** (texts, aliases, positions) is read only where the tool's own words
+  precede it, and is stripped of control and direction characters. One gap is in the tool: it prints
+  the 7-byte Tait talker alias unfiltered, so a line break in it could start a very short line of its
+  own.
+- **The plugin log** and the error report leave out texts, aliases, positions, keys and message
+  indicators.
 - **Not reported:** message indicators of encryption, preambles and acknowledgements, service
   requests and supplementary services (stun, kill, radio check), channel moves, broadcast time and
-  call timers, XPT status lines. Keys are never read, and there is no way to enter one.
+  call timers, the per-channel lines of the XPT site status. Keys are never read, and there is no way to enter one.
 - **Listeners can hear it.** The instance and its audio stream are announced to listeners (and to
   guests while the guest policy shows decoder output) through the read-only
   `GET /api/v1/plugin-streams` (no configuration); the web UI then shows the call log and mixes the
@@ -264,7 +280,8 @@ and Connect Plus grant and neighbours. Still assumptions:
 
 1. **NXDN and dPMR.** Their log lines and mono voice output are taken from the sources of `dsd-fme`,
    not from a running decode.
-2. **Capacity Plus, XPT, Tier III neighbours, LIP, NMEA positions, encrypted data** are parsed after
+2. **Capacity Plus, XPT, the short link control site lines, Tier III neighbours, UDT, LIP, NMEA
+   positions, encrypted data** are parsed after
    the sources of `dsd-fme` only.
 3. **The synthetic signals are not real radios.** Vendors add their own layouts.
 

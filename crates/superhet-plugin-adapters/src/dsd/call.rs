@@ -20,6 +20,8 @@ pub const TAIL_MS: u64 = 300;
 /// Sample rate of the decoded voice.
 pub const VOICE_RATE: u64 = 8000;
 /// A slot carries voice this long after its last voice burst (one every 60 ms).
+/// A call ends this long after its terminator.
+const EOS_GRACE_MS: u64 = 80;
 const VOICE_FRESH_MS: u64 = 400;
 /// A timeline segment with no burst for this long is over.
 const SEGMENT_GAP_MS: u64 = 700;
@@ -233,6 +235,8 @@ pub struct Tracker {
     /// When the last call of a slot ended and whether its audio was withheld.
     ended: [Option<(u64, bool)>; 2],
     dirty: bool,
+    /// When the terminator of each slot was seen; its calls end [`EOS_GRACE_MS`] later.
+    ending: [Option<u64>; 2],
     /// Counters and times changed: the status document is due at leisure.
     stale: bool,
     air: [Air; 2],
@@ -260,6 +264,7 @@ impl Tracker {
             last: None,
             ended: [None; 2],
             dirty: false,
+            ending: [None; 2],
             stale: false,
             air: [Air::default(); 2],
             repeater: None,
@@ -289,12 +294,11 @@ impl Tracker {
     pub fn line(&mut self, line: Line, now: u64, unix_ms: u64) -> Vec<Emit> {
         self.wall = unix_ms.saturating_sub(now);
         let at = Stamp { now, unix_ms };
+        let mut out = self.settle(now);
         // Lines that complete a position leave it pending; anything else publishes it.
-        let mut out = if matches!(line, Line::Detail(_) | Line::Error) {
-            Vec::new()
-        } else {
-            self.survey.flush(self.mode(), now, true)
-        };
+        if !matches!(line, Line::Detail(_) | Line::Error) {
+            out.extend(self.survey.flush(self.mode(), now, true));
+        }
         out.extend(match line {
             Line::Sync(sync) => self.sync(sync, at),
             Line::Call(info) => self.call_info(info, at),
@@ -366,7 +370,10 @@ impl Tracker {
             }
             Line::Data(header) => {
                 let lane = header.slot.map_or(lane_now, |s| lane(Some(s)));
-                let out = self.survey.data(lane, mode, &header, at);
+                let mut out = self.survey.data(lane, mode, &header, at);
+                if let Some(text) = &header.text {
+                    out.extend(self.survey.message(lane, mode, text, at));
+                }
                 self.dirty |= !out.is_empty();
                 self.segment(lane, "data", at);
                 out
@@ -559,7 +566,12 @@ impl Tracker {
         {
             return Vec::new();
         }
-        let mut out = Vec::new();
+        // Another call on a slot whose terminator was just seen: the old one is over.
+        let mut out = if info.src.is_some() || info.dst.is_some() {
+            self.finish(lane(info.slot))
+        } else {
+            Vec::new()
+        };
         let at = self.active.iter().position(|c| c.slot == info.slot);
         // A line without a slot but with encryption news belongs to the only call going on.
         let at = match at {
@@ -665,24 +677,44 @@ impl Tracker {
         }
     }
 
+    /// A transmission ended. The voice of its last frame may still be on its way on the tool's
+    /// other pipe, so the call is closed a moment later ([`Self::settle`]).
     fn terminator(&mut self, slot: Option<u8>, now: u64) -> Vec<Emit> {
-        let mut out = Vec::new();
-        while let Some(i) = self
-            .active
-            .iter()
-            .position(|c| slot.is_none() || c.slot == slot)
-        {
-            out.extend(self.end_at(i, "eos", now));
-        }
         let lanes: &[usize] = match slot {
             Some(2) => &[1],
             Some(_) => &[0],
             None => &[0, 1],
         };
-        for lane in lanes {
-            self.air[*lane].voice_at = None;
-            self.air[*lane].voice_since = None;
-            self.dirty |= self.timeline.close(*lane, self.wall + now);
+        for &lane in lanes {
+            self.air[lane].voice_at = None;
+            self.air[lane].voice_since = None;
+            if self.call_on(lane).is_some() {
+                self.ending[lane].get_or_insert(now);
+            } else {
+                self.dirty |= self.timeline.close(lane, self.wall + now);
+            }
+        }
+        Vec::new()
+    }
+
+    /// End the calls of `lane` whose terminator was seen.
+    fn finish(&mut self, lane: usize) -> Vec<Emit> {
+        let mut out = Vec::new();
+        if let Some(seen) = self.ending[lane].take() {
+            while let Some(i) = self.call_on(lane) {
+                out.extend(self.end_at(i, "eos", seen));
+            }
+            self.dirty |= self.timeline.close(lane, self.wall + seen);
+        }
+        out
+    }
+
+    fn settle(&mut self, now: u64) -> Vec<Emit> {
+        let mut out = Vec::new();
+        for lane in 0..2 {
+            if self.ending[lane].is_some_and(|at| now.saturating_sub(at) >= EOS_GRACE_MS) {
+                out.extend(self.finish(lane));
+            }
         }
         out
     }
@@ -763,7 +795,8 @@ impl Tracker {
 
     /// Time passes; ends calls and segments that went silent.
     pub fn tick(&mut self, now: u64) -> Vec<Emit> {
-        let mut out = self.survey.flush(self.mode(), now, false);
+        let mut out = self.settle(now);
+        out.extend(self.survey.flush(self.mode(), now, false));
         while let Some(i) = self
             .active
             .iter()
@@ -788,7 +821,8 @@ impl Tracker {
 
     /// The adapter is going away.
     pub fn shutdown(&mut self, now: u64) -> Vec<Emit> {
-        let mut out = Vec::new();
+        let mut out = self.finish(0);
+        out.extend(self.finish(1));
         while !self.active.is_empty() {
             out.extend(self.end_at(0, "stop", now));
         }
@@ -926,6 +960,12 @@ mod tests {
         t.line(line, now, 1_700_000_000_000 + now)
     }
 
+    /// A terminator and the moment after it, at which the call is closed.
+    fn terminate(t: &mut Tracker, line: &str, now: u64) -> Vec<Emit> {
+        assert!(feed(t, line, now).is_empty());
+        t.tick(now + EOS_GRACE_MS)
+    }
+
     const DMR_S1: &str = "Slot 1 TGT=91 SRC=3101234 FLCO=0x00 FID=0x00 SVC=0x00 Group Voice";
 
     #[test]
@@ -956,7 +996,7 @@ mod tests {
         assert!(feed(&mut t, DMR_S1, 1360).is_empty());
         assert!(play(&mut t, 320, 1400));
         assert!(play(&mut t, 320, 1440));
-        let out = feed(&mut t, "Slot 1 TLC", 1500);
+        let out = terminate(&mut t, "Slot 1 TLC", 1500);
         assert_eq!(out[0].kind, "dsd.call.end");
         assert_eq!(out[0].data["reason"], "eos");
         assert_eq!(out[0].data["duration_ms"], 500);
@@ -975,7 +1015,7 @@ mod tests {
             t.status(&Value::Null)["now"].as_array().map(Vec::len),
             Some(2)
         );
-        let out = feed(&mut t, "Slot 2 TLC", 1200);
+        let out = terminate(&mut t, "Slot 2 TLC", 1200);
         assert_eq!(out[0].data["src"], 77);
         assert_eq!(
             t.status(&Value::Null)["now"].as_array().map(Vec::len),
@@ -999,7 +1039,7 @@ mod tests {
         assert!(!t.take_dirty());
         assert!(!play(&mut t, 320, 1120));
         assert_eq!(t.status(&Value::Null)["now"][0]["muted"], true);
-        let out = feed(&mut t, "Slot 1 TLC", 1200);
+        let out = terminate(&mut t, "Slot 1 TLC", 1200);
         assert_eq!(out[0].data["encrypted"], true);
         assert_eq!(out[0].data["algorithm"], "0x21");
         assert_eq!(out[0].data["muted"], true);
@@ -1106,7 +1146,7 @@ mod tests {
             " Slot 0 - Talker Alias Block Num: 1; Valid Block; Talker Alias: N0CALL  ",
             1150,
         );
-        feed(&mut t, "Slot 1 TLC", 1500);
+        terminate(&mut t, "Slot 1 TLC", 1500);
         let status = t.status(&Value::Null);
         let timeline = status["timeline"].as_array().expect("timeline");
         assert_eq!(timeline.len(), 2);
@@ -1121,5 +1161,25 @@ mod tests {
             (&radio["calls"], &radio["partner"]),
             (&json!(1), &json!(91))
         );
+    }
+    #[test]
+    fn repeated_terminators_end_a_call_once_and_the_next_one_does_not_wait() {
+        let mut t = Tracker::new(true, None);
+        feed(&mut t, DMR_S1, 1000);
+        for now in [1500, 1560] {
+            assert!(feed(&mut t, "Slot 1 TLC", now).is_empty());
+        }
+        // Terminators of a slot with no call mean nothing.
+        assert!(feed(&mut t, "Slot 2 TLC", 1570).is_empty());
+        let out = feed(&mut t, "Slot 1 TLC", 1620);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].data["duration_ms"], 500);
+        assert!(t.tick(2000).is_empty());
+        // Link control of the next call within the grace time closes the old one first.
+        feed(&mut t, DMR_S1, 3000);
+        feed(&mut t, "Slot 1 TLC", 3100);
+        let out = feed(&mut t, "Slot 1 TGT=7 SRC=3101234 FLCO=0x03", 3110);
+        let kinds: Vec<_> = out.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["dsd.call.end", "dsd.call.start"]);
     }
 }

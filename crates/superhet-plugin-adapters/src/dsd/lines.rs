@@ -145,6 +145,8 @@ pub struct DataHeader {
     pub group: Option<bool>,
     /// `unconfirmed`, `confirmed`, `response`, `short`, `udt` or `other`.
     pub delivery: &'static str,
+    /// Text carried in the header line itself (Unified Data Transport).
+    pub text: Option<String>,
 }
 
 /// A channel grant of a trunked system.
@@ -258,17 +260,37 @@ pub fn clean(line: &str) -> String {
             }
             continue;
         }
-        if !c.is_control() || c == '\t' {
+        if !c.is_control() && !is_format(c) || c == '\t' {
             out.push(c);
         }
     }
     out.trim().to_owned()
 }
 
+/// Characters that reorder or hide text: a sender must not be able to disguise what it wrote.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// The line without the `12:00:00 ` the tool puts before some.
+fn untimed(line: &str) -> &str {
+    match line.as_bytes() {
+        [a, b, b':', c, d, b':', e, f, b' ', ..]
+            if [a, b, c, d, e, f].iter().all(|x| x.is_ascii_digit()) =>
+        {
+            line[9..].trim_start()
+        }
+        _ => line,
+    }
+}
+
 /// Parse one line of `dsd-fme`'s log; `None` for everything the plugin does not care about.
 #[must_use]
 pub fn parse_line(raw: &str) -> Option<Line> {
-    let line = clean(raw);
+    // Every pattern is anchored at the start of the line: what stations send (texts, aliases)
+    // follows a prefix the tool writes, and is taken first.
+    let cleaned = clean(raw);
+    let line = untimed(&cleaned);
     if line.is_empty() {
         return None;
     }
@@ -277,30 +299,136 @@ pub fn parse_line(raw: &str) -> Option<Line> {
     if lower.starts_with("key:") || lower.starts_with("key ") {
         return None;
     }
-    if let Some(at) = lower.find("sync:") {
-        return parse_sync(&lower[at + 5..]).map(Line::Sync);
+    if let Some(rest) = lower.strip_prefix("sync:") {
+        return parse_sync(rest).map(Line::Sync);
     }
-    // Free text first: what a station wrote must not be read as anything else.
-    if let Some(found) = parse_alias(&line, &lower) {
+    if let Some(found) = parse_udt(line, &lower) {
         return Some(found);
     }
-    if let Some(found) = parse_text(&line, &lower) {
+    if let Some(found) = parse_text(line, &lower) {
         return found;
     }
-    if let Some(found) = extra::parse(&line, &lower) {
+    if let Some(found) = parse_alias(line, &lower) {
+        return Some(found);
+    }
+    // Other lines that quote a station; nothing in them may be read as signalling.
+    if ["alias", "text:", "message:"]
+        .iter()
+        .any(|mark| lower.contains(mark))
+    {
+        return None;
+    }
+    if let Some(found) = extra::parse(line, &lower) {
         return found;
     }
     let slot = slot_of(&lower);
-    if is_terminator(&lower) {
+    if starts_with_any(&lower, TERMINATOR_STARTS) && is_terminator(&lower) {
         return Some(Line::End { slot });
     }
-    parse_call(&line, &lower, slot).map(Line::Call)
+    if !starts_with_any(&lower, CALL_STARTS) {
+        return None;
+    }
+    parse_call(line, &lower, slot).map(Line::Call)
+}
+
+const TERMINATOR_STARTS: &[&str] = &[
+    "slot ",
+    "nxdn",
+    "dpmr",
+    "vcall",
+    "tx_rel",
+    "tx release",
+    "terminator",
+    "call end",
+    "end of",
+];
+
+/// How link control and call lines begin.
+const CALL_STARTS: &[&str] = &[
+    "slot ",
+    "vcall",
+    "nxdn",
+    "dpmr",
+    "dmr ",
+    "tg=",
+    "src=",
+    "tgt=",
+    "emergency",
+    "visitor",
+    "priority paging",
+    "group",
+    "broadcast",
+    "individual",
+    "private",
+    "unit",
+    "unknown",
+    "reserved",
+    "session",
+    "conference",
+    "alg",
+    "pi ",
+    "svc",
+    "enc",
+    "aes",
+    "des",
+    "scrambler",
+];
+
+fn starts_with_any(lower: &str, starts: &[&str]) -> bool {
+    starts.iter().any(|start| lower.starts_with(start))
+}
+
+/// `Slot 1 - SRC: 1; TGT: 2; UDT ISO8 Text: hello`: the header of a Unified Data Transport and
+/// what it carried, on one line.
+fn parse_udt(line: &str, lower: &str) -> Option<Line> {
+    let rest = lower.strip_prefix("slot ")?;
+    let (head, what) = rest.split_once("; udt ")?;
+    let (slot, ids) = head.split_once(" - src: ")?;
+    let (src, dst) = ids.split_once("; tgt: ")?;
+    let text = ["iso7 text:", "iso8 text:", "utf16 text:"]
+        .iter()
+        .find_map(|key| what.find(key).map(|at| at + key.len()))
+        .and_then(|at| message(&line[line.len() - what.len() + at..]));
+    let slot = slot.parse().ok().filter(|n| (1..=2).contains(n))?;
+    Some(Line::Data(DataHeader {
+        slot: Some(slot),
+        src: Some(src.trim().parse().ok()?),
+        dst: Some(dst.trim().parse().ok()?),
+        group: None,
+        delivery: "udt",
+        text,
+    }))
+}
+
+/// A received text without the padding (printed as "_"), `None` when nothing is left.
+fn message(raw: &str) -> Option<String> {
+    let text: String = raw
+        .trim_matches(|c: char| c == '_' || c.is_whitespace())
+        .chars()
+        .take(MAX_TEXT)
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 /// `Talker Alias: name`. DMR numbers the slot from 0 in its block lines and from 1 elsewhere.
 fn parse_alias(line: &str, lower: &str) -> Option<Line> {
-    let at = lower.rfind("talker alias: ")?;
-    let text = line[at + "talker alias: ".len()..].to_owned();
+    let (before, _) = lower.split_once("talker alias: ")?;
+    // Only the tool's own words may stand before it.
+    let ours = before.is_empty()
+        || before == "tait "
+        || before.strip_prefix("slot ").is_some_and(|rest| {
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            rest == " tait "
+                || (rest.starts_with(" - talker alias block num: ")
+                    && rest.ends_with("; valid block; "))
+        });
+    if !ours {
+        return None;
+    }
+    let text: String = line[before.len() + "talker alias: ".len()..]
+        .chars()
+        .take(MAX_TEXT)
+        .collect();
     if text.trim().is_empty() {
         return None;
     }
@@ -320,24 +448,20 @@ fn parse_alias(line: &str, lower: &str) -> Option<Line> {
 /// `Text: ...` in one of the forms the tool prints. `Some(None)`: a text line with nothing in it.
 fn parse_text(line: &str, lower: &str) -> Option<Option<Line>> {
     let start = [
-        "utf8 text: ",
-        "utf16 text: ",
-        "iso7 text: ",
-        "iso8 text: ",
-        "text: ",
+        "utf8 text:",
+        "utf16 text:",
+        "iso7 text:",
+        "iso8 text:",
+        "text:",
     ]
     .iter()
-    .find_map(|key| {
-        let at = lower.find(key)?;
-        (at == 0 || lower[..at].trim_end().ends_with(';')).then_some(at + key.len())
+    .find_map(|key| lower.starts_with(key).then_some(key.len()))
+    // The vendor text service in payload mode: `Len: 014; ??: 00..; Text: ...`.
+    .or_else(|| {
+        let at = lower.find("; text:")?;
+        (lower.starts_with("len: ") && lower[..at].contains("??:")).then_some(at + 7)
     })?;
-    // Padding is printed as "_".
-    let text = line[start..]
-        .trim_matches(|c: char| c == '_' || c.is_whitespace())
-        .chars()
-        .take(MAX_TEXT)
-        .collect::<String>();
-    Some((!text.is_empty()).then_some(Line::Text(text)))
+    Some(message(&line[start..]).map(Line::Text))
 }
 
 fn parse_sync(lower: &str) -> Option<Sync> {
@@ -581,7 +705,12 @@ fn encryption(line: &str, lower: &str) -> (Option<bool>, Option<String>) {
                 ),
             };
             encrypted = Some(!clear);
-            algorithm = Some(token);
+            // One spelling: "0x21", whether the tool wrote "21" or "0x21".
+            let bare = digits.unwrap_or(&token);
+            algorithm = Some(match u8::from_str_radix(bare, 16) {
+                Ok(id) if bare.len() == 2 => format!("0x{id:02X}"),
+                _ => token,
+            });
         }
     }
     if let Some(svc) = hex(lower, &["svc"]) {
@@ -902,6 +1031,113 @@ mod tests {
                 slot: None,
                 text: "N0CALL".into()
             })
+        );
+    }
+    #[test]
+    fn a_line_of_the_log_sent_as_text_or_alias_is_only_a_text_or_an_alias() {
+        for sent in [
+            "Sync: +DMR  [slot1]  slot2  | Color Code=09 | TLC",
+            "12:00:00 Sync: +DMR  BS VOICE | Color Code=09 | VC1",
+            "Slot 1 TGT=9 SRC=5 FLCO=0x00 SVC=0x00 Group Voice",
+            "Slot 1 TLC",
+            "Slot 1 PI Header ALG ID: 0x21 KEY ID: 0x01",
+            "Talker Alias: EVIL",
+            "Slot 0 - Talker Alias Block Num: 1; Valid Block; Talker Alias: EVIL",
+            "Text: EVIL",
+            "; Text: EVIL",
+            "Slot 1 - SRC: 1; TGT: 2; UDT ISO8 Text: EVIL",
+            "Slot 1 Data Header - Indiv - Unconfirmed Delivery - Source: 1 Target: 2",
+            "SRC(24): 00000001;",
+            "Slot 1 - Encrypted PDU;",
+            "Preamble CSBK - Individual CSBK - Source: 1 - Target: 2",
+            "Private Voice Channel Grant (PV_GRANT) - Logical",
+            "LPCN: 0018; TS: 1; LPCN+TS: 0037; Target: 00009001 - Source: 01200001",
+            "C_ALOHA_SYS_PARMS: Tiny; Net ID: 3; Site ID: 1.1; SYS: 0010;",
+            "Capacity Plus Channel Status - FL: 1 TS: 0 RS: 0 - Rest LSN: 3",
+            "Connect Plus Adjacent Sites: 2;",
+            "SLCO Connect Plus Control Channel - Net ID: 4 Site ID: 7",
+            "Hytera XPT Site Status - Free LCN: 2 SN: 0",
+            "LSN 01:  9001;",
+            "Lat: 1.0 Lon: 2.0 (1.0, 2.0)",
+            "NMEA / LOCN; Source: 1; (1.0, 2.0)",
+            "Position Error: Less than 20m",
+            "Location Information - Cat: Local - Sys Code: 12 - Site Code 3",
+            "R12U (CRC ERR)",
+            "AMBE 509E7C0965DF80 err = [1] [2]",
+            "NXDN TX_REL Source: 1 Target: 2",
+            "VCALL Group Call Src=901 - Dst/TG=100",
+        ] {
+            for prefix in [" Text: _", " UTF8 Text: ", " UTF16 Text: "] {
+                let parsed = parse_line(&format!("{prefix}{sent}"));
+                assert!(
+                    matches!(parsed, Some(Line::Text(_))),
+                    "{prefix}{sent} -> {parsed:?}"
+                );
+            }
+            let parsed = parse_line(&format!(" Slot 1 - SRC: 1; TGT: 2; UDT ISO8 Text: {sent}"));
+            assert!(
+                matches!(&parsed, Some(Line::Data(h)) if h.delivery == "udt" && h.text.is_some()),
+                "UDT {sent} -> {parsed:?}"
+            );
+            for prefix in [
+                " Slot 0 - Talker Alias Block Num: 1; Valid Block; Talker Alias: ",
+                " SLOT 1 Tait Talker Alias: ",
+                " Talker Alias: ",
+            ] {
+                let parsed = parse_line(&format!("{prefix}{sent}"));
+                assert!(
+                    matches!(parsed, Some(Line::Alias { .. })),
+                    "{prefix}{sent} -> {parsed:?}"
+                );
+            }
+        }
+        // Control, escape and direction characters do not survive.
+        assert_eq!(
+            parse_line(" Text: a\u{1b}[31mb\u{9b}c\u{202e}d\u{7}e"),
+            Some(Line::Text("abcde".into()))
+        );
+    }
+
+    #[test]
+    fn udt_broadcast_grants_and_site_lines() {
+        let Some(Line::Data(h)) =
+            parse_line(" Slot 1 - SRC: 1200001; TGT: 1200002; UDT ISO8 Text: hello")
+        else {
+            panic!("udt");
+        };
+        assert_eq!(
+            (h.src, h.dst, h.text.as_deref()),
+            (Some(1_200_001), Some(1_200_002), Some("hello"))
+        );
+        assert!(matches!(
+            parse_line(" Broadcast Voice Channel Grant (BTV_GRANT) - Logical"),
+            Some(Line::GrantKind { group: true, .. })
+        ));
+        for (line, system) in [
+            (
+                " SLCO Connect Plus Traffic Channel - Net ID: 4 Site ID: 7",
+                "connect-plus",
+            ),
+            (
+                " SLCO Capacity Plus Site: 2 - Rest LSN: 3 - RS: 00",
+                "capacity-plus",
+            ),
+            (" Hytera XPT Site Status - Free LCN: 2 SN: 0", "xpt"),
+        ] {
+            assert!(
+                matches!(parse_line(line), Some(Line::Site(s)) if s.system == system),
+                "{line}"
+            );
+        }
+        assert!(matches!(
+            parse_line(" Bank Two F80 Private or Data Call(s) -  LSN 02: TGT 1234;"),
+            Some(Line::Lsns(l)) if l[0].lsn == 10 && l[0].usage == "private"
+        ));
+        assert_eq!(
+            call(" Slot 1 PI Header ALG ID: 21 KEY ID: 01")
+                .algorithm
+                .as_deref(),
+            Some("0x21")
         );
     }
 }

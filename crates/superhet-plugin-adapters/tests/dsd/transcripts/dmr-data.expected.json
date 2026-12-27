@@ -95,5 +95,47 @@
     },
     "type": "dsd.grant",
     "v": 1
+  },
+  {
+    "data": {
+      "data": false,
+      "dst": 9002,
+      "emergency": false,
+      "group": true,
+      "lcn": 18,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1200001,
+      "summary": "grant to TG 9002 on channel 18",
+      "ts": 1
+    },
+    "type": "dsd.grant",
+    "v": 1
+  },
+  {
+    "data": {
+      "delivery": "unconfirmed",
+      "dst": 1200002,
+      "group": false,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200001,
+      "summary": "data 1200001 -> 1200002"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "dst": 1200002,
+      "group": false,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200001,
+      "summary": "1200001 -> 1200002: Sync: +DMR [slot1] slot2 | Color Code=09 | TLC",
+      "text": "Sync: +DMR [slot1] slot2 | Color Code=09 | TLC"
+    },
+    "type": "dsd.message",
+    "v": 1
   }
 ]

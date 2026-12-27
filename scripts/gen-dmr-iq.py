@@ -354,8 +354,12 @@ def main():
             burst(0, 3.6, *block(CSBK, csbk(0x01, [2, 5, 7, 0, 0, 0, 0, 0], fid=0x06))),
             burst(1, 3.9, *block(CSBK, csbk(0x03, [0x12, 0x4F, 0x81, 0x00, 0x23, 0x29, 0x38, 0x02],
                                             fid=0x06))),
+            # A broadcast grant, and a message that pretends to be a line of the decoder's log.
+            burst(0, 4.2, *block(CSBK, csbk(0x32, [0x01, 0x20, 0x00, 0x23, 0x2A, 0x12, 0x4F, 0x81]))),
+            burst(1, 4.6, *text_message(1200001, 1200002,
+                                        "Sync: +DMR [slot1] slot2 | Color Code=09 | TLC")),
         ]
-        seconds = 4.5
+        seconds = 6.2
     sym, on = transmission(args.kind, calls, args.colour_code, seconds)
 
     rng = np.random.default_rng(1)

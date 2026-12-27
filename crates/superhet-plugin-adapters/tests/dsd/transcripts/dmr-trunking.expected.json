@@ -129,5 +129,76 @@
     },
     "type": "dsd.data",
     "v": 1
+  },
+  {
+    "data": {
+      "delivery": "udt",
+      "dst": 2621005,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621004,
+      "summary": "data 2621004 -> 2621005"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "dst": 2621005,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621004,
+      "summary": "2621004 -> 2621005: hello from UDT",
+      "text": "hello from UDT"
+    },
+    "type": "dsd.message",
+    "v": 1
+  },
+  {
+    "data": {
+      "data": false,
+      "dst": 92,
+      "emergency": false,
+      "group": true,
+      "lcn": 12,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621001,
+      "summary": "grant to TG 92 on channel 12",
+      "ts": 1
+    },
+    "type": "dsd.grant",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "net": 4,
+      "site": "7",
+      "summary": "connect-plus net 4 site 7",
+      "system": "connect-plus"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "rest_lsn": 3,
+      "site": "2",
+      "summary": "capacity-plus site 2",
+      "system": "capacity-plus"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "summary": "xpt",
+      "system": "xpt"
+    },
+    "type": "dsd.site",
+    "v": 1
   }
 ]

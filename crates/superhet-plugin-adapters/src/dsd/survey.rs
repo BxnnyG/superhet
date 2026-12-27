@@ -203,11 +203,13 @@ impl Survey {
 
     pub fn address(&mut self, lane: usize, source: bool, id: u32, at: Stamp) {
         let transfer = self.transfer_mut(lane, at);
-        if source {
-            transfer.src = Some(id);
+        // The ID in an IP address is a fallback: the data header names the radios themselves.
+        let known = if source {
+            &mut transfer.src
         } else {
-            transfer.dst = Some(id);
-        }
+            &mut transfer.dst
+        };
+        known.get_or_insert(id);
     }
 
     pub fn data_encrypted(&mut self, lane: usize, at: Stamp) {
@@ -474,6 +476,11 @@ impl Survey {
         for lsn in list {
             match self.lsns.iter_mut().find(|(o, _)| o.lsn == lsn.lsn) {
                 Some(entry) => {
+                    let mut lsn = lsn;
+                    // The status list only says "busy"; a bank line has named it.
+                    if lsn.usage == "busy" && entry.0.usage == "private" && entry.0.id == lsn.id {
+                        lsn.usage = "private";
+                    }
                     changed |= entry.0 != lsn;
                     *entry = (lsn, at.now);
                 }
@@ -610,4 +617,28 @@ fn site_json(site: &Site) -> Map<String, Value> {
     put(&mut data, "syscode", site.syscode.clone().map(Value::from));
     put(&mut data, "rest_lsn", site.rest_lsn.map(|v| json!(v)));
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_a_packet_only_fills_what_the_header_left_open() {
+        let at = Stamp { now: 1, unix_ms: 1 };
+        let mut survey = Survey::default();
+        let header = DataHeader {
+            slot: Some(1),
+            src: Some(100),
+            dst: None,
+            group: None,
+            delivery: "unconfirmed",
+            text: None,
+        };
+        survey.data(0, "dmr", &header, at);
+        survey.address(0, true, 7, at);
+        survey.address(0, false, 8, at);
+        let transfer = survey.transfer(0, 1).expect("transfer");
+        assert_eq!((transfer.src, transfer.dst), (Some(100), Some(8)));
+    }
 }

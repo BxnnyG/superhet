@@ -76,6 +76,7 @@ impl Choice {
         if self.both {
             return !candidate.withheld && !self.blocked(&candidate);
         }
+        self.selector.take_over(&candidate, now);
         self.selector.offer(candidate, now)
     }
 
@@ -168,6 +169,19 @@ mod tests {
         assert_eq!(doc["audio"]["mode"], "both");
         assert_eq!(doc["audio"]["calls"], json!(["a"]));
         assert_eq!(doc["now"][1]["audio"], "not-selected");
+    }
+
+    #[test]
+    fn the_hang_time_holds_back_the_other_slot_only() {
+        let mut auto = choice(json!({"mode": "auto"}));
+        assert!(auto.offer(call("group", 1, 9001), 0));
+        auto.ended("group", 100);
+        assert!(!auto.offer(call("other", 2, 9002), 200));
+        assert!(auto.offer(call("private", 1, 7), 1_500));
+        let mut blocked = choice(json!({"mode": "auto", "blocked": [7]}));
+        assert!(blocked.offer(call("group", 1, 9001), 0));
+        blocked.ended("group", 100);
+        assert!(!blocked.offer(call("private", 1, 7), 1_500));
     }
 
     #[test]

@@ -180,10 +180,15 @@ fn the_status_of_the_captures_has_slots_timeline_system_and_radios() {
     );
     let data = last("dmr-data.log");
     assert_eq!(data["site"]["system"], "tier3", "{}", data["site"]);
-    assert_eq!(data["messages"], 1);
-    assert!(data["channels"].as_array().is_some_and(|c| c.len() == 2));
-    let trunking = last("dmr-trunking.log");
-    assert_eq!(trunking["site"]["neighbours"][0]["site"], "5.1");
+    assert_eq!(data["messages"], 2);
+    assert!(data["channels"].as_array().is_some_and(|c| c.len() == 3));
+    // The written transcript walks through several systems.
+    let trunking = replay_with_status("dmr-trunking.log", None).1;
+    assert!(
+        trunking
+            .iter()
+            .any(|s| s["site"]["neighbours"][0]["site"] == "5.1")
+    );
 }
 
 #[test]

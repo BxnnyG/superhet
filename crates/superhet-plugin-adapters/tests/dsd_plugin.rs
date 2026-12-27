@@ -507,6 +507,14 @@ fn the_real_tool_decodes_a_simplex_channel() {
         assert!(call.5.abs_diff(expected) < 350, "{call:?}");
     }
     assert!(audio_rms(&rig.host.frames) > 0.01, "the voice is heard");
+    // The private call follows the group call within the hang time, on the same channel.
+    assert!(
+        statuses(&rig.host.frames)
+            .iter()
+            .any(|s| { s["now"][0]["dst"] == 7_654_321 && s["now"][0]["audio"] == "heard" }),
+        "{:?}",
+        statuses(&rig.host.frames)
+    );
     assert_events_match_the_manifest(&rig.host.frames);
 }
 
@@ -628,8 +636,33 @@ fn the_real_tool_reports_data_and_control_signalling() {
             .iter()
             .any(|k| k == "dsd.call.start")
     );
+    // What a message says is never read as a line of the log.
+    let forged = "Sync: +DMR [slot1] slot2 | Color Code=09 | TLC";
+    rig.host.wait_for("the second message", 20, |f| {
+        events(f).iter().any(|e| e["data"]["text"] == forged)
+    });
+    rig.host.drain(1500);
+    assert!(
+        !kinds(&rig.host.frames)
+            .iter()
+            .any(|k| k.starts_with("dsd.call."))
+    );
+    assert!(
+        events(&rig.host.frames)
+            .iter()
+            .any(|e| e["type"] == "dsd.grant"
+                && e["data"]["dst"] == 9002
+                && e["data"]["group"] == true),
+        "a broadcast grant is for a group: {all:?}"
+    );
     let status = last_status(&rig.host.frames).expect("status");
-    assert_eq!(status["messages"], 1);
+    assert_eq!(status["messages"], 2);
+    assert!(
+        status["ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().all(|e| e["id"] != 9002 || e["kind"] == "group")),
+        "{status}"
+    );
     assert_events_match_the_manifest(&rig.host.frames);
 }
 
@@ -904,6 +937,25 @@ fn the_selection_changes_while_running_and_a_retune_resets() {
         .find(|e| e["type"] == "dsd.call.end")
         .expect("end");
     assert_eq!(end["data"]["reason"], "lost");
+    assert!(rig.stop().success());
+}
+
+#[test]
+fn a_run_of_terminators_does_not_hold_up_the_next_call() {
+    if !python3() {
+        eprintln!("SKIP: python3 is not installed");
+        return;
+    }
+    let started = std::time::Instant::now();
+    let mut rig = start(Tool::OnPath("dmr-terminators.log", &[]), "null");
+    rig.host
+        .wait_for("the call after them", 20, |f| !events(f).is_empty());
+    // 100 terminators of 80 ms each would be 8 s.
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(rig.stop().success());
 }
 

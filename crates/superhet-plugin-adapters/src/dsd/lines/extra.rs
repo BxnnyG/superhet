@@ -22,16 +22,31 @@ pub(super) fn parse(line: &str, lower: &str) -> Option<Option<Line>> {
     if let Some(found) = address(lower) {
         return Some(Some(found));
     }
-    if lower.contains("data header -") || lower.contains("data call header") {
+    if (lower.starts_with("slot ") && lower.contains("data header -"))
+        || lower.starts_with("data call header")
+        || lower.starts_with("sd data call header")
+    {
         return Some(Some(Line::Data(data_header(lower))));
     }
-    if lower.contains("encrypted pdu") || lower.contains("pdu alg:") {
+    if (lower.starts_with("slot ") && lower.contains("encrypted pdu"))
+        || lower.starts_with("pdu alg:")
+    {
         return Some(Some(Line::DataEncrypted));
     }
-    if lower.contains("preamble csbk") {
+    if lower.starts_with("preamble csbk") {
         return Some(preamble(lower));
     }
-    if lower.contains("channel grant") || lower.starts_with("lpcn:") {
+    let title = [
+        "private ",
+        "talkgroup ",
+        "broadcast ",
+        "duplex ",
+        "connect plus ",
+        "mfid",
+    ];
+    if (lower.contains("channel grant") && title.iter().any(|t| lower.starts_with(t)))
+        || lower.starts_with("lpcn:")
+    {
         return Some(grant(lower));
     }
     if let Some(found) = system(line, lower) {
@@ -111,6 +126,7 @@ fn data_header(lower: &str) -> DataHeader {
             None
         },
         delivery,
+        text: None,
     }
 }
 
@@ -125,7 +141,11 @@ fn preamble(lower: &str) -> Option<Line> {
 
 fn grant(lower: &str) -> Option<Line> {
     let dst = number(lower, &["target"]);
-    let group = if lower.contains("talkgroup") || lower.contains("group ") {
+    // A broadcast is addressed to a talkgroup.
+    let group = if ["talkgroup", "group ", "broadcast"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
         Some(true)
     } else if lower.contains("private") {
         Some(false)
@@ -161,7 +181,11 @@ fn site_number(lower: &str) -> Option<String> {
 }
 
 fn system(line: &str, lower: &str) -> Option<Option<Line>> {
-    if lower.contains("_sys_parms:") {
+    if lower
+        .split(':')
+        .next()
+        .is_some_and(|first| first.ends_with("_sys_parms") && !first.contains(' '))
+    {
         return Some(Some(Line::Site(Site {
             system: "tier3",
             model: after(lower, "_sys_parms")
@@ -191,6 +215,33 @@ fn system(line: &str, lower: &str) -> Option<Option<Line>> {
             rest_lsn: small(lower, &["rest lsn"], 31),
             ..Site::default()
         })));
+    }
+    if let Some(rest) = lower.strip_prefix("slco connect plus ")
+        && rest.contains("channel - net id:")
+    {
+        return Some(Some(Line::Site(Site {
+            system: "connect-plus",
+            net: number(rest, &["net id"]),
+            site: number(rest, &["site id"]).map(|n| n.to_string()),
+            ..Site::default()
+        })));
+    }
+    if let Some(rest) = lower.strip_prefix("slco capacity plus site:") {
+        return Some(Some(Line::Site(Site {
+            system: "capacity-plus",
+            site: first_word(rest),
+            rest_lsn: small(rest, &["rest lsn"], 31),
+            ..Site::default()
+        })));
+    }
+    if lower.starts_with("hytera xpt site status") {
+        return Some(Some(Line::Site(Site {
+            system: "xpt",
+            ..Site::default()
+        })));
+    }
+    if lower.starts_with("bank one ") || lower.starts_with("bank two ") {
+        return Some(private_bank(lower));
     }
     if lower.starts_with("capacity plus adjacent") {
         return Some(None);
@@ -249,9 +300,28 @@ fn lsns(lower: &str) -> Option<Line> {
                 "group" => ("group", None),
                 "p||d" => ("private", None),
                 // A number is a busy slot; the tool does not say of which kind.
-                other => ("group", Some(other.parse().ok()?)),
+                other => ("busy", Some(other.parse().ok()?)),
             };
             Some(Lsn { lsn, usage, id })
+        })
+        .collect();
+    (!list.is_empty()).then_some(Line::Lsns(list))
+}
+
+/// `Bank One F80 Private or Data Call(s) -  LSN 02: TGT 1234;`: the lines that say which of the
+/// busy slots are not group calls. The second bank numbers its slots from 1 again.
+fn private_bank(lower: &str) -> Option<Line> {
+    let above = if lower.starts_with("bank two ") { 8 } else { 0 };
+    let list: Vec<Lsn> = lower
+        .split("lsn ")
+        .skip(1)
+        .filter_map(|part| {
+            let (lsn, rest) = part.split_once(':')?;
+            Some(Lsn {
+                lsn: lsn.trim().parse::<u8>().ok()?.checked_add(above)?,
+                usage: "private",
+                id: number(rest, &["tgt"]),
+            })
         })
         .collect();
     (!list.is_empty()).then_some(Line::Lsns(list))
@@ -285,6 +355,21 @@ fn hemispheres(lower: &str) -> Option<(f64, f64)> {
 }
 
 fn position(lower: &str) -> Option<Option<Line>> {
+    let ours = [
+        "lat:",
+        "embedded gps:",
+        "gps",
+        "usbd ",
+        "src(hash)",
+        "location information protocol",
+        "nmea",
+        "mnis locn",
+        "lip ",
+        "slot ",
+    ];
+    if !ours.iter().any(|start| lower.starts_with(start)) {
+        return None;
+    }
     let coordinates = lower.contains("lat:") && lower.contains("lon:");
     let locn = lower.starts_with("nmea / locn");
     let gps = lower.contains("gps:") && lower.contains('°');

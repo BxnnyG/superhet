@@ -220,6 +220,105 @@
 12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
 12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
 12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | CSBK
+ Broadcast Voice Channel Grant (BTV_GRANT) - Logical
+  LPCN: 0018; TS: 1; LPCN+TS: 0037; Target: 00009002 - Source: 01200001
+  Frequency Not Found in Channel Map;
+ DMR PDU Payload [B2][00][01][20][00][23][2A][12][4F][81][EC][81]
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | CSBK
+ Broadcast Voice Channel Grant (BTV_GRANT) - Logical
+  LPCN: 0018; TS: 1; LPCN+TS: 0037; Target: 00009002 - Source: 01200001
+  Frequency Not Found in Channel Map;
+ DMR PDU Payload [B2][00][01][20][00][23][2A][12][4F][81][EC][81]
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | DATA
+ Slot 2 Data Header - Indiv - Unconfirmed Delivery - Source: 1200001 Target: 1200002
+  SAP 04 [IP Based] - FMF 1 - BLOCKS 11 - PAD 04 - FSN: [0] - Unconfirmed data single fragment 1;
+ DMR PDU Payload [02][44][12][4F][82][12][4F][81][8B][00][A5][5B]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | DATA
+ Slot 2 Data Header - Indiv - Unconfirmed Delivery - Source: 1200001 Target: 1200002
+  SAP 04 [IP Based] - FMF 1 - BLOCKS 11 - PAD 04 - FSN: [0] - Unconfirmed data single fragment 1;
+ DMR PDU Payload [02][44][12][4F][82][12][4F][81][8B][00][A5][5B]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [45][00][00][7C][00][01][00][00][40][11][C3][49]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [0C][12][4F][81][0C][12][4F][82][0F][A7][0F][A7]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][68][00][00][00][5E][E0][00][00][53][00][79]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][6E][00][63][00][3A][00][20][00][2B][00][44]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][4D][00][52][00][20][00][5B][00][73][00][6C]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][6F][00][74][00][31][00][5D][00][20][00][73]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][6C][00][6F][00][74][00][32][00][20][00][7C]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][20][00][43][00][6F][00][6C][00][6F][00][72]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][20][00][43][00][6F][00][64][00][65][00][3D]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ DMR PDU Payload [00][30][00][39][00][20][00][7C][00][20][00][54]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | R12U
+ IPv4; IHL: 5; Type of Service: 0; Total Len: 124; IP ID: 0001; Flags: 0;
+ Fragment Offset: 0; TTL: 64; Protocol: 0x11; Checksum: C349; PDU Len: 128;
+ SRC(24): 01200001; IP: 012.018.079.129; Port: 4007;
+ DST(24): 01200002; IP: 012.018.079.130; Port: 4007;
+ UDP Protocol; Datagram Len: 104; UDP Checksum: 0000;  TMS Len: 94; HDR: E0; Ptr: 30; Len: 93;
+ Text: _Sync: +DMR [slot1] slot2 | Color Code=09 | TLC
+ Slot 2 - Multi Block PDU Message
+  4500007C000100004011C349
+  0C124F810C124F820FA70FA7
+  00680000005EE00000530079
+  006E0063003A0020002B0044
+  004D00520020005B0073006C
+  006F00740031005D00200073
+  006C006F007400320020007C
+  00200043006F006C006F0072
+  00200043006F00640065003D
+  003000390020007C00200054
+  004C0043000000003654C1AE
+ DMR PDU Payload [00][4C][00][43][00][00][00][00][36][54][C1][AE]
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
 12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
 12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
 12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE

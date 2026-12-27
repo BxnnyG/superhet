@@ -429,7 +429,8 @@
                   "group",
                   "private",
                   "idle",
-                  "rest"
+                  "rest",
+                  "busy"
                 ]
               },
               "id": {

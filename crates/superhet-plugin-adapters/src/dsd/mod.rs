@@ -40,18 +40,19 @@ use crate::dab::link::{self, Link};
 use crate::m17::{HEARTBEAT_EVERY, INPUT_QUEUE, TICK, feed, handle, spawn, unix_ms};
 use call::{Emit, Tracker};
 use choice::{Choice, Wish};
-use lines::{Line, Protocol};
+use lines::Protocol;
 
 /// Name of the tool, looked up on `PATH` and in `bin/` of the plugin directory.
 pub const TOOL: &str = "dsd-fme";
 /// Environment variable with the full path of the tool (the plugin host passes it through).
 pub const PATH_ENV: &str = "SUPERHET_DSD_FME_PATH";
-/// The end marker waits this long for the voice of the last frames (other pipe).
-const EOS_GRACE: Duration = Duration::from_millis(80);
 /// Unrecognised lines forwarded to the host log (the tool prints a lot).
 const MAX_LOGGED_LINES: usize = 20;
 /// Last lines of the tool's output kept for the error report when it dies.
 const KEEP_LINES: usize = 6;
+/// A status document that says nothing about calls or what is heard follows the last one after
+/// this long at the earliest.
+const STATUS_GAP_MS: u64 = 500;
 /// Times and counters alone are published this often.
 const STALE_EVERY: Duration = Duration::from_secs(2);
 /// The tool logs a burst before it writes its voice, but on another pipe: give that line's
@@ -280,6 +281,9 @@ struct Shared {
     unavailable: Option<&'static str>,
     /// Where the receiver is.
     tuned_hz: Mutex<Option<u64>>,
+    /// Time (ms since `epoch`) of the last status document, and whether one is waiting.
+    status_at: AtomicU64,
+    status_due: AtomicBool,
     /// Time (ms since `epoch`, plus one) of the last retune; 0: none.
     retuned_at: AtomicU64,
     tool: Value,
@@ -333,10 +337,23 @@ impl Shared {
         for emit in emits {
             let _ = self.link.event(emit.kind, &emit.data);
         }
-        self.publish_status(tracker);
+        let urgent = selection_changed || emits.iter().any(|e| e.kind.starts_with("dsd.call."));
+        if urgent || self.status_gap_over() {
+            self.publish_status(tracker);
+        } else {
+            self.status_due.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn status_gap_over(&self) -> bool {
+        self.now()
+            .saturating_sub(self.status_at.load(Ordering::SeqCst))
+            >= STATUS_GAP_MS
     }
 
     fn publish_status(&self, tracker: &Tracker) {
+        self.status_at.store(self.now(), Ordering::SeqCst);
+        self.status_due.store(false, Ordering::SeqCst);
         let mut status = tracker.status(&self.tool);
         self.choice().describe(
             &mut status,
@@ -468,6 +485,8 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
         choice: Mutex::new(Choice::new(config.voice.clone())),
         unavailable: (!config.audio).then_some("disabled"),
         tuned_hz: Mutex::new(hello.freq_hz),
+        status_at: AtomicU64::new(0),
+        status_due: AtomicBool::new(false),
         retuned_at: AtomicU64::new(0),
         tool,
         epoch: Instant::now(),
@@ -509,6 +528,9 @@ pub fn run(config: &Value, socket: &str, plugin_dir: &Path) -> ExitCode {
                 let mut tracker = shared.tracker();
                 let emits = tracker.tick(shared.now());
                 shared.publish(&mut tracker, &emits);
+                if shared.status_due.load(Ordering::SeqCst) && shared.status_gap_over() {
+                    shared.publish_status(&tracker);
+                }
                 if last_stale.elapsed() >= STALE_EVERY && tracker.take_stale() {
                     shared.publish_status(&tracker);
                     last_stale = Instant::now();
@@ -786,10 +808,28 @@ fn voice(mut stdout: impl Read, channels: usize, shared: &Shared) {
 /// anything with key material.
 fn private(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
+    // Frame dumps, key material and message indicators, and what stations sent about
+    // themselves: texts, aliases, positions, dialled digits.
+    let quoted = [
+        "payload",
+        "key",
+        "mi(",
+        "mi:",
+        "mi mismatch",
+        "text",
+        "message",
+        "alias",
+        "lat:",
+        "gps",
+        "nmea",
+        "locn",
+        "udt",
+        "dialer",
+        "??:",
+    ];
     lower.starts_with("ambe ")
         || lower.starts_with("sb:")
-        || lower.contains("payload")
-        || lower.contains("key")
+        || quoted.iter().any(|mark| lower.contains(mark))
         || lower
             .chars()
             .all(|c| c.is_ascii_hexdigit() || " []".contains(c))
@@ -824,12 +864,6 @@ fn watch_stderr(stderr: impl Read, shared: &Shared) {
             match lines::parse_line(&part) {
                 Some(_) if shared.settling() => {}
                 Some(line) => {
-                    // The last frame's audio may still be on its way on the other pipe.
-                    if matches!(line, Line::End { .. })
-                        || matches!(line, Line::Sync(s) if s.terminator)
-                    {
-                        std::thread::sleep(EOS_GRACE);
-                    }
                     let mut tracker = shared.tracker();
                     let emits = tracker.line(line, shared.now(), unix_ms());
                     shared.publish(&mut tracker, &emits);
@@ -922,6 +956,24 @@ mod tests {
         let err = locate(Some("/nonexistent/dsd-fme"), None, &root).expect_err("missing");
         assert!(err[0].contains("/nonexistent/dsd-fme"), "{err:?}");
         assert_eq!(err.len(), 3);
+    }
+
+    #[test]
+    fn keys_indicators_texts_and_positions_stay_out_of_the_log() {
+        for line in [
+            " Slot 1 DMR PI H- ALG ID: 21; KEY ID: 07;",
+            " MI(32): 12345678;",
+            " LE MI: 123456789",
+            " Slot 1 PI/LFSR and Late Entry MI Mismatch - 0001 : 0002 ",
+            " Text: _see you at the north gate",
+            " Slot 1 - SRC: 1; TGT: 2; UDT ISO8 Text: hello",
+            " Slot 0 - Talker Alias Block Num: 1; Valid Block; Talker Alias: N0CALL",
+            " Lat: 52.51630 Lon: 13.37770 (52.51630, 13.37770)",
+            " Embedded GPS: Lat: 48.1",
+        ] {
+            assert!(private(line), "{line}");
+        }
+        assert!(!private("Audio Out Device: -"));
     }
 
     #[test]
