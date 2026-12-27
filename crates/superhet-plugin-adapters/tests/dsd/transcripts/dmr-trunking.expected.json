@@ -1,0 +1,204 @@
+[
+  {
+    "data": {
+      "mode": "dmr",
+      "rest_lsn": 3,
+      "summary": "capacity-plus",
+      "system": "capacity-plus"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000001800-s2",
+      "dst": 91,
+      "encrypted": false,
+      "fid": 16,
+      "group": true,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 2621001,
+      "summary": "2621001 -> TG 91",
+      "vendor": "Motorola"
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000001800-s2",
+      "cc": 3,
+      "dst": 91,
+      "duration_ms": 100,
+      "encrypted": false,
+      "errors": 0,
+      "fid": 16,
+      "group": true,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 2,
+      "src": 2621001,
+      "summary": "2621001 -> TG 91",
+      "vendor": "Motorola",
+      "voice_errors": 0
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "model": "large",
+      "net": 2,
+      "site": "4.3",
+      "summary": "tier3 net 2 site 4.3",
+      "syscode": "C204",
+      "system": "tier3"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "data": false,
+      "dst": 91,
+      "emergency": true,
+      "group": true,
+      "lcn": 12,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621001,
+      "summary": "grant to TG 91 on channel 12",
+      "ts": 2
+    },
+    "type": "dsd.grant",
+    "v": 1
+  },
+  {
+    "data": {
+      "delivery": "confirmed",
+      "dst": 2621002,
+      "group": false,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621001,
+      "summary": "data 2621001 -> 2621002"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "id": 2621001,
+      "lat": 48.137,
+      "lon": 11.575,
+      "mode": "dmr",
+      "slot": 1,
+      "source": "locn",
+      "summary": "position 2621001: 48.13700, 11.57500"
+    },
+    "type": "dsd.position",
+    "v": 1
+  },
+  {
+    "data": {
+      "accuracy_m": 200,
+      "course_deg": 270,
+      "lat": 50.11,
+      "lon": 8.68,
+      "mode": "dmr",
+      "slot": 2,
+      "source": "lip",
+      "speed_kmh": 42.0,
+      "summary": "position ?: 50.11000, 8.68000"
+    },
+    "type": "dsd.position",
+    "v": 1
+  },
+  {
+    "data": {
+      "delivery": "unconfirmed",
+      "dst": 91,
+      "group": true,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621003,
+      "summary": "data 2621003 -> TG 91"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "delivery": "udt",
+      "dst": 2621005,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621004,
+      "summary": "data 2621004 -> 2621005"
+    },
+    "type": "dsd.data",
+    "v": 1
+  },
+  {
+    "data": {
+      "dst": 2621005,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621004,
+      "summary": "2621004 -> 2621005: hello from UDT",
+      "text": "hello from UDT"
+    },
+    "type": "dsd.message",
+    "v": 1
+  },
+  {
+    "data": {
+      "data": false,
+      "dst": 92,
+      "emergency": false,
+      "group": true,
+      "lcn": 12,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 2621001,
+      "summary": "grant to TG 92 on channel 12",
+      "ts": 1
+    },
+    "type": "dsd.grant",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "net": 4,
+      "site": "7",
+      "summary": "connect-plus net 4 site 7",
+      "system": "connect-plus"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "rest_lsn": 3,
+      "site": "2",
+      "summary": "capacity-plus site 2",
+      "system": "capacity-plus"
+    },
+    "type": "dsd.site",
+    "v": 1
+  },
+  {
+    "data": {
+      "mode": "dmr",
+      "summary": "xpt",
+      "system": "xpt"
+    },
+    "type": "dsd.site",
+    "v": 1
+  }
+]

@@ -1,0 +1,44 @@
+# Hand-written after the line formats of dsd-fme (audio_work, 44422a1): trunking signalling and data
+# layouts the synthetic signals do not produce (Capacity Plus, Tier III neighbours, NMEA position,
+# LIP, encrypted data). NOT a capture of a particular system or release.
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | CSBK
+ Capacity Plus Channel Status - FL: 1 TS: 0 RS: 0 - Rest LSN: 3 - Single Block
+  LSN 01:  9001;  LSN 02: Idle;  LSN 03:  Rest;  LSN 04: Group;
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | CSBK
+ Capacity Plus Adjacent Sites
+  Site: 2 Rest: 1; Site: 3 Rest: 5;
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=03 | VLC
+ SLOT 2 TGT=91 SRC=2621001 FLCO=0x04 FID=0x10 SVC=0x00 Cap+ Group Call Rest LSN: 3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=03 | TLC
+---
+---
+---
+---
+---
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | CSBK
+ C_ALOHA_SYS_PARMS: Large; Net ID: 2; Site ID: 4.3; Cat: A; SYS: C204;
+ Announcements (C_BCAST)  Adjacent Site Information (Adjacent_Site)
+ Large; Net ID: 2; Site ID: 5.1; SYS: C208; Online; CC Pri: 3; AC Pri: 3; LPCN: 12;
+ Talkgroup Voice Channel Grant (TV_GRANT) - Logical
+  LPCN: 0012; TS: 2; LPCN+TS: 0026; Target: 00000091 - Source: 02621001 Emergency;
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | DATA
+ Slot 1 Data Header - Indiv - Confirmed Delivery - Response Requested - Source: 2621001 Target: 2621002
+ NMEA / LOCN; Source: 2621001; 2026/12/01 10:00:00 (48.13700°, 11.57500°);
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=03 | USBD
+ USBD - Location Information Protocol; Src(Hash); 017;  Lat: 50.11000°N Lon: 8.68000°E (50.11000, 8.68000); Spd: 42 km/h; Dir: 270°
+  Position Error: Less than 200m
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | DATA
+ Slot 1 Data Header - Group - Unconfirmed Delivery - Source: 2621003 Target: 91
+ Slot 1 - Encrypted PDU;
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | R12U (CRC ERR)
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | DATA
+ Slot 1 - SRC: 2621004; TGT: 2621005; UDT ISO8 Text: hello from UDT
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=03 | CSBK
+ Broadcast Voice Channel Grant (BTV_GRANT) - Logical
+  LPCN: 0012; TS: 1; LPCN+TS: 0025; Target: 00000092 - Source: 02621001
+ SLCO Connect Plus Control Channel - Net ID: 4 Site ID: 7
+ SLCO Capacity Plus Site: 2 - Rest LSN: 3 - RS: 00
+ Capacity Plus Channel Status - FL: 1 TS: 0 RS: 0 - Rest LSN: 3 - Single Block
+ Bank One F80 Private or Data Call(s) -  LSN 05: TGT 1234;
+  LSN 05:  1234;  LSN 06:  4321;  LSN 07: Idle;  LSN 08: Idle;
+ Hytera XPT Site Status - Free LCN: 2 SN: 0

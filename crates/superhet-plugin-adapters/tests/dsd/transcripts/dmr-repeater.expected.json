@@ -1,28 +1,30 @@
 [
   {
     "data": {
-      "call": "1700000003200-s1",
+      "call": "1700000001630-s1",
       "cc": 1,
       "dst": 9001,
       "encrypted": false,
       "group": true,
       "mode": "dmr",
       "slot": 1,
-      "src": 1200001
+      "src": 1200001,
+      "summary": "1200001 -> TG 9001"
     },
     "type": "dsd.call.start",
     "v": 1
   },
   {
     "data": {
-      "call": "1700000007800-s2",
+      "call": "1700000002860-s2",
       "cc": 1,
       "dst": 9002,
       "encrypted": false,
       "group": true,
       "mode": "dmr",
       "slot": 2,
-      "src": 1200002
+      "src": 1200002,
+      "summary": "1200002 -> TG 9002"
     },
     "type": "dsd.call.start",
     "v": 1
@@ -30,30 +32,34 @@
   {
     "data": {
       "audio_ms": 0,
-      "call": "1700000003200-s1",
+      "call": "1700000001630-s1",
       "cc": 1,
       "dst": 9001,
-      "duration_ms": 8000,
+      "duration_ms": 3360,
       "encrypted": false,
+      "errors": 0,
       "group": true,
       "mode": "dmr",
       "reason": "eos",
       "slot": 1,
-      "src": 1200001
+      "src": 1200001,
+      "summary": "1200001 -> TG 9001",
+      "voice_errors": 4
     },
     "type": "dsd.call.end",
     "v": 1
   },
   {
     "data": {
-      "call": "1700000016300-s1",
+      "call": "1700000006430-s1",
       "cc": 1,
       "dst": 9001,
       "encrypted": true,
       "group": true,
       "mode": "dmr",
       "slot": 1,
-      "src": 1200003
+      "src": 1200003,
+      "summary": "1200003 -> TG 9001, encrypted"
     },
     "type": "dsd.call.start",
     "v": 1
@@ -61,16 +67,19 @@
   {
     "data": {
       "audio_ms": 0,
-      "call": "1700000007800-s2",
+      "call": "1700000002860-s2",
       "cc": 1,
       "dst": 9002,
-      "duration_ms": 9300,
+      "duration_ms": 3720,
       "encrypted": false,
+      "errors": 0,
       "group": true,
       "mode": "dmr",
       "reason": "eos",
       "slot": 2,
-      "src": 1200002
+      "src": 1200002,
+      "summary": "1200002 -> TG 9002",
+      "voice_errors": 180
     },
     "type": "dsd.call.end",
     "v": 1
@@ -78,16 +87,19 @@
   {
     "data": {
       "audio_ms": 0,
-      "call": "1700000016300-s1",
+      "call": "1700000006430-s1",
       "cc": 1,
       "dst": 9001,
-      "duration_ms": 6000,
+      "duration_ms": 1560,
       "encrypted": true,
+      "errors": 0,
       "group": true,
       "mode": "dmr",
       "reason": "eos",
       "slot": 1,
-      "src": 1200003
+      "src": 1200003,
+      "summary": "1200003 -> TG 9001, encrypted",
+      "voice_errors": 0
     },
     "type": "dsd.call.end",
     "v": 1

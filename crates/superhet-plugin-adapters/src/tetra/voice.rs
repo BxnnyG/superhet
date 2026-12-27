@@ -157,6 +157,31 @@ impl Selector {
         &self.selection
     }
 
+    /// A new transmission on the channel of the call `auto` is on is heard at once: the hang
+    /// time is for calls on other slots. For channels where a slot carries one transmission at a
+    /// time and nothing says which belongs to which conversation (DMR).
+    pub fn take_over(&mut self, candidate: &Candidate, now: u64) {
+        let replaces = self.selection.rule == Rule::Auto
+            && !candidate.withheld
+            && self.wants(candidate)
+            && self.current.as_ref().is_some_and(|c| {
+                c.heard.call != candidate.call && c.heard.slots == candidate.slots
+            });
+        if replaces {
+            self.take(candidate, now);
+        }
+    }
+
+    /// What was offered as `from` turns out to be the call `to`: its set-up arrived late.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        let heard = self.current.iter_mut().map(|c| &mut c.heard);
+        for call in heard.chain(self.fresh.iter_mut().map(|(c, ..)| c)) {
+            if call.call == from {
+                to.clone_into(&mut call.call);
+            }
+        }
+    }
+
     /// The receiver was moved: nothing is waited for.
     pub fn reset(&mut self) {
         self.current = None;

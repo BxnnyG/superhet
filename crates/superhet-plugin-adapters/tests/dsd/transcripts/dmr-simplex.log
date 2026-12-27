@@ -1,36 +1,50 @@
-# Captured from dsd-fme (audio_work, 44422a1), one radio in direct mode: a group call, then a private call.
-# Input: scripts/gen-dmr-iq.py simplex. Colours removed, times replaced.
+# Captured from dsd-fme (audio_work, 44422a1) as `dsd-fme -i - -o - -fs -Z`, one radio in direct mode: a group call, then a private call.
+# Input: scripts/gen-dmr-iq.py simplex. Colours removed, times replaced, vocoder lines without errors and
+# the banner left out.
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=XX | CACH/Burst FEC ERR
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=XX | VLC
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87][F3][B7][F0]
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | TLC
- SLOT 1 TGT=9 SRC=1234567 Group Call
+ SLOT 1 TGT=9 SRC=1234567 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+ DMR PDU Payload [00][00][00][00][00][09][12][D6][87][FC][B8][FF]
 Sync: no sync
----
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | CACH/Burst FEC ERR
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VLC
- SLOT 1 TGT=7654321 SRC=1234567 Private Call
+ SLOT 1 TGT=7654321 SRC=1234567 FLCO=0x03 FID=0x00 SVC=0x00 Private Call
+ DMR PDU Payload [03][00][00][74][CB][B1][12][D6][87][C0][51][B9]
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=7654321 SRC=1234567 Private Call
+ AMBE 509E7C0965DF80 err = [1] [1]
+ SLOT 1 TGT=7654321 SRC=1234567 FLCO=0x03 FID=0x00 SVC=0x00 Private Call
+ DMR PDU Payload [03][00][00][74][CB][B1][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=7654321 SRC=1234567 Private Call
+ SLOT 1 TGT=7654321 SRC=1234567 FLCO=0x03 FID=0x00 SVC=0x00 Private Call
+ DMR PDU Payload [03][00][00][74][CB][B1][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=7654321 SRC=1234567 Private Call
+ SLOT 1 TGT=7654321 SRC=1234567 FLCO=0x03 FID=0x00 SVC=0x00 Private Call
+ DMR PDU Payload [03][00][00][74][CB][B1][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
- SLOT 1 TGT=7654321 SRC=1234567 Private Call
+ SLOT 1 TGT=7654321 SRC=1234567 FLCO=0x03 FID=0x00 SVC=0x00 Private Call
+ DMR PDU Payload [03][00][00][74][CB][B1][12][D6][87] SB: 00000000000 - 000;
 12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | TLC
- SLOT 1 TGT=7654321 SRC=1234567 Private Call
+ SLOT 1 TGT=7654321 SRC=1234567 FLCO=0x03 FID=0x00 SVC=0x00 Private Call
+ DMR PDU Payload [03][00][00][74][CB][B1][12][D6][87][CF][5E][B6]
 Sync: no sync
----

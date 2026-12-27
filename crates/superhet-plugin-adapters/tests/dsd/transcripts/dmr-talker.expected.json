@@ -1,0 +1,95 @@
+[
+  {
+    "data": {
+      "broadcast": true,
+      "call": "1700000001630-s1",
+      "cc": 1,
+      "dst": 9001,
+      "emergency": true,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "priority": 2,
+      "slot": 1,
+      "src": 1200001,
+      "summary": "1200001 -> TG 9001, emergency"
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000002260-s2",
+      "cc": 1,
+      "dst": 9002,
+      "encrypted": true,
+      "group": true,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200002,
+      "summary": "1200002 -> TG 9002, encrypted"
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "accuracy_m": 20,
+      "id": 1200001,
+      "lat": 48.137,
+      "lon": 11.575,
+      "mode": "dmr",
+      "slot": 1,
+      "source": "embedded",
+      "summary": "position 1200001: 48.13700, 11.57500"
+    },
+    "type": "dsd.position",
+    "v": 1
+  },
+  {
+    "data": {
+      "algorithm": "0x21",
+      "audio_ms": 0,
+      "call": "1700000002260-s2",
+      "cc": 1,
+      "dst": 9002,
+      "duration_ms": 2340,
+      "encrypted": true,
+      "errors": 0,
+      "group": true,
+      "key_id": 7,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 2,
+      "src": 1200002,
+      "summary": "1200002 -> TG 9002, encrypted",
+      "voice_errors": 111
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  },
+  {
+    "data": {
+      "alias": "N0CALL Test Radio",
+      "audio_ms": 0,
+      "broadcast": true,
+      "call": "1700000001630-s1",
+      "cc": 1,
+      "dst": 9001,
+      "duration_ms": 4440,
+      "emergency": true,
+      "encrypted": false,
+      "errors": 0,
+      "group": true,
+      "mode": "dmr",
+      "priority": 2,
+      "reason": "eos",
+      "slot": 1,
+      "src": 1200001,
+      "summary": "1200001 (N0CALL Test Radio) -> TG 9001, emergency",
+      "voice_errors": 293
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  }
+]

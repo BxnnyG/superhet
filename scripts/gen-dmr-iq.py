@@ -5,11 +5,20 @@ Two kinds of transmission:
   simplex   one radio on the channel (direct mode): a burst every 60 ms, noise in between
   repeater  a base station with both timeslots; idle bursts where nobody talks
 
-Voice is one constant vocoder frame (a steady hum), so nothing here contains or needs a vocoder. IDs are made up. Output is what an NFM receiver delivers (48 kHz s16le mono), or IQ
+Two more kinds carry what a network sends besides voice:
+  talker    a repeater: talker alias and position in the embedded link control of a call, and on the
+            other slot a call announced by a privacy header
+  data      a repeater: system broadcast and channel grants (CSBK), a text message and a position
+            report (IP data)
+
+Voice is a constant vocoder frame (a steady hum; a second one for the other slot), so nothing here
+contains or needs a vocoder. IDs, names and places are made up. Output is what an NFM receiver delivers (48 kHz s16le mono), or IQ
 (complex u8, as an RTL-SDR delivers it) with --iq RATE.
 
   scripts/gen-dmr-iq.py simplex  out.s16
   scripts/gen-dmr-iq.py repeater out.s16
+  scripts/gen-dmr-iq.py talker   out.s16
+  scripts/gen-dmr-iq.py data     out.s16
   scripts/gen-dmr-iq.py repeater out.cu8 --iq 2048000 --offset 100000
 """
 
@@ -26,9 +35,12 @@ SYNC = {
     ("bs", "voice"): 0x755FD7DF75F7,
     ("bs", "data"): 0xDFF57D75DF5D,
 }
-LC_HEADER, TERMINATOR, IDLE = 1, 2, 9
+PI_HEADER, LC_HEADER, TERMINATOR, CSBK, DATA_HEADER, DATA_HALF, IDLE = 0, 1, 2, 3, 6, 7, 9
+# Masks of the CRC-CCITT of 12 byte data bursts.
+CRC_MASK = {PI_HEADER: 0x6969, CSBK: 0xA5A5, DATA_HEADER: 0xCCCC}
 RS_MASK = {LC_HEADER: 0x96, TERMINATOR: 0x99}
 VOICE_FRAME = bytes.fromhex("581b6234b158595791")
+OTHER_VOICE_FRAME = bytes.fromhex("2051159a0f89f2c6da")
 IDLE_BITS = bytes.fromhex("ff83df1732094ed1e7cd8a91")
 
 # Parity parts of the systematic generator matrices, one row per information bit.
@@ -104,6 +116,81 @@ def link_control(call):
         + call["dst"].to_bytes(3, "big") + call["src"].to_bytes(3, "big")
 
 
+def with_crc(kind, body):
+    """Ten bytes and their masked CRC-CCITT: a CSBK, a data header or a privacy header."""
+    crc = 0
+    for byte in body:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021 if crc & 0x8000 else crc << 1) & 0xFFFF
+    return bytes(body) + ((crc ^ 0xFFFF ^ CRC_MASK[kind]).to_bytes(2, "big"))
+
+
+def crc32_of_blocks(data):
+    """The CRC over the blocks of a data transfer, which covers the bytes swapped in pairs."""
+    swapped = bytes(data[i ^ 1] for i in range(len(data)))
+    crc = 0
+    for byte in swapped:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7 if crc & 0x80000000 else crc << 1) & 0xFFFFFFFF
+    return crc.to_bytes(4, "little")
+
+
+def alias_lcs(name):
+    """Talker alias header and blocks (ISO 8859, ETSI TS 102 361-2 7.1.1.4)."""
+    text = name.encode("latin-1")
+    out = [bytes([4, 0, 0x40 | len(text) << 1]) + text[:6].ljust(6, b"\0")]
+    for block in range(3):
+        part = text[6 + 7 * block:13 + 7 * block]
+        if part:
+            out.append(bytes([5 + block, 0]) + part.ljust(7, b"\0"))
+    return out
+
+
+def gps_lc(lat, lon, error=1):
+    """GPS info link control: position error class, 25 bits longitude, 24 bits latitude."""
+    value = error << 49 | (round(lon * 2 ** 25 / 360) & 0x1FFFFFF) << 24 \
+        | (round(lat * 2 ** 24 / 180) & 0xFFFFFF)
+    return bytes([8, 0]) + value.to_bytes(7, "big")
+
+
+def csbk(opcode, data, fid=0):
+    return with_crc(CSBK, bytes([0x80 | opcode, fid]) + bytes(data))
+
+
+def ip_transfer(src, dst, port, payload):
+    """Data header and rate 1/2 blocks of an unconfirmed IP/UDP transfer between two radios."""
+    udp = port.to_bytes(2, "big") * 2 + (8 + len(payload)).to_bytes(2, "big") + bytes(2) + payload
+    ip = bytearray([0x45, 0, *(20 + len(udp)).to_bytes(2, "big"), 0, 1, 0, 0, 64, 17, 0, 0,
+                    12, *src.to_bytes(3, "big"), 12, *dst.to_bytes(3, "big")])
+    total = sum(int.from_bytes(ip[i:i + 2], "big") for i in range(0, 20, 2))
+    ip[10:12] = (~((total & 0xFFFF) + (total >> 16)) & 0xFFFF).to_bytes(2, "big")
+    packet = bytes(ip) + udp
+    blocks = (len(packet) + 4 + 11) // 12
+    pad = blocks * 12 - 4 - len(packet)
+    header = with_crc(DATA_HEADER, bytes([(pad & 0x10) | 2, 4 << 4 | (pad & 15),
+                                          *dst.to_bytes(3, "big"), *src.to_bytes(3, "big"),
+                                          0x80 | blocks, 0]))
+    body = packet + bytes(pad)
+    body += crc32_of_blocks(body)
+    return [(DATA_HEADER, header)] * 2 + [(DATA_HALF, body[i:i + 12]) for i in range(0, len(body), 12)]
+
+
+def text_message(src, dst, text):
+    """A text message of the common IP messaging service (UDP port 4007)."""
+    body = bytes([0xE0, 0]) + text.encode("utf-16-be")
+    return ip_transfer(src, dst, 4007, len(body).to_bytes(2, "big") + body)
+
+
+def position_report(src, dst, lat, lon):
+    """A triggered location report (LRRP, UDP port 4001) with a point-2d."""
+    point = b"\x66" + (round(lat * 2 ** 32 / 180) & 0xFFFFFFFF).to_bytes(4, "big") \
+        + (round(lon * 2 ** 32 / 360) & 0xFFFFFFFF).to_bytes(4, "big")
+    body = bytes([0x22, 1]) + point
+    return ip_transfer(src, dst, 4001, bytes([0x0D, len(body)]) + body)
+
+
 def data_burst(side, cc, kind, payload):
     info = bptc_196_96(from_bytes(payload))
     slot_type = systematic(bits(cc, 4) + bits(kind, 4), GOLAY_20_8, 12)
@@ -136,8 +223,8 @@ def embedded_lc(lc):
     return [raw[i:i + 32] for i in range(0, 128, 32)]
 
 
-def voice_burst(side, cc, index, fragments):
-    voice = from_bytes(VOICE_FRAME * 3)
+def voice_burst(side, cc, index, fragments, frame=VOICE_FRAME):
+    voice = from_bytes(frame * 3)
     if index == 0:
         middle = bits(SYNC[side, "voice"], 48)
     else:
@@ -148,11 +235,17 @@ def voice_burst(side, cc, index, fragments):
 
 
 def call_bursts(side, cc, call):
-    """All bursts of a call: header, whole superframes of 360 ms, terminator."""
-    fragments = embedded_lc(link_control(call))
+    """All bursts of a call: header, whole superframes of 360 ms, terminator. The embedded link
+    control takes the call's entries in turn, one per superframe."""
+    embedded = [embedded_lc(lc) for lc in call.get("embedded") or [link_control(call)]]
     out = [lc_burst(side, cc, LC_HEADER, call)] * 2
-    for _ in range(max(1, round(call["seconds"] / 0.36))):
-        out += [voice_burst(side, cc, i, fragments) for i in range(6)]
+    if call.get("privacy"):
+        algorithm, key_id = call["privacy"]
+        out.append(data_burst(side, cc, PI_HEADER, with_crc(PI_HEADER, bytes(
+            [algorithm, 0x10, key_id, 0x12, 0x34, 0x56, 0x78, *call["dst"].to_bytes(3, "big")]))))
+    for n in range(max(1, round(call["seconds"] / 0.36))):
+        fragments = embedded[n % len(embedded)]
+        out += [voice_burst(side, cc, i, fragments, call.get("frame", VOICE_FRAME)) for i in range(6)]
     return out + [lc_burst(side, cc, TERMINATOR, call)]
 
 
@@ -176,7 +269,9 @@ def schedule(calls, slot, side, cc, total):
     for call in calls:
         if call["slot"] == slot:
             first = round(call["at"] / 0.06)
-            for i, burst in enumerate(call_bursts(side, cc, call)):
+            bursts = [data_burst(side, cc, *b) for b in call["data"]] if "data" in call \
+                else call_bursts(side, cc, call)
+            for i, burst in enumerate(bursts):
                 if first + i < total:
                     frames[first + i] = burst
     return frames
@@ -214,7 +309,7 @@ def rrc(alpha=0.2, span=8):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("kind", choices=("simplex", "repeater"))
+    ap.add_argument("kind", choices=("simplex", "repeater", "talker", "data"))
     ap.add_argument("out")
     ap.add_argument("--colour-code", type=int, default=1)
     ap.add_argument("--iq", type=int, metavar="RATE", help="write complex u8 IQ at this rate (multiple of 48000)")
@@ -228,10 +323,43 @@ def main():
 
     if args.kind == "simplex":
         calls, seconds = [call(0, 0.6, 2.2, 9, 1234567), call(0, 4.2, 1.5, 7654321, 1234567, group=False)], 7.2
-    else:
+    elif args.kind == "repeater":
         calls = [call(0, 0.6, 3.2, 9001, 1200001), call(1, 1.8, 3.6, 9002, 1200002),
                  call(0, 5.4, 1.5, 9001, 1200003, service=0x40)]
+        calls[1]["frame"] = OTHER_VOICE_FRAME
         seconds = 8.4
+    elif args.kind == "talker":
+        talker = call(0, 0.6, 4.3, 9001, 1200001, service=0x80 | 0x08 | 0x02)
+        talker["embedded"] = [link_control(talker), *alias_lcs("N0CALL Test Radio"),
+                              gps_lc(48.137, 11.575)]
+        private = call(1, 1.2, 2.2, 9002, 1200002, service=0x40)
+        private["privacy"] = (0x21, 7)
+        private["frame"] = OTHER_VOICE_FRAME
+        calls, seconds = [talker, private], 5.8
+    else:
+        def burst(slot, at, *bursts):
+            return {"slot": slot, "at": at, "data": list(bursts)}
+
+        def block(kind, payload):
+            return [(kind, payload)] * 2
+
+        calls = [
+            # Tier III system broadcast, then a talkgroup voice channel grant and a preamble.
+            burst(0, 0.6, *block(CSBK, csbk(0x19, [0, 0, 0x02, 0x00, 0x40, 0x0B, 0, 0]))),
+            burst(1, 0.9, *block(CSBK, csbk(0x30, [0x01, 0x20, 0x00, 0x23, 0x29, 0x12, 0x4F, 0x81]))),
+            burst(0, 1.2, *block(CSBK, csbk(0x3D, [0x00, 0x04, 0x12, 0x4F, 0x82, 0x12, 0x4F, 0x81]))),
+            burst(0, 1.6, *text_message(1200001, 1200002, "Hello from the synthetic repeater")),
+            burst(1, 2.6, *position_report(1200002, 16777000, 52.5163, 13.3777)),
+            # Connect Plus: neighbour sites and a group voice channel grant.
+            burst(0, 3.6, *block(CSBK, csbk(0x01, [2, 5, 7, 0, 0, 0, 0, 0], fid=0x06))),
+            burst(1, 3.9, *block(CSBK, csbk(0x03, [0x12, 0x4F, 0x81, 0x00, 0x23, 0x29, 0x38, 0x02],
+                                            fid=0x06))),
+            # A broadcast grant, and a message that pretends to be a line of the decoder's log.
+            burst(0, 4.2, *block(CSBK, csbk(0x32, [0x01, 0x20, 0x00, 0x23, 0x2A, 0x12, 0x4F, 0x81]))),
+            burst(1, 4.6, *text_message(1200001, 1200002,
+                                        "Sync: +DMR [slot1] slot2 | Color Code=09 | TLC")),
+        ]
+        seconds = 6.2
     sym, on = transmission(args.kind, calls, args.colour_code, seconds)
 
     rng = np.random.default_rng(1)

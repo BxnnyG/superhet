@@ -1,0 +1,585 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DMR / dPMR / NXDN status document",
+  "description": "The `status` member of GET /api/v1/plugin-instances/{id}/status. Every list is capped and ages out (docs/plugins-dsd.md). Absent means unknown. Members are only ever added.",
+  "type": "object",
+  "required": [
+    "tool",
+    "now",
+    "last",
+    "calls"
+  ],
+  "properties": {
+    "tool": {
+      "type": "object"
+    },
+    "now": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "properties": {
+          "call": {},
+          "mode": {},
+          "slot": {},
+          "src": {},
+          "dst": {},
+          "group": {},
+          "cc": {},
+          "ran": {},
+          "encrypted": {},
+          "algorithm": {},
+          "key_id": {},
+          "priority": {},
+          "fid": {},
+          "vendor": {},
+          "alias": {},
+          "emergency": {},
+          "broadcast": {},
+          "ovcm": {},
+          "summary": {},
+          "started_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "voice_errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "position": {
+            "type": "object",
+            "properties": {
+              "lat": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "lon": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "source": {
+                "enum": [
+                  "embedded",
+                  "lip",
+                  "lrrp",
+                  "locn",
+                  "gps"
+                ],
+                "description": "embedded: in the voice call's link control."
+              },
+              "speed_kmh": {
+                "type": "number"
+              },
+              "course_deg": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 360
+              },
+              "accuracy_m": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "altitude_m": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "lat",
+              "lon",
+              "source"
+            ],
+            "additionalProperties": false
+          },
+          "audio": {
+            "enum": [
+              "heard",
+              "withheld",
+              "not-selected"
+            ]
+          }
+        },
+        "required": [
+          "call",
+          "encrypted",
+          "started_unix_ms"
+        ]
+      }
+    },
+    "last": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "messages": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "signal": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "repeater",
+            "simplex"
+          ]
+        },
+        "cc": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "ran": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "slots": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "use": {
+            "enum": [
+              "idle",
+              "traffic",
+              "data",
+              "control",
+              null
+            ]
+          },
+          "last_seen_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "voice_errors": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "slot",
+          "last_seen_unix_ms"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "use": {
+            "enum": [
+              "traffic",
+              "data",
+              "control"
+            ]
+          },
+          "from_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          },
+          "to_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          },
+          "call": {
+            "type": "string"
+          },
+          "dst": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "talker": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "encrypted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slot",
+          "use",
+          "from_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "What each timeslot carried in the last 120 s, by slot and then time; same shape as TETRA's."
+    },
+    "ids": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "enum": [
+              "group",
+              "subscriber",
+              "unknown"
+            ]
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "partner": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last": {
+            "enum": [
+              "voice",
+              "data",
+              "message",
+              "position",
+              "grant",
+              "signalling"
+            ]
+          },
+          "encrypted": {
+            "type": "boolean"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "position": {
+            "type": "object",
+            "properties": {
+              "lat": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "lon": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "source": {
+                "enum": [
+                  "embedded",
+                  "lip",
+                  "lrrp",
+                  "locn",
+                  "gps"
+                ],
+                "description": "embedded: in the voice call's link control."
+              },
+              "speed_kmh": {
+                "type": "number"
+              },
+              "course_deg": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 360
+              },
+              "accuracy_m": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "altitude_m": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "lat",
+              "lon",
+              "source"
+            ],
+            "additionalProperties": false
+          },
+          "last_heard_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "calls",
+          "messages",
+          "last_heard_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Radios and talkgroups heard, latest first; aged out after 1 h."
+    },
+    "site": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "enum": [
+            "tier3",
+            "capacity-plus",
+            "connect-plus",
+            "xpt",
+            "nxdn"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "net": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "site": {
+          "type": "string"
+        },
+        "syscode": {
+          "type": "string"
+        },
+        "rest_lsn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "neighbours": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string"
+              },
+              "net": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rest_lsn": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "last_seen_unix_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Unix time in ms."
+              }
+            },
+            "required": [
+              "site",
+              "last_seen_unix_ms"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "lsns": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "lsn": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "use": {
+                "enum": [
+                  "group",
+                  "private",
+                  "idle",
+                  "rest",
+                  "busy"
+                ]
+              },
+              "id": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "lsn",
+              "use"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "system"
+      ],
+      "additionalProperties": false,
+      "description": "Trunking system, when it says what it is."
+    },
+    "channels": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "properties": {
+          "lcn": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "src": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dst": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "group": {
+            "type": "boolean"
+          },
+          "data": {
+            "type": "boolean"
+          },
+          "emergency": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "last_seen_unix_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix time in ms."
+          }
+        },
+        "required": [
+          "data",
+          "emergency",
+          "count",
+          "last_seen_unix_ms"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Channel grants; aged out after 60 s."
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "auto",
+            "slot",
+            "ssi",
+            "both"
+          ]
+        },
+        "selected_slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "selected_ssi": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777215
+        },
+        "blocked": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16777215
+          }
+        },
+        "preferred": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16777215
+          }
+        },
+        "call": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "calls": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "string"
+          },
+          "description": "mode both: the calls that are heard."
+        },
+        "silent": {
+          "enum": [
+            "disabled",
+            "no-codec",
+            "no-call",
+            "no-voice",
+            "hang",
+            "encrypted",
+            "slot-unknown",
+            "not-selected"
+          ],
+          "description": "Why no call is heard; present exactly when `call` is absent."
+        }
+      },
+      "required": [
+        "mode",
+        "blocked",
+        "preferred"
+      ],
+      "additionalProperties": false,
+      "description": "The selection and what is heard."
+    }
+  }
+}

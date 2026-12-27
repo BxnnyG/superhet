@@ -1,0 +1,84 @@
+# Hand-written after the real tool's DMR repeater log: two clear calls on both slots, the one on slot 1 ending first. Every step is 40 ms.
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+ SLOT 1 TGT=9001 SRC=1200001 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+ SLOT 2 TGT=9002 SRC=1200002 FLCO=0x00 FID=0x00 SVC=0x00 Group Call
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | TLC
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+---
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | TLC

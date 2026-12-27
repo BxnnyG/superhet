@@ -2,13 +2,13 @@
   {
     "data": {
       "call": "1700000001900-s1",
-      "cc": 1,
       "dst": 91,
       "encrypted": false,
       "group": true,
       "mode": "dmr",
       "slot": 1,
-      "src": 3101234
+      "src": 3101234,
+      "summary": "3101234 -> TG 91"
     },
     "type": "dsd.call.start",
     "v": 1
@@ -16,13 +16,13 @@
   {
     "data": {
       "call": "1700000002700-s2",
-      "cc": 1,
       "dst": 4000123,
       "encrypted": false,
       "group": false,
       "mode": "dmr",
       "slot": 2,
-      "src": 2620001
+      "src": 2620001,
+      "summary": "2620001 -> 4000123"
     },
     "type": "dsd.call.start",
     "v": 1
@@ -31,15 +31,17 @@
     "data": {
       "audio_ms": 0,
       "call": "1700000001900-s1",
-      "cc": 1,
       "dst": 91,
       "duration_ms": 1500,
       "encrypted": false,
+      "errors": 0,
       "group": true,
       "mode": "dmr",
       "reason": "eos",
       "slot": 1,
-      "src": 3101234
+      "src": 3101234,
+      "summary": "3101234 -> TG 91",
+      "voice_errors": 0
     },
     "type": "dsd.call.end",
     "v": 1
@@ -52,11 +54,14 @@
       "dst": 4000123,
       "duration_ms": 1400,
       "encrypted": false,
+      "errors": 0,
       "group": false,
       "mode": "dmr",
       "reason": "eos",
       "slot": 2,
-      "src": 2620001
+      "src": 2620001,
+      "summary": "2620001 -> 4000123",
+      "voice_errors": 0
     },
     "type": "dsd.call.end",
     "v": 1
