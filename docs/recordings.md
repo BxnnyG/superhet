@@ -34,6 +34,7 @@ Design: ADR-0028. Everything runs in `superhet-api`; the files live in `SUPERHET
 |---|---|---|
 | `SUPERHET_RECORDINGS_DIR` | `/data/recordings` | where files go (`audio/`, `iq/`) |
 | `SUPERHET_RECORDINGS_MAX_GB` | 20 | quota; `0` = unlimited |
+| `SUPERHET_DISK_RESERVE_MB` | 2048 | free disk space to keep, in MiB; `0` = no check |
 | `SUPERHET_REPLAY_SECONDS` | 60 | replay window, 5..600 |
 | `SUPERHET_IQ_RING_SECONDS` | 0 (off) | sdrd: IQ ring window, 0..300 s; per device daemon |
 | `SUPERHET_IQ_RING_MAX_MB` | 512 | sdrd: memory cap of the IQ ring, 1..8192 MB |
@@ -41,6 +42,22 @@ Design: ADR-0028. Everything runs in `superhet-api`; the files live in `SUPERHET
 Quota: before every start and every 30 s the oldest finished recordings that are not *kept* are
 deleted until the total is below 90 % of the quota. If only kept ones remain a new recording is
 refused (HTTP 507 `quota_full`) and running ones stop with `end_reason` `quota`.
+
+Disk reserve: the recordings usually share their disk with PostgreSQL. While less than
+`SUPERHET_DISK_RESERVE_MB` would remain, no recording starts (HTTP 507 `disk_full`), running ones
+stop with `end_reason` `disk_full`, map tiles are served but not cached, and the Recordings tab
+says so. Nothing is deleted for the reserve; only the quota does that. Backups, weather images and
+the aircraft database are not covered.
+
+## Gaps and outages
+
+Only what was received is stored; no silence or zero samples are inserted, so decoders never see
+made-up data. When data is missing for 1 s or more, `meta.gaps` lists
+`{at_ms, unix_ms, length_ms}` (position in the file, wall-clock start, missing time) and
+`meta.gap_ms` the total; the library shows them. Audio gaps come from the capture times of the
+frames (squelch silence is not a gap), IQ gaps from arrival times. While the receiver reports no
+signal (or the bus is down) a running recording waits up to 15 minutes instead of ending after
+the usual 15 s. On `docker stop` the api closes all recordings (`end_reason` `shutdown`).
 
 ## IQ ring (wideband instant replay)
 
@@ -97,7 +114,7 @@ and ends as `failed` with `meta.incomplete` and `meta.end_reason` (`overrun`, `g
 - `GET /recordings?dev=&kind=audio|iq&state=&keep=&q=&before=&limit=` ->
   `{"v":1,"recordings":[...],"next_before":id|null}`, newest first.
 - `GET /recordings/config` -> `{available, replay_seconds, max_bytes, used_bytes, quota_exhausted,
-  replay_buffers, hit_recording, limits}`.
+  disk_free_bytes, disk_reserve_bytes, disk_low, replay_buffers, hit_recording, limits}`.
 - `GET /recordings/{id}` · `PATCH` `{"title"?,"keep"?}` · `DELETE` (409 `recording_active` while
   running) · `POST /recordings/{id}/stop`.
 - `GET /recordings/{id}/file[?download=true][&part=meta]` (Range supported).
@@ -121,6 +138,7 @@ and ends as `failed` with `meta.incomplete` and `meta.end_reason` (`overrun`, `g
 A recording is `{id, kind, source: manual|replay|scanner, state: recording|done|interrupted|failed,
 title, device, vfo, freq_hz, mode, owner (operators only), started_ms, stopped_ms, duration_ms,
 size_bytes, keep, meta}`. Errors: `{"v":1,"ok":false,"code","error"}`; codes `quota_full` (507),
+`disk_full` (507),
 `too_many` (409), `empty` (404), `recording_active`, `not_running`, `device_read_only`,
 `device_forbidden`, `invalid`.
 

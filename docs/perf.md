@@ -127,6 +127,10 @@ Example scrape config for a Prometheus container on the compose network:
 | `superhet_sdrd_iq_blocks_total` | counter | IQ blocks the DSP thread processed |
 | `superhet_sdrd_iq_samples_total` | counter | IQ samples processed (rate check: should grow by the sample rate per second) |
 | `superhet_sdrd_dropped_blocks_total{stage}` | counter | blocks dropped because a consumer lagged: `device` (device thread to DSP thread), `vfo` (DSP thread to VFO thread) |
+| `superhet_sdrd_source_losses_total` | counter | times the sample stream of the source was lost |
+| `superhet_sdrd_source_reopen_attempts_total` | counter | attempts to reopen a lost source |
+| `superhet_sdrd_signal_present{device}` | gauge | 1 while samples arrive |
+| `superhet_sdrd_signal_lost_seconds{device}` | gauge | seconds without samples (0 while they arrive) |
 | `superhet_sdrd_dropped_frames_total{stream}` | counter | output frames dropped by the publishers (bus down or lagging): `spectrum`, `zoom`, `audio`, `rds`, `tones`, `tap` (plugin input) |
 | `superhet_sdrd_clipped_percent{device}` | gauge | share of samples at the ADC rails in the last 5 s |
 | `superhet_sdrd_adc_overload{device}` | gauge | 1 while more than 1 % clips |

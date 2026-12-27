@@ -66,6 +66,10 @@ export function endReason(r: Recording): string | null {
       return "Stopped at its size or time limit.";
     case "quota":
       return "Stopped: the recordings quota is used up.";
+    case "disk_full":
+      return "Stopped: the disk is nearly full.";
+    case "shutdown":
+      return "Stopped because the server shut down.";
     case "stream_ended":
       return "Ended: the receiver stopped sending.";
     case "silence":
@@ -79,6 +83,29 @@ export function endReason(r: Recording): string | null {
     default:
       return null;
   }
+}
+
+/** What is missing in a recording, from `meta.gaps`; null when nothing is. */
+export function gapSummary(r: Recording): { text: string; lines: string[] } | null {
+  const gaps = Array.isArray(r.meta.gaps) ? r.meta.gaps : [];
+  const valid = gaps.flatMap((g: unknown) => {
+    const { at_ms, unix_ms, length_ms } = (g ?? {}) as Record<string, unknown>;
+    return typeof at_ms === "number" && typeof unix_ms === "number" && typeof length_ms === "number"
+      ? [{ at: at_ms, unix: unix_ms, length: length_ms }]
+      : [];
+  });
+  if (valid.length === 0) return null;
+  const total =
+    typeof r.meta.gap_ms === "number" ? r.meta.gap_ms : valid.reduce((sum, g) => sum + g.length, 0);
+  const count = valid.length === 1 ? "1 gap" : `${valid.length} gaps`;
+  return {
+    text: `${count}: ${formatClock(total)} missing`,
+    lines: valid.map(
+      (g) =>
+        `at ${formatClock(g.at)}: ${formatClock(g.length)} missing from ` +
+        new Date(g.unix).toLocaleTimeString(),
+    ),
+  };
 }
 
 /**

@@ -1,5 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AdsbView } from "./adsb/AdsbView";
+import { OutageBanner } from "./health/OutageBanner";
 import { BookmarkEditorHost } from "./bookmarks/BookmarkEditor";
 import { PaletteHost } from "./palette/PaletteHost";
 import { EDIT_FREQUENCY_EVENT, emitAppEvent } from "./shell/appEvents";
@@ -86,7 +87,9 @@ export function App({ device = "dev0" }: Props) {
         onPalette={openPalette}
         inspector={inspector}
       />
-      {r.errors.length > 0 && (
+      <OutageBanner health={r.health} />
+      {/* One message at a time: the outage explains the errors it causes. */}
+      {r.health.problem === null && r.errors.length > 0 && (
         <div
           role="alert"
           className="shrink-0 border-b border-border bg-danger-soft px-4 py-1.5 text-xs text-danger"

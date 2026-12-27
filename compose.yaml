@@ -5,7 +5,15 @@
 # Fixed project name: volumes become superhet_postgres-data etc. regardless of the directory name.
 name: superhet
 
+# Container logs are capped, so they never fill the disk the database lives on.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-superhet: &superhet
+  logging: *logging
   build:
     context: .
     dockerfile: deploy/docker/Dockerfile
@@ -23,6 +31,7 @@ x-healthcheck: &healthcheck-defaults
 
 services:
   postgres:
+    logging: *logging
     image: postgres:18.6-alpine
     restart: unless-stopped
     networks: [backend]
@@ -41,6 +50,7 @@ services:
       start_period: 10s
 
   nats:
+    logging: *logging
     image: nats:2.15.1-alpine
     restart: unless-stopped
     networks: [backend]
@@ -64,6 +74,8 @@ services:
   superhet-api:
     <<: *superhet
     command: ["superhet-api"]
+    # On stop the api closes the files of running recordings first.
+    stop_grace_period: 30s
     networks: [backend, edge]
     ports:
       - "${SUPERHET_PORT:-8073}:8073"
@@ -92,6 +104,8 @@ services:
       SUPERHET_RECORDINGS_DIR: /data/recordings
       SUPERHET_RECORDINGS_MAX_GB: ${SUPERHET_RECORDINGS_MAX_GB:-20}
       SUPERHET_REPLAY_SECONDS: ${SUPERHET_REPLAY_SECONDS:-60}
+      # Free disk space (MiB) kept for the database: recordings and tile caching stop before.
+      SUPERHET_DISK_RESERVE_MB: ${SUPERHET_DISK_RESERVE_MB:-2048}
       # Version info and update check (docs/updates.md, ADR-0037). The check contacts api.github.com;
       # SUPERHET_UPDATE_CHECK=off|on fixes the admin switch. The updater service is optional
       # (compose profile `updater`); without a token the UI shows the manual commands.
@@ -139,7 +153,8 @@ services:
       SUPERHET_NATS_USER: sdrd
       SUPERHET_NATS_PASSWORD: ${NATS_SDRD_PASSWORD}
       # Device spec, see docs/api-devices.md. Set it to an empty value for health-only (no
-      # dongle); the daemon exits (and compose restarts it) when the device cannot be opened.
+      # dongle). A missing or unplugged device is retried by the daemon itself; it shows as "no
+      # signal" and in /readyz. The health check below stays on /healthz on purpose (ADR-0042).
       SUPERHET_DEVICE: ${SUPERHET_DEVICE-rtlsdr:0}
       SUPERHET_DEVICE_ID: ${SUPERHET_DEVICE_ID:-dev0}
       # Name in the device picker (optional; matters once there is a second device).
@@ -226,6 +241,7 @@ services:
   # port, reachable only by superhet-api on the backend network and only with SUPERHET_UPDATER_TOKEN.
   # SUPERHET_INSTALL_DIR must be the absolute path of the directory holding this file and .env.
   superhet-updater:
+    logging: *logging
     profiles: [updater]
     build:
       context: .

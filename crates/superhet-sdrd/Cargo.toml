@@ -12,6 +12,7 @@ name = "superhet-sdrd"
 path = "src/main.rs"
 
 [dependencies]
+superhet-shutdown.workspace = true
 async-nats.workspace = true
 # Kill a probe decoder's whole process group (safe wrapper; already in the lockfile).
 nix = { version = "0.31", default-features = false, features = ["signal"] }

@@ -5,8 +5,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use superhet_bus::spectrum::SpectrumFrame;
 use superhet_device::{Device, DeviceControl, IqStream};
@@ -16,12 +17,15 @@ use crate::audio::IqTap;
 use crate::config::SpectrumSettings;
 use crate::metrics;
 use crate::overload::{OverloadMonitor, OverloadStatus};
+use crate::source::{Source, SourceControl};
 use crate::zoom::ZoomEngine;
 
 /// Blocks buffered between device thread and DSP thread.
 const QUEUE_BLOCKS: usize = 16;
 /// Blocks thrown away after a retune while the front end settles.
 const SETTLE_BLOCKS: usize = 1;
+/// How often the thread looks for a stop request while no block arrives.
+const POLL: Duration = Duration::from_millis(100);
 /// Interval for reporting dropped IQ blocks.
 const DROP_REPORT: Duration = Duration::from_secs(5);
 
@@ -41,27 +45,58 @@ pub enum PipelineError {
 
 /// A running pipeline; dropping it stops the device and joins the DSP thread.
 pub struct Pipeline {
-    device: Box<dyn Device>,
-    control: Arc<dyn DeviceControl>,
+    control: Arc<SourceControl>,
     thread: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
     overload: Arc<OverloadStatus>,
 }
 
-/// Clears the running flag when the DSP thread ends, even by panic.
-struct RunningGuard(Arc<AtomicBool>);
+/// Clears the flags when the DSP thread ends, even by panic.
+struct RunningGuard {
+    running: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+}
 
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.running.store(false, Ordering::Release);
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
+/// The open device and its stream; dropping it stops the device.
+struct Live {
+    device: Box<dyn Device>,
+    stream: IqStream,
+}
+
+impl Live {
+    fn start(mut device: Box<dyn Device>) -> Result<Self, superhet_device::Error> {
+        let stream = device.start(QUEUE_BLOCKS)?;
+        Ok(Self { device, stream })
+    }
+
+    /// Close the stream first, so the producer sees the consumer is gone, then the device.
+    fn close(self) {
+        let Self { mut device, stream } = self;
+        drop(stream);
+        device.stop();
     }
 }
 
 impl Pipeline {
-    /// Flag that is true while the device stream is being processed.
+    /// Flag that is true while samples arrive from the device.
     #[must_use]
     pub fn running_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.running)
+    }
+
+    /// Flag that is true while the DSP thread (which also reopens the source) exists.
+    #[must_use]
+    pub fn alive_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.alive)
     }
 
     /// ADC overload state, updated by the DSP thread every few seconds.
@@ -70,53 +105,138 @@ impl Pipeline {
         Arc::clone(&self.overload)
     }
 
-    /// Handle for changing the device settings while the pipeline runs.
+    /// Handle for changing the device settings; stays valid across reopens of the source.
     #[must_use]
     pub fn control(&self) -> Arc<dyn DeviceControl> {
-        Arc::clone(&self.control)
+        Arc::clone(&self.control) as Arc<dyn DeviceControl>
     }
 
-    /// Start streaming from `device` and call `sink` with each encoded [`SpectrumFrame`].
+    /// Start streaming from `source` and call `sink` with each encoded [`SpectrumFrame`].
     /// Every IQ block is also offered (as a shared `Arc`, not copied) to `tap` if given; a lagging
     /// tap drops blocks and never delays the spectrum path. `zoom` computes the leased zoom
     /// spectrum on the same thread (it costs nothing while no slice is requested).
     ///
+    /// A stream that ends or falls silent is reopened with backoff; the control handle, and with
+    /// it everything built on it, survives.
+    ///
     /// # Errors
-    /// Fails if the settings are invalid or the device cannot start.
+    /// Fails if the settings are invalid or the thread cannot be created.
     pub fn start(
-        mut device: Box<dyn Device>,
+        source: Source,
         settings: &SpectrumSettings,
         mut sink: impl FnMut(Vec<u8>) + Send + 'static,
         tap: Option<IqTap>,
         mut zoom: Option<ZoomEngine>,
     ) -> Result<Self, PipelineError> {
+        let Source {
+            device,
+            control,
+            mut open,
+            timing,
+        } = source;
         let mut processor = SpectrumProcessor::new(SpectrumConfig {
             fft_size: settings.fft_size,
             bins: settings.bins,
             fps: settings.fps,
-            sample_rate: device.sample_rate(),
+            sample_rate: control.state().sample_rate,
         })?;
         let (min_db, max_db) = (settings.min_db, settings.max_db);
-        let control = device.control();
-        let stream: IqStream = device.start(QUEUE_BLOCKS)?;
-        let running = Arc::new(AtomicBool::new(true));
-        let guard = RunningGuard(Arc::clone(&running));
+        let mut live = match device.map(Live::start) {
+            Some(Ok(live)) => Some(live),
+            Some(Err(err)) => {
+                tracing::error!(error = %err, "cannot start the sample stream; retrying");
+                control.lost(&err.to_string());
+                None
+            }
+            None => None,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicBool::new(live.is_some()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let guard = RunningGuard {
+            running: Arc::clone(&running),
+            alive: Arc::clone(&alive),
+        };
         let overload_status = Arc::new(OverloadStatus::default());
         let overload_out = Arc::clone(&overload_status);
+        let thread_control = Arc::clone(&control);
+        let thread_stop = Arc::clone(&stop);
+        let thread_running = Arc::clone(&running);
         let thread = std::thread::Builder::new()
             .name("sdrd-dsp".into())
             .spawn(move || {
                 let _guard = guard;
+                let control = thread_control;
                 let mut epoch = 0u64;
                 let mut settle = 0usize;
                 let mut last_report = std::time::Instant::now();
                 let mut reported_drops = 0;
+                // Blocks dropped by the streams of earlier devices.
+                let mut drop_base = 0;
                 let mut overload = OverloadMonitor::new();
-                while let Ok(block) = stream.blocks.recv() {
+                let mut backoff = timing.backoff_min;
+                let mut last_block = Instant::now();
+                while !thread_stop.load(Ordering::Acquire) {
+                    let Some(current) = &live else {
+                        if !pause(backoff, &thread_stop) {
+                            break;
+                        }
+                        backoff = (backoff * 2).min(timing.backoff_max);
+                        control.attempt();
+                        metrics::global().reopen_attempt();
+                        let opened = open().and_then(|device| {
+                            control.attach(device.control());
+                            Live::start(device)
+                        });
+                        match opened {
+                            Ok(next) => {
+                                live = Some(next);
+                                last_block = Instant::now();
+                            }
+                            Err(err) => {
+                                tracing::debug!(error = %err, "reopening the source failed");
+                                control.lost(&err.to_string());
+                            }
+                        }
+                        continue;
+                    };
+                    let block = match current.stream.blocks.recv_timeout(POLL) {
+                        Ok(block) => block,
+                        Err(error) => {
+                            let reason = match error {
+                                RecvTimeoutError::Disconnected => "the sample stream ended",
+                                RecvTimeoutError::Timeout
+                                    if last_block.elapsed() >= timing.stall =>
+                                {
+                                    "the source stopped delivering samples"
+                                }
+                                RecvTimeoutError::Timeout => continue,
+                            };
+                            tracing::error!(reason, "no signal from the receiver; reopening");
+                            thread_running.store(false, Ordering::Release);
+                            drop_base += current.stream.dropped_blocks();
+                            control.lost(reason);
+                            metrics::global().source_lost();
+                            if let Some(lost) = live.take() {
+                                lost.close();
+                            }
+                            continue;
+                        }
+                    };
+                    last_block = Instant::now();
+                    if !thread_running.swap(true, Ordering::AcqRel) || control.outage().is_some() {
+                        backoff = timing.backoff_min;
+                        if let Some(outage) = control.delivering() {
+                            tracing::info!(attempts = outage.attempts, "signal is back");
+                        }
+                    }
+                    let mut block = block;
+                    block.tuning_epoch += control.epoch_base();
                     let block = Arc::new(block);
+                    let dropped = drop_base + current.stream.dropped_blocks();
                     let counters = metrics::global();
                     counters.block_processed(block.samples.len());
-                    counters.set_device_dropped_blocks(stream.dropped_blocks());
+                    counters.set_device_dropped_blocks(dropped);
                     if let Some(tap) = &tap {
                         tap.send(&block);
                     }
@@ -154,8 +274,7 @@ impl Pipeline {
                         sink(quantised.encode());
                     }
                     if last_report.elapsed() >= DROP_REPORT {
-                        last_report = std::time::Instant::now();
-                        let dropped = stream.dropped_blocks();
+                        last_report = Instant::now();
                         if dropped != reported_drops {
                             tracing::warn!(
                                 total = dropped,
@@ -165,21 +284,38 @@ impl Pipeline {
                         }
                     }
                 }
-                tracing::info!("iq stream closed; dsp thread exiting");
+                if let Some(live) = live.take() {
+                    live.close();
+                }
+                tracing::info!("dsp thread exiting");
             })?;
         Ok(Self {
-            device,
             control,
             thread: Some(thread),
+            stop,
             running,
+            alive,
             overload: overload_status,
         })
     }
 }
 
+/// Sleep in short slices; `false` if the pipeline is being stopped.
+fn pause(duration: Duration, stop: &AtomicBool) -> bool {
+    let until = Instant::now() + duration;
+    while !stop.load(Ordering::Acquire) {
+        let now = Instant::now();
+        if now >= until {
+            return true;
+        }
+        std::thread::sleep((until - now).min(POLL));
+    }
+    false
+}
+
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        self.device.stop();
+        self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
@@ -228,7 +364,7 @@ mod tests {
             "file:{}?format=cu8&rate={rate}&freq=433920000&block=4096",
             path.display()
         );
-        let device = superhet_device::open_from_spec(&spec).expect("device");
+        let source = Source::from_spec(&spec).expect("source");
         let settings = SpectrumSettings {
             fft_size: 4096,
             bins: 1024,
@@ -238,7 +374,7 @@ mod tests {
         };
         let (tx, rx) = channel();
         let pipeline = Pipeline::start(
-            device,
+            source,
             &settings,
             move |frame| {
                 let _ = tx.send(frame);
@@ -274,7 +410,7 @@ mod tests {
             "file:{}?format=cu8&rate={rate}&freq=433920000&block=4096",
             path.display()
         );
-        let device = superhet_device::open_from_spec(&spec).expect("device");
+        let source = Source::from_spec(&spec).expect("source");
         let settings = SpectrumSettings {
             fft_size: 4096,
             bins: 1024,
@@ -284,7 +420,7 @@ mod tests {
         };
         let (tx, rx) = channel();
         let pipeline = Pipeline::start(
-            device,
+            source,
             &settings,
             move |frame| {
                 let _ = tx.send(frame);
@@ -326,6 +462,119 @@ mod tests {
                 assert_eq!(new_frames, 0, "old centre after new centre");
             }
         }
+        drop(pipeline);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn settings() -> SpectrumSettings {
+        SpectrumSettings {
+            fft_size: 4096,
+            bins: 1024,
+            fps: 50.0,
+            min_db: -120.0,
+            max_db: 0.0,
+        }
+    }
+
+    fn quick() -> crate::source::Timing {
+        crate::source::Timing {
+            stall: Duration::from_millis(400),
+            backoff_min: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(100),
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_source_that_ends_is_reopened_with_the_same_tuning() {
+        let rate = 1_024_000;
+        let path = write_tone("comeback", 50_000.0, rate, 8 * 4096);
+        let whole = std::fs::read(&path).expect("fixture");
+        let spec = format!(
+            "file:{}?format=cu8&rate={rate}&freq=433920000&block=4096",
+            path.display()
+        );
+        let mut source = Source::from_spec(&spec).expect("source");
+        source.timing = quick();
+        let (tx, rx) = channel();
+        let pipeline = Pipeline::start(
+            source,
+            &settings(),
+            move |frame| {
+                let _ = tx.send(frame);
+            },
+            None,
+            None,
+        )
+        .expect("start");
+        let control = pipeline.control();
+        let running = pipeline.running_flag();
+        rx.recv_timeout(Duration::from_secs(5)).expect("frame");
+
+        // The recording is cut off: the reader fails and the source cannot be reopened.
+        std::fs::File::create(&path).expect("truncate");
+        wait_until("outage with attempts", || {
+            control.outage().is_some_and(|o| o.attempts >= 3)
+        });
+        assert!(!running.load(Ordering::Acquire));
+        let tuned = control
+            .apply(&superhet_device::TuneRequest {
+                center_hz: Some(145_500_000),
+                ..superhet_device::TuneRequest::default()
+            })
+            .expect("tuning is kept while there is no signal");
+        while rx.try_recv().is_ok() {}
+
+        std::fs::write(&path, &whole).expect("restore");
+        wait_until("signal back", || control.outage().is_none());
+        assert!(running.load(Ordering::Acquire));
+        let bytes = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("frame again");
+        let frame = SpectrumFrame::decode(&bytes).expect("decode");
+        assert_eq!(frame.center_hz, 145_500_000);
+        assert!(control.state().tuning_epoch >= tuned.tuning_epoch);
+        drop(pipeline);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_source_missing_at_start_is_picked_up_later() {
+        let rate = 1_024_000;
+        let path = std::env::temp_dir().join(format!(
+            "superhet-sdrd-tone-late-{}.cu8",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let spec = format!(
+            "file:{}?format=cu8&rate={rate}&freq=433920000&block=4096",
+            path.display()
+        );
+        let mut source = Source::from_spec(&spec).expect("a missing file is not fatal");
+        source.timing = quick();
+        let (tx, rx) = channel();
+        let pipeline = Pipeline::start(
+            source,
+            &settings(),
+            move |frame| {
+                let _ = tx.send(frame);
+            },
+            None,
+            None,
+        )
+        .expect("start");
+        assert!(pipeline.control().outage().is_some());
+        write_tone("late", 50_000.0, rate, 8 * 4096);
+        rx.recv_timeout(Duration::from_secs(10)).expect("frame");
+        assert!(pipeline.control().outage().is_none());
+        // Stopping must not hang, whatever state the source is in.
         drop(pipeline);
         let _ = std::fs::remove_file(path);
     }

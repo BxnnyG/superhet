@@ -56,6 +56,9 @@ export interface RecordingsConfig {
   maxBytes: number;
   usedBytes: number;
   quotaExhausted: boolean;
+  /** Free space is down to the reserve: nothing is recorded. */
+  diskLow?: boolean;
+  diskFreeBytes?: number;
   hitRecording: string[];
 }
 
@@ -156,6 +159,7 @@ export function parseConfig(raw: unknown): RecordingsConfig {
     maxBytes: num(r.max_bytes) ?? 0,
     usedBytes: num(r.used_bytes) ?? 0,
     quotaExhausted: r.quota_exhausted === true,
+    ...(r.disk_low === true ? { diskLow: true, diskFreeBytes: num(r.disk_free_bytes) ?? 0 } : {}),
     hitRecording: Array.isArray(r.hit_recording)
       ? r.hit_recording.filter((d): d is string => typeof d === "string")
       : [],
@@ -164,6 +168,7 @@ export function parseConfig(raw: unknown): RecordingsConfig {
 
 const TEXT: Record<string, string> = {
   quota_full: "The recordings quota is used up. Delete recordings or raise the quota.",
+  disk_full: "The disk is nearly full. Free some space before recording.",
   empty: "Nothing is buffered yet.",
   too_many: "Busy: a save or too many recordings are already running.",
   recording_active: "Stop the recording first.",

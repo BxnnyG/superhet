@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_nats::Subject;
 use serde::{Deserialize, Serialize};
-use superhet_device::{DeviceState, Gain, TuneRequest};
+use superhet_device::{DeviceState, Gain, Outage, TuneRequest};
 
 use crate::lock::Holder;
 use crate::vfo::{Tuning, Vfo, VfoWire};
@@ -293,6 +293,13 @@ struct GainWire {
 }
 
 #[derive(Serialize)]
+struct SignalWire<'a> {
+    lost_since_ms: u64,
+    attempts: u32,
+    last_error: &'a str,
+}
+
+#[derive(Serialize)]
 struct StateWire<'a> {
     v: u32,
     device: &'a str,
@@ -318,6 +325,9 @@ struct StateWire<'a> {
     overload: OverloadWire,
     /// IQ blocks dropped since start because a stage lagged (device to DSP, DSP to VFO).
     dropped_blocks: u64,
+    /// Present only while no samples arrive from the source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signal: Option<SignalWire<'a>>,
     /// The scanner (`docs/scanner.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     scanner: Option<&'a serde_json::Value>,
@@ -363,7 +373,11 @@ pub fn state_json(
     claim: Option<ClaimWire<'_>>,
     overload: (f64, bool),
     dropped_blocks: u64,
-    (scanner, survey): (Option<&serde_json::Value>, Option<&serde_json::Value>),
+    (scanner, survey, outage): (
+        Option<&serde_json::Value>,
+        Option<&serde_json::Value>,
+        Option<&Outage>,
+    ),
 ) -> String {
     let tuning = Tuning {
         center_hz: state.center_hz,
@@ -399,6 +413,11 @@ pub fn state_json(
             clipped_percent: overload.0,
         },
         dropped_blocks,
+        signal: outage.map(|o| SignalWire {
+            lost_since_ms: o.since_ms,
+            attempts: o.attempts,
+            last_error: &o.last_error,
+        }),
         scanner,
         survey,
         window: {
@@ -615,7 +634,7 @@ mod tests {
             None,
             (7.3, true),
             5,
-            (Some(&serde_json::json!({"state": "idle"})), None),
+            (Some(&serde_json::json!({"state": "idle"})), None, None),
         );
         let value: serde_json::Value = serde_json::from_str(&json).expect("json");
         assert_eq!(value["v"], 1);
@@ -655,7 +674,7 @@ mod tests {
             None,
             (0.0, false),
             0,
-            (None, None),
+            (None, None, None),
         ))
         .expect("json");
         assert!(value.get("scanner").is_none());

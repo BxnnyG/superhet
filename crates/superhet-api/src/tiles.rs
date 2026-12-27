@@ -108,6 +108,8 @@ pub struct TileProxy {
     template: String,
     dir: PathBuf,
     max_bytes: u64,
+    /// Free disk space below which nothing is written.
+    reserve_bytes: u64,
     min_ttl: Duration,
     upstream: Semaphore,
     state: Mutex<Cache>,
@@ -158,6 +160,7 @@ impl TileProxy {
             template: template.to_owned(),
             dir,
             max_bytes,
+            reserve_bytes: 0,
             min_ttl,
             upstream: Semaphore::new(UPSTREAM_CONNECTIONS),
             state: Mutex::new(state),
@@ -177,6 +180,13 @@ impl TileProxy {
             .filter(|mb| *mb > 0)
             .unwrap_or(DEFAULT_MAX_MB);
         Self::new(template, dir, mb.saturating_mul(1024 * 1024))
+            .with_reserve(crate::disk::reserve_from_env())
+    }
+
+    /// Stop caching (tiles are still served) while less than `bytes` are free on the disk.
+    pub fn with_reserve(mut self, bytes: u64) -> Self {
+        self.reserve_bytes = bytes;
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -320,6 +330,10 @@ impl TileProxy {
         let mut data = format!("{MAGIC} {expires} {}\n", tile.content_type).into_bytes();
         data.extend_from_slice(&tile.body);
         let size = data.len() as u64;
+        if crate::disk::below_reserve(&self.dir, self.reserve_bytes, size) {
+            tracing::debug!("disk reserve reached; map tile not cached");
+            return;
+        }
         if let Err(err) = write_atomic(&path, &data).await {
             tracing::warn!(%err, dir = %self.dir.display(), "cannot write the map tile cache");
             return;

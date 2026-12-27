@@ -11,6 +11,8 @@ export const MAX_BINS = 4096;
 const BACKOFF_MIN_MS = 250;
 const BACKOFF_MAX_MS = 10_000;
 const VIEW_DEBOUNCE_MS = 150;
+/** An open socket without a frame for this long is replaced (frozen server, lost stream). */
+export const STALL_MS = 10_000;
 
 export interface SpectrumView {
   startHz?: number;
@@ -51,6 +53,7 @@ export class SpectrumSocket {
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private viewTimer: ReturnType<typeof setTimeout> | undefined;
+  private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = true;
   private status: SocketStatus | null = null;
   private view: SpectrumView = {};
@@ -68,12 +71,26 @@ export class SpectrumSocket {
     this.closed = true;
     clearTimeout(this.reconnectTimer);
     clearTimeout(this.viewTimer);
+    this.discard();
+  }
+
+  private discard(): void {
+    clearTimeout(this.stallTimer);
     const ws = this.ws;
     this.ws = null;
     if (ws) {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
       ws.close();
     }
+  }
+
+  /** Expect the next frame within STALL_MS; else drop the socket without waiting for it. */
+  private watch(): void {
+    clearTimeout(this.stallTimer);
+    this.stallTimer = setTimeout(() => {
+      this.discard();
+      this.scheduleReconnect();
+    }, STALL_MS);
   }
 
   /** Change the requested span (undefined fields mean full frame / defaults) and resend. */
@@ -115,6 +132,7 @@ export class SpectrumSocket {
       this.attempt = 0;
       this.setStatus("connected");
       this.sendView();
+      this.watch();
     };
     ws.onmessage = (ev: MessageEvent) => {
       if (typeof ev.data === "string") {
@@ -122,6 +140,7 @@ export class SpectrumSocket {
         return;
       }
       if (!(ev.data instanceof ArrayBuffer)) return;
+      this.watch();
       try {
         this.opts.onFrame(decodeFrame(ev.data));
       } catch (e) {
@@ -130,6 +149,7 @@ export class SpectrumSocket {
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      clearTimeout(this.stallTimer);
       this.ws = null;
       // A rejected upgrade (401) looks like any failed connection: ask the server whether the
       // session is still valid; if not, the session is marked lost and reconnecting stops.

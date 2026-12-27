@@ -21,7 +21,7 @@ pub use num_complex::Complex32;
 #[cfg(feature = "rtlsdr")]
 pub use rtlsdr::RtlSdrDevice;
 pub use rtlsdr_config::{DeviceSelector, Gain, RtlSdrConfig};
-pub use spec::open_from_spec;
+pub use spec::{open_from_spec, placeholder_state};
 
 /// Errors raised by device backends.
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +130,17 @@ pub struct DeviceState {
     pub gains_db: Vec<f32>,
 }
 
+/// A sample stream that is currently missing (unplugged stick, USB error, ended source).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outage {
+    /// When the last samples were lost, Unix milliseconds.
+    pub since_ms: u64,
+    /// Attempts to reopen the source so far.
+    pub attempts: u32,
+    /// Why the source is missing (the most recent error).
+    pub last_error: String,
+}
+
 /// Thread-safe control handle of a device; stays valid while the device streams.
 ///
 /// Calls are serialised internally. Hardware settings are changed while the read thread keeps
@@ -145,6 +156,11 @@ pub trait DeviceControl: Send + Sync {
     /// backend lacks, otherwise a device error. On a device error, changes made before the
     /// failure stay applied (see [`DeviceControl::state`]).
     fn apply(&self, request: &TuneRequest) -> Result<DeviceState, Error>;
+    /// The current loss of the sample stream; `None` while samples arrive. Backends never
+    /// report one themselves, a supervisor that reopens them does.
+    fn outage(&self) -> Option<Outage> {
+        None
+    }
 }
 
 /// An SDR device (or a replacement such as a file replay).

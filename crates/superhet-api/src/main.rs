@@ -17,6 +17,7 @@ mod decoder_events;
 mod device_access;
 mod device_list;
 mod devices;
+mod disk;
 mod hub;
 mod maintenance;
 mod map;
@@ -40,6 +41,7 @@ mod weather;
 mod web;
 mod ws;
 
+use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -47,6 +49,12 @@ use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
 use tracing_subscriber::EnvFilter;
 
 /// Default listen address; override with `SUPERHET_LISTEN`.
+/// How long `/readyz` waits for the database.
+const PING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long open connections get to finish after a stop request.
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 const DEFAULT_LISTEN: &str = "0.0.0.0:8073";
 
 /// Optional backends probed by `/readyz`. Unconfigured backends are skipped.
@@ -150,11 +158,19 @@ async fn healthz() -> &'static str {
 
 async fn readyz(State(deps): State<Deps>) -> (StatusCode, String) {
     let mut failures = Vec::new();
-    if let Some(db) = &deps.db
-        && let Err(err) = superhet_db::ping(db).await
-    {
-        tracing::warn!(%err, "readyz: database not ready");
-        failures.push("database");
+    if let Some(db) = &deps.db {
+        // The web UI and the health check ask with short timeouts of their own.
+        match tokio::time::timeout(PING_TIMEOUT, superhet_db::ping(db)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(%err, "readyz: database not ready");
+                failures.push("database");
+            }
+            Err(_) => {
+                tracing::warn!("readyz: database does not answer");
+                failures.push("database");
+            }
+        }
     }
     if let Some(nats) = &deps.nats
         && nats.connection_state() != async_nats::connection::State::Connected
@@ -177,6 +193,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
+
+    // Installed first, so a stop during start-up is not ignored.
+    let stop = superhet_shutdown::signal_received();
+    let (stopping_tx, stopping) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        stop.await;
+        let _ = stopping_tx.send(true);
+    });
 
     let db = superhet_db::connect_from_env().await?;
     if let Some(pool) = &db {
@@ -262,23 +286,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         devices,
         Arc::clone(&recorder),
     );
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
-    // Close the files of running recordings so they end with a valid last page.
-    recorder.stop_all().await;
+    .with_graceful_shutdown(stop_requested(stopping.clone()))
+    .into_future();
+    serve_until_stopped(server, stop_requested(stopping), recorder.stop_all(), DRAIN).await?;
     Ok(())
 }
 
-async fn shutdown_signal() {
-    if tokio::signal::ctrl_c().await.is_err() {
-        tracing::warn!("failed to install ctrl-c handler");
-        std::future::pending::<()>().await;
+/// Run `server` until it ends. `close` (the running recordings) always runs: as soon as `stop`
+/// is requested, while connections get `drain` to finish so that a slow client does not use up
+/// the grace period of the files, or after a server that ended on its own, whose error is
+/// returned so that the process exits.
+async fn serve_until_stopped(
+    server: impl Future<Output = std::io::Result<()>>,
+    stop: impl Future<Output = ()>,
+    close: impl Future<Output = ()>,
+    drain: std::time::Duration,
+) -> std::io::Result<()> {
+    let mut server = std::pin::pin!(server);
+    tokio::select! {
+        served = &mut server => {
+            close.await;
+            served
+        }
+        () = stop => {
+            let ((), served) = tokio::join!(close, tokio::time::timeout(drain, server));
+            served.unwrap_or_else(|_| {
+                tracing::warn!("connections still open; closing them");
+                Ok(())
+            })
+        }
     }
-    tracing::info!("shutting down");
+}
+
+/// Resolves once `stopping` turns true.
+async fn stop_requested(mut stopping: tokio::sync::watch::Receiver<bool>) {
+    // The sender only goes away after it has sent.
+    let _ = stopping.wait_for(|stop| *stop).await;
 }
 
 #[cfg(test)]
@@ -327,6 +374,34 @@ mod tests {
             .expect("body")
             .to_bytes();
         (status, body.to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_server_error_ends_the_process_after_closing_the_recordings() {
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        let served = serve_until_stopped(
+            async { Err(std::io::Error::other("accept failed")) },
+            std::future::pending(),
+            async { closed.store(true, std::sync::atomic::Ordering::SeqCst) },
+            DRAIN,
+        )
+        .await;
+        assert!(served.is_err());
+        assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_stop_closes_the_recordings_and_gives_up_on_open_connections() {
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        let served = serve_until_stopped(
+            std::future::pending(),
+            async {},
+            async { closed.store(true, std::sync::atomic::Ordering::SeqCst) },
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+        assert!(served.is_ok());
+        assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

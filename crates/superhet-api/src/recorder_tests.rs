@@ -56,14 +56,14 @@ fn audio_on_the_bus_fills_the_ring_and_replays_as_a_valid_ogg_file() {
     mgr.on_audio("sh.v1.dev.dev0.audio.3", b"junk");
     mgr.on_audio("sh.v1.dev.dev0.audio.1073741824", &bus_message(1, true));
     assert_eq!(mgr.replay_usage().0, 1);
-    let (bytes, frames) = mgr.replay_ogg("dev0", 3, 5, false).expect("replay");
+    let (bytes, frames, _) = mgr.replay_ogg("dev0", 3, 5, false).expect("replay");
     assert!((250..=251).contains(&frames), "{frames}");
     let file = ogg::parse(&bytes).expect("valid ogg");
     assert_eq!(file.packets.len(), frames);
     assert!(file.ended);
     assert!(mgr.replay_ogg("dev0", 9, 5, false).is_none());
     assert!(mgr.replay_ogg("dev1", 3, 5, false).is_none());
-    let (_, gated) = mgr.replay_ogg("dev0", 3, 10, true).expect("replay");
+    let (_, gated, _) = mgr.replay_ogg("dev0", 3, 10, true).expect("replay");
     // 400 open frames plus the 5 frames of pre-roll; the other 95 closed ones are cut.
     assert_eq!(gated, 405);
 }
@@ -81,6 +81,19 @@ fn rds_names_are_remembered_per_vfo() {
 }
 
 async fn record(mgr: &Arc<Manager>, gated: bool, pattern: &str, idle: Option<usize>) -> Vec<u8> {
+    let frames = pattern
+        .chars()
+        .enumerate()
+        .map(|(i, c)| frame(i as u64, c == '#'));
+    record_frames(mgr, gated, frames.collect(), idle).await
+}
+
+async fn record_frames(
+    mgr: &Arc<Manager>,
+    gated: bool,
+    frames: Vec<ReplayFrame>,
+    idle: Option<usize>,
+) -> Vec<u8> {
     let dir = mgr.cfg.dir.join("audio");
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("rec1.ogg");
@@ -91,8 +104,8 @@ async fn record(mgr: &Arc<Manager>, gated: bool, pattern: &str, idle: Option<usi
         bytes: AtomicU64::new(0),
         duration_ms: AtomicU64::new(0),
     });
-    for (i, c) in pattern.chars().enumerate() {
-        tx.send(frame(i as u64, c == '#')).await.expect("send");
+    for frame in frames {
+        tx.send(frame).await.expect("send");
     }
     drop(tx);
     let req = AudioStart {
@@ -136,6 +149,44 @@ async fn an_audio_recording_is_a_valid_ogg_with_the_original_packets() {
             "{key}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_hole_in_the_reception_is_reported_with_the_replay() {
+    let mgr = Manager::for_tests(temp_dir("holes"));
+    // 1 s of audio, 18 s of nothing, 1 s of audio.
+    for i in (0..50).chain(950..1000) {
+        mgr.on_audio("sh.v1.dev.dev0.audio.3", &bus_message(i, true));
+    }
+    let (_, frames, gaps) = mgr.replay_ogg("dev0", 3, 60, false).expect("replay");
+    assert_eq!(frames, 100);
+    let gap = gaps.gaps().first().expect("gap");
+    assert_eq!((gap.at_ms, gap.length_ms), (1000, 18_000));
+    // Nothing is inserted: a recording holds what was received.
+    let frames = (0..50).chain(950..1000).map(|i| frame(i, true)).collect();
+    let bytes = record_frames(&mgr, false, frames, None).await;
+    assert_eq!(ogg::parse(&bytes).expect("ogg").duration_ms(), 2000);
+}
+
+#[test]
+fn a_disk_down_to_the_reserve_is_reported() {
+    let dir = temp_dir("reserve");
+    let mut cfg = Manager::for_tests(dir.clone()).config().clone();
+    cfg.reserve_bytes = u64::MAX;
+    let audit = crate::auth::AuthState::for_tests().audit().clone();
+    assert!(Manager::new(cfg, None, None, audit).disk_low());
+    assert!(!Manager::for_tests(dir).disk_low());
+}
+
+#[test]
+fn state_documents_tell_whether_a_recording_should_wait() {
+    let mgr = Manager::for_tests(temp_dir("waiting"));
+    assert!(!mgr.interrupted("dev0"));
+    let lost = json!({"v": 1, "signal": {"lost_since_ms": 1, "attempts": 2, "last_error": "x"}});
+    mgr.on_state("sh.v1.dev.dev0.state", lost.to_string().as_bytes());
+    assert!(mgr.interrupted("dev0") && !mgr.interrupted("dev1"));
+    mgr.on_state("sh.v1.dev.dev0.state", br#"{"v":1}"#);
+    assert!(!mgr.interrupted("dev0"));
 }
 
 #[tokio::test]

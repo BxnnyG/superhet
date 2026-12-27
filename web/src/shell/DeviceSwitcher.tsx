@@ -1,4 +1,5 @@
 import { useDevices } from "../devices/context";
+import { stopsReception } from "../health/model";
 import type { DeviceInfo } from "../devices/api";
 import type { SocketStatus } from "../spectrum/socket";
 import { formatRate } from "../spectrum/TuningControls";
@@ -27,7 +28,12 @@ function describe(d: DeviceInfo): string {
  */
 export function DeviceSwitcher({ r }: { r: Receiver }) {
   const { devices, select } = useDevices();
-  const st = STATUS[r.status];
+  // The dot says whether samples arrive, not merely whether the socket is open.
+  const cause = r.health.problem?.cause;
+  const st =
+    cause !== undefined && stopsReception(cause)
+      ? { label: "No signal", tone: "danger" as const, pulse: true, dot: "bg-danger" }
+      : STATUS[r.status];
   const display = r.tuningSnap.display;
   const driver = display ? (display.tuner ?? display.driver) : null;
   const current = devices.find((d) => d.id === r.device);
@@ -73,7 +79,7 @@ export function DeviceSwitcher({ r }: { r: Receiver }) {
                       aria-hidden="true"
                       className={cn(
                         "size-2 shrink-0 rounded-full",
-                        d.online ? "bg-success" : "bg-fg-subtle",
+                        !d.online ? "bg-fg-subtle" : d.signalLost ? "bg-danger" : "bg-success",
                       )}
                     />
                     <span className="min-w-0 flex-1">
@@ -89,6 +95,7 @@ export function DeviceSwitcher({ r }: { r: Receiver }) {
                       </Badge>
                     )}
                     {!d.online && <Badge tone="neutral">Offline</Badge>}
+                    {d.online && d.signalLost && <Badge tone="danger">No signal</Badge>}
                   </RowButton>
                 </li>
               ))}

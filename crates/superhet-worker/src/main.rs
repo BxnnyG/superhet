@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
-        shutdown_signal().await;
+        superhet_shutdown::signal_received().await;
         let _ = stop_tx.send(true);
     });
 
@@ -168,26 +168,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = task.await;
     }
     Ok(())
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            tracing::info!("shutting down");
-            return;
-        }
-    }
-    if tokio::signal::ctrl_c().await.is_err() {
-        tracing::warn!("failed to install ctrl-c handler");
-        std::future::pending::<()>().await;
-    }
-    tracing::info!("shutting down");
 }
 
 #[cfg(test)]

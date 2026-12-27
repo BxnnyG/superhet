@@ -3445,6 +3445,7 @@ dependencies = [
  "getrandom 0.4.4",
  "http-body-util",
  "maxminddb",
+ "nix",
  "openidconnect",
  "reqwest",
  "ring",
@@ -3461,6 +3462,7 @@ dependencies = [
  "superhet-plugin-protocol",
  "superhet-recording",
  "superhet-satpass",
+ "superhet-shutdown",
  "superhet-survey",
  "thiserror 2.0.21",
  "tokio",
@@ -3598,6 +3600,7 @@ dependencies = [
  "superhet-bus",
  "superhet-db",
  "superhet-plugin-protocol",
+ "superhet-shutdown",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -3641,12 +3644,21 @@ dependencies = [
  "superhet-device",
  "superhet-dsp",
  "superhet-plugin-adapters",
+ "superhet-shutdown",
  "superhet-survey",
  "thiserror 2.0.21",
  "tokio",
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "superhet-shutdown"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3671,6 +3683,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "superhet-buildinfo",
+ "superhet-shutdown",
  "tokio",
  "tower",
  "tracing",
@@ -3692,6 +3705,7 @@ dependencies = [
  "superhet-bus",
  "superhet-db",
  "superhet-notify",
+ "superhet-shutdown",
  "superhet-survey",
  "tokio",
  "tower",

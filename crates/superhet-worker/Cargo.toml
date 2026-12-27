@@ -12,6 +12,7 @@ name = "superhet-worker"
 path = "src/main.rs"
 
 [dependencies]
+superhet-shutdown.workspace = true
 async-nats.workspace = true
 axum.workspace = true
 futures-util.workspace = true

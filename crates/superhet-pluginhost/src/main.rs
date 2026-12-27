@@ -138,33 +138,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "superhet-pluginhost listening"
     );
     axum::serve(listener, app(supervisor.clone()))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(superhet_shutdown::signal_received())
         .await?;
     supervisor.shutdown().await;
     for task in tasks {
         task.abort();
     }
     Ok(())
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            tracing::info!("shutting down");
-            return;
-        }
-    }
-    if tokio::signal::ctrl_c().await.is_err() {
-        tracing::warn!("failed to install ctrl-c handler");
-        std::future::pending::<()>().await;
-    }
-    tracing::info!("shutting down");
 }
 
 #[cfg(test)]

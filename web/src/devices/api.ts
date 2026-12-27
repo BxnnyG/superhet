@@ -12,6 +12,8 @@ export interface DeviceInfo {
   tuner: string | null;
   /** True while the daemon answers; false for a last-known entry. */
   online: boolean;
+  /** True while the daemon answers but gets no samples from its source. */
+  signalLost?: boolean;
   centerHz: number | null;
   sampleRate: number | null;
   /**
@@ -38,6 +40,7 @@ export function parseDeviceInfo(raw: unknown): DeviceInfo {
     driver: str(raw.driver),
     tuner: str(raw.tuner),
     online: raw.online === true,
+    ...(isRec(raw.signal) ? { signalLost: true } : {}),
     centerHz: num(raw.center_hz),
     sampleRate: num(raw.sample_rate),
     canControl: !isRec(raw.access) || raw.access.control !== false,
