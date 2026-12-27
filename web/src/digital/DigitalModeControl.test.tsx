@@ -210,12 +210,12 @@ it("offers FT8 on its dial frequency and has no band picker for other modes", as
 });
 
 it("switches a running TETRA decoder between auto, TMO and DMO and keeps its other settings", async () => {
+  // `voice`: which call is heard at the start must survive the switch.
+  const stored = { invert: true, voice: { mode: "slot", slot: 2, blocked: [9001] } };
   const { api, store } = await setup({
     plugins: [tetra, aprs],
     vfoOver: { mode: "nfm", bandwidthHz: 25_000 },
-    instances: [
-      instance({ id: "t", plugin_id: tetra.id, device: "dev0", vfo: 1, config: { invert: true } }),
-    ],
+    instances: [instance({ id: "t", plugin_id: tetra.id, device: "dev0", vfo: 1, config: stored })],
   });
   const air = screen.getByRole("combobox", { name: "TETRA air interface" });
   expect(air).toHaveValue("auto");
@@ -226,7 +226,7 @@ it("switches a running TETRA decoder between auto, TMO and DMO and keeps its oth
   ).toEqual(["Auto", "TMO", "DMO"]);
   fireEvent.change(air, { target: { value: "tmo" } });
   await flush();
-  expect(api.reconfigure).toHaveBeenCalledWith("t", { invert: true, mode: "tmo" });
+  expect(api.reconfigure).toHaveBeenCalledWith("t", { ...stored, mode: "tmo" });
   expect(screen.getByRole("combobox", { name: "TETRA air interface" })).toHaveValue("tmo");
   store.stop();
 });

@@ -249,18 +249,36 @@ tuning onto the downlink carrier of the cell; the receiver is set to NFM, 25 kHz
 plugin starts on it. The first start asks you to confirm the plugin's notice (it repeats the legal
 points below). The output dock shows:
 
-- the **cell** (MCC/MNC, LA, colour code, carrier), whether it is **in sync**, the measured carrier
-  offset, the number of neighbour cells and an encryption badge when the cell announces air interface
-  encryption or encrypted traffic was seen;
-- views, chosen above the log: **Cell** (everything about the serving cell and the signal, the
-  services, the signalling seen), **Neighbours** (sortable, with load and last seen; **Tune here**
-  moves the selected receiver there, disabled with the reason when the tuning lock or your role
-  forbids it), **Channels** (the four timeslots and the allocations) and **SSIs** (groups and radios
-  with their activity);
-- the **calls on the air** with the talking party, the group, the traffic channel, encryption and a
-  clock, and "voice needs the ETSI codec" while the codec is missing;
-- the **Log** of finished calls (duration, channel, encryption), short messages and status values (cell and neighbour events are in the
-  Decoders tab).
+### The TETRA monitor
+
+- **Cell line**: sync state, network (MCC/MNC), location area (LA), colour code (CC), cell
+  load, number of neighbour cells and reception (frequency and carrier offset are in the **Cell**
+  tab and the tooltip), plus a badge when the cell announces
+  air interface encryption or encrypted traffic was seen.
+- **What you hear**: one sentence names the call that is heard, or why nothing is (no call, call
+  encrypted, held timeslot empty, no codec, ...). It shows what the decoder reports in `audio`; a
+  change it does not take over within 4 s is reported as such.
+  After a retune it says "Retuned, waiting for the cell" until the new carrier has been read
+  (at most 8 s); the decoder needs no restart.
+- **Timeslots**: four lanes with the last 60 or 120 s, one colour per group, encrypted traffic
+  hatched and labelled, a thin mark for control channel use. Click a timeslot to hold it (click
+  again or **Auto** to follow the calls). Calls whose timeslot the cell did not announce are listed
+  below the lanes. In direct mode there is one lane with the DM channels A and B.
+- **Calls**: calls on the air first, then finished ones; **More** shows every field of a call.
+- **Neighbours**: sortable, with load and last seen; **Tune** moves the selected receiver there.
+- **Groups** (groups and radios): everybody heard, with **Prefer** and **Block** (the `preferred` and `blocked`
+  lists of "Which call you hear").
+- **Cell**: everything about the serving cell and the signal with a short explanation each, the
+  services, the codec and `tetra-rx` state, timeslot use, channel allocations and the signalling seen.
+- **Messages**: short data messages (SDS) and status messages.
+
+Listeners and guests see the same with the controls disabled and the reason. The choices made in the
+monitor are not stored in the instance configuration: after a restart of the decoder (also when
+switching between Auto, TMO and DMO) the config key `voice` applies again.
+
+Times in the status are server time; the browser works out its offset from the HTTP `Date` header and
+`updated_unix_ms` of the status reply, to within about a second or better. While the codec is missing,
+one line says so and links here; it can be dismissed per browser.
 
 API: start with `POST /api/v1/plugin-instances` (`plugin_id`, `device`, `vfo`, `freq_hz`, `config`);
 change settings with `.../reconfigure`. In the web UI, the select next to the Digital mode switches a

@@ -359,3 +359,128 @@ test("digital voice, TETRA and DRM can be started from the Digital mode", async 
     await expect.poll(running, { timeout: 20_000 }).not.toContain(id);
   }
 });
+
+// The test stack has no tetra-rx, so the decoder's status and its control endpoint are stood in
+// for; starting the decoder and tuning the receiver are real.
+test("the TETRA monitor shows the timeslots, holds one, tunes a neighbour and fits a phone", async () => {
+  const select = page.getByRole("combobox", { name: "Digital mode" });
+  const dock = page.getByTestId("digital-dock");
+  await select.selectOption({ label: "TETRA" });
+  await expect(dock).toContainText("Running", { timeout: 30_000 });
+  const tuned = Number(/([\d.]+) MHz/.exec(await dock.locator("header").innerText())?.[1]);
+  const neighbourHz = Math.round(tuned * 1e6) + 25_000;
+
+  const sent: Record<string, unknown>[] = [];
+  let voice: Record<string, unknown> = { mode: "auto", blocked: [], preferred: [] };
+  await page.route("**/api/v1/plugin-instances/*/status", (route) => {
+    const now = Date.now();
+    return route.fulfill({
+      headers: { date: new Date(now).toUTCString() },
+      json: {
+        status: {
+          tool: { state: "ready" },
+          codec: { state: "missing", searched: ["SUPERHET_TETRA_CODEC_DIR is not set"] },
+          signal: { sync: true, offset_hz: 80, burst_rate: 71 },
+          cell: { mcc: 901, mnc: 9999, cc: 17, la: 412, dl_hz: 439_987_500, load: 1 },
+          neighbours: [{ dl_hz: neighbourHz, la: 413, load: 2, last_seen_unix_ms: now }],
+          slots: [{ slot: 1, use: "common-control", last_seen_unix_ms: now }],
+          ssis: [{ ssi: 9001, kind: "group", calls: 2, last_heard_unix_ms: now }],
+          now: [
+            {
+              call: "a",
+              dst: 9001,
+              src: 2630001,
+              slots: [2],
+              encrypted: false,
+              started_unix_ms: now - 14_000,
+            },
+          ],
+          timeline: [
+            { slot: 1, use: "common-control", from_unix_ms: now - 120_000 },
+            {
+              slot: 2,
+              use: "traffic",
+              from_unix_ms: now - 14_000,
+              call: "a",
+              dst: 9001,
+              encrypted: false,
+            },
+            {
+              slot: 3,
+              use: "traffic",
+              from_unix_ms: now - 50_000,
+              to_unix_ms: now - 30_000,
+              dst: 9010,
+              encrypted: true,
+            },
+            {
+              slot: 4,
+              use: "traffic",
+              from_unix_ms: now - 45_000,
+              to_unix_ms: now - 25_000,
+              dst: 9002,
+              encrypted: false,
+            },
+          ],
+          audio: { ...voice, silent: "no-codec" },
+          calls: 3,
+          messages: 0,
+        },
+      },
+    });
+  });
+  await page.route("**/api/v1/plugin-instances/*/control", (route) => {
+    const message = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push(message);
+    voice = {
+      mode: message.mode,
+      ...(message.mode === "slot" ? { selected_slot: message.slot } : {}),
+      blocked: message.blocked,
+      preferred: message.preferred,
+    };
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  const monitor = dock.getByTestId("tetra-monitor");
+  await expect(monitor.getByTestId("tetra-cell-line")).toContainText("Cell in sync");
+  for (const slot of [1, 2, 3, 4]) {
+    await expect(monitor.getByTestId(`tetra-slot-${slot}`)).toBeVisible();
+  }
+  await expect(monitor.getByTestId("tetra-slot-2")).toContainText("Group 9001");
+  await expect(monitor.getByTestId("tetra-slot-3").getByTestId("tetra-block")).toBeVisible();
+
+  const hold = monitor.getByTestId("tetra-slot-3").getByRole("button");
+  await hold.click();
+  await expect(hold).toHaveAttribute("aria-pressed", "true");
+  expect(sent.at(-1)).toEqual({ cmd: "voice", mode: "slot", slot: 3, blocked: [], preferred: [] });
+  await monitor.getByRole("button", { name: "Auto" }).click();
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+
+  await monitor.getByRole("radio", { name: "Neighbours 1" }).click();
+  await monitor.getByRole("button", { name: /^Tune to / }).click();
+  await expect(monitor.getByRole("table", { name: "Neighbour cells" })).toContainText("tuned");
+
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await monitor.getByRole("radio", { name: "Calls" }).click();
+  await expect(monitor.getByTestId("tetra-slot-2")).toBeVisible();
+  const overflow = () =>
+    monitor.evaluate((el) => ({
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      monitor: el.scrollWidth - el.clientWidth,
+      details: (() => {
+        const region = el.querySelector('[aria-label="TETRA details"]');
+        return region === null ? -1 : region.scrollWidth - region.clientWidth;
+      })(),
+    }));
+  for (const tab of [/^Calls/, /^Neighbours/, /^Groups/, /^Cell/, /^Messages/]) {
+    await monitor.getByRole("radio", { name: tab }).click();
+    expect(await overflow()).toEqual({ page: 0, monitor: 0, details: 0 });
+  }
+  if (desktop !== null) await page.setViewportSize(desktop);
+
+  await page.unroute("**/api/v1/plugin-instances/*/status");
+  await page.unroute("**/api/v1/plugin-instances/*/control");
+  await select.selectOption({ label: "Analog" });
+  await expect(dock).toBeHidden({ timeout: 20_000 });
+});
