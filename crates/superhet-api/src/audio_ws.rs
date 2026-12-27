@@ -464,10 +464,16 @@ mod tests {
         server.hub.publish_local_rds("dev0", 1, b"nope").await;
         let foreign = superhet_bus::rds::RdsMessage::empty(2).encode();
         server.hub.publish_local_rds("dev0", 1, &foreign).await;
+        let detail = superhet_bus::rds::RdsDetailMessage::empty(1).encode();
+        server.hub.publish_local_rds("dev0", 1, &detail).await;
+        let foreign = superhet_bus::rds::RdsDetailMessage::empty(2).encode();
+        server.hub.publish_local_rds("dev0", 1, &foreign).await;
         server.hub.publish_local("dev0", 1, raw(1, 11)).await;
         assert_eq!(next_binary(&mut client).await, raw(1, 10));
         let text = next_text(&mut client).await;
         assert_eq!(text.as_bytes(), rds.as_slice());
+        let text = next_text(&mut client).await;
+        assert_eq!(text.as_bytes(), detail.as_slice());
         assert_eq!(next_binary(&mut client).await, raw(1, 11));
     }
 
