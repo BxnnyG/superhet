@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AudioControls } from "../audio/AudioControls";
 import { usePermissions } from "../auth/context";
 import { BandPlanPanel } from "../bandplan/BandPlanPanel";
@@ -21,6 +21,8 @@ import { tabIcon } from "./tabIcons";
 import { TabStrip } from "./TabStrip";
 import { PHONE_QUERY, useMediaQuery } from "./useMediaQuery";
 import type { Receiver } from "./useReceiver";
+import { WorkspaceContext } from "../workspace/context";
+import { ResizeHandle } from "../workspace/ResizeHandle";
 
 const tabId = (tab: InspectorTab) => `inspector-tab-${tab}`;
 const PANEL_ID = "inspector-panel";
@@ -38,6 +40,12 @@ interface Props {
  */
 export function Inspector({ r, inspector }: Props) {
   const { open, docked, setTab, close } = inspector;
+  const workspace = useContext(WorkspaceContext);
+  const width = useSyncExternalStore(
+    workspace.subscribe,
+    () => workspace.getSnapshot().layout.inspectorWidth,
+  );
+  const asideRef = useRef<HTMLElement>(null);
   const perms = usePermissions();
   const hasPanels =
     useSyncExternalStore(r.panels.subscribe, r.panels.getSnapshot).panels.length > 0;
@@ -68,12 +76,16 @@ export function Inspector({ r, inspector }: Props) {
         />
       )}
       <aside
+        ref={asideRef}
+        style={width === null ? undefined : ({ "--sh-inspector-w": `${width}px` } as object)}
         id="inspector"
         aria-label="Inspector"
         className={cn(
           "flex min-h-0 flex-col bg-surface-1",
           // Docked column.
-          "shell:static shell:z-auto shell:w-[24rem] shell:shrink-0 shell:border-l shell:border-border",
+          "shell:relative shell:z-auto shell:shrink-0 shell:border-l shell:border-border",
+          // Resizable; never more than half the window.
+          "shell:w-[clamp(18rem,var(--sh-inspector-w,24rem),50vw)]",
           // Right sheet (600-900 px).
           "max-shell:fixed max-shell:inset-y-0 max-shell:right-0 max-shell:z-40 max-shell:w-[25rem] max-shell:max-w-[92vw]",
           "max-shell:border-l max-shell:border-border max-shell:transition-[transform,visibility] max-shell:duration-150",
@@ -88,6 +100,21 @@ export function Inspector({ r, inspector }: Props) {
             : "max-shell:invisible max-shell:translate-x-full max-phone:translate-x-0 max-phone:translate-y-full",
         )}
       >
+        {docked && (
+          <ResizeHandle
+            label="Inspector width"
+            axis="x"
+            target={() => asideRef.current}
+            min={288}
+            max={() => window.innerWidth / 2}
+            apply={(el, px) => el.style.setProperty("--sh-inspector-w", `${px}px`)}
+            commit={(px) => {
+              if (px === null) asideRef.current?.style.removeProperty("--sh-inspector-w");
+              workspace.setSizes({ inspectorWidth: px });
+            }}
+            className="absolute inset-y-0 left-0"
+          />
+        )}
         <div className="flex h-10 shrink-0 items-center border-b border-border pr-1 pl-1 max-phone:h-12">
           {phoneUp ? (
             <TabStrip

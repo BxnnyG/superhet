@@ -258,13 +258,14 @@ it("collapses to its header and remembers it", async () => {
   store.stop();
 });
 
-it("renders nothing for an analog receiver or without a selection", async () => {
+it("renders nothing without a decoder, whatever is selected", async () => {
   const analog = await setup({ instances: [], selected: 1 });
   expect(screen.queryByTestId("digital-dock")).toBeNull();
   analog.store.stop();
   analog.view.unmount();
+  // The running decoder stays on screen whichever receiver is selected.
   const none = await setup({ selected: null });
-  expect(screen.queryByTestId("digital-dock")).toBeNull();
+  expect(screen.getByTestId("digital-dock")).toBeInTheDocument();
   none.store.stop();
 });
 

@@ -46,19 +46,22 @@ export function Popover({
 
   useEffect(() => {
     if (!open) return;
+    // The popover may sit in a panel that has its own window.
+    const view = rootRef.current?.ownerDocument.defaultView ?? window;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
     const onDown = (e: PointerEvent) => {
-      if (rootRef.current && e.target instanceof Node && !rootRef.current.contains(e.target)) {
+      // Not `instanceof Node`: another window has its own.
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("pointerdown", onDown);
+    view.addEventListener("keydown", onKey);
+    view.addEventListener("pointerdown", onDown);
     return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("pointerdown", onDown);
+      view.removeEventListener("keydown", onKey);
+      view.removeEventListener("pointerdown", onDown);
     };
   }, [open]);
 

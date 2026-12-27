@@ -151,12 +151,17 @@ const OWN_KEYS_ROLES = new Set([
  * modal dialog.
  */
 export function ignoresShortcuts(target: EventTarget | null, root: ParentNode = document): boolean {
+  // Duck typing: an element of a panel's own window is no `HTMLElement` of this one.
+  const el = target !== null && "tagName" in target ? (target as unknown as HTMLElement) : null;
   if (root.querySelector('[aria-modal="true"]')) return true;
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
+  if (el === null) return false;
+  if (el.ownerDocument !== root && el.ownerDocument.querySelector('[aria-modal="true"]')) {
+    return true;
+  }
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  const role = target.getAttribute("role");
+  const role = el.getAttribute("role");
   return role !== null && OWN_KEYS_ROLES.has(role);
 }
 

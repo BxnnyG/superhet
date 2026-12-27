@@ -45,7 +45,8 @@ dark values again under `prefers-color-scheme: dark` unless `data-theme="light"`
 2. Tuning strip (h-16) and VFO tab row, see "Tuning strip, VFO tabs and inspector". The inspector
    (320 px, tabs Receiver | Bookmarks | Decoders | Display | Source) sits right of the VFO row and
    spectrum; below 900 px it is a right sheet, below 600 px a bottom sheet.
-3. Main: the VFO tab row above the spectrum card, which fills the rest of the column. The spectrum card
+3. Main: the VFO tab row above the spectrum card, which fills the rest of the column next to or
+   above the decoder dock (see "Workspace"). The spectrum card
    holds spectrum above waterfall filling the remaining height, draggable splitter (keyboard:
    arrows, Home resets; stored in `localStorage`), VFO overlays with passband shading and label
    chips (paused VFOs dashed, faded, "(paused)"), the parts of the span outside the usable window
@@ -207,6 +208,43 @@ stored per device in `localStorage` (`superhet.listen.v1:<device>`) and pruned w
 
 The page itself never scrolls (`overflow-hidden` shell); the spectrum card takes the height left
 between the VFO row and the status bar, and only the inspector tab bodies scroll.
+
+## Workspace
+
+Decoder outputs and the ADS-B view are panels (`web/src/workspace/`, ADR-0043).
+
+- **Dock tabs**: one tab per running digital decoder of the device (mode, VFO, state dot, a short
+  pulse when it decodes something), independent of the selected VFO. Selecting a VFO brings its
+  decoder to the front; it never hides a floating or popped-out one.
+- **Places**: *dock* (the ADS-B view: full screen), *float* over the app, or an *own window*. The
+  buttons sit in the dock's tab strip, in the title bar of a floating or popped-out panel and in the
+  ADS-B header. Floating panels are dragged by the title bar, resized at the bottom right corner,
+  come to the front on a click and always stay inside the viewport. Window menu: "Move with arrow
+  keys" / "Resize with arrow keys" (Shift: larger steps, Enter or Escape ends). Escape in a floating
+  panel returns the focus to where it came from. A blocked pop-up is explained in a toast. Closing an
+  own window puts the panel back where it was.
+- **Sizes**: the dock has a stable height (width when side by side) and the inspector a width, both
+  resizable by dragging the edge or with the arrow keys on it (Home or double click: default). The
+  spectrum and waterfall keep at least 240 px of height, 360 px of width.
+- **Presets**: Standard, Decoder focus, Side by side (they dock everything) and "Reset layout", in
+  the window menu, the settings menu and the command palette.
+- **Remembered** per browser in `localStorage` (`superhet.workspace.v1`): preset, sizes, and per
+  panel its place, position and size.
+- **Below 900 px** there are no floating panels or resize handles; decoders are tabs (the strip
+  shows from two decoders on) and the dock takes the height of its content.
+
+A new panel is declared anywhere in the app and needs no registration elsewhere:
+
+```tsx
+<WorkspacePanel id="tetra-monitor:1" title="TETRA monitor" defaultPlace="float"
+  defaultSize={{ w: 860, h: 520 }} tab={{ label: "Monitor", detail: "VFO 1", tone: "success" }}>
+  <Monitor />
+</WorkspacePanel>
+```
+
+`id` must be stable across reloads. The content is mounted while visible and keeps its state when
+it moves. Inside it, `usePanel()` tells the place, `usePanelStatus(text)` writes into the title bar
+and `<PanelControls />` adds the window buttons to an own header.
 
 ## Band plan and bookmarks
 

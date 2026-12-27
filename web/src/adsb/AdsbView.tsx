@@ -2,6 +2,8 @@ import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } fr
 import { usePermissions } from "../auth/context";
 import type { Receiver } from "../shell/useReceiver";
 import { PHONE_QUERY, useMediaQuery } from "../shell/useMediaQuery";
+import { usePanel } from "../workspace/context";
+import { PanelControls } from "../workspace/PanelControls";
 import {
   Alert,
   Badge,
@@ -116,6 +118,8 @@ export function AdsbView({ r }: { r: Receiver }) {
   const [showOutline, setShowOutline] = useState(false);
   const tiles = useMapConfig();
   const perms = usePermissions();
+  // Floating or in its own window: the frame sizes it, and Escape does not close it.
+  const framed = (usePanel()?.place ?? "dock") !== "dock";
   const [db, setDb] = useState<DatabaseStatus | null>(null);
   useEffect(() => {
     const ctrl = new AbortController();
@@ -209,6 +213,7 @@ export function AdsbView({ r }: { r: Receiver }) {
 
   const close = () => r.adsb.closeView();
   useEffect(() => {
+    if (framed) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       const field = e.target instanceof HTMLInputElement;
@@ -216,7 +221,7 @@ export function AdsbView({ r }: { r: Receiver }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [r.adsb]);
+  }, [r.adsb, framed]);
 
   const toggleSort = (key: SortKey) =>
     setSort((s) =>
@@ -236,7 +241,12 @@ export function AdsbView({ r }: { r: Receiver }) {
       role="dialog"
       aria-label="ADS-B aircraft"
       data-testid="adsb-view"
-      className="fixed inset-0 z-40 flex flex-col bg-surface-0 pb-[env(safe-area-inset-bottom)] text-fg max-phone:z-[60]"
+      className={cn(
+        "flex flex-col bg-surface-0 text-fg",
+        framed
+          ? "min-h-0 flex-1"
+          : "fixed inset-0 z-40 pb-[env(safe-area-inset-bottom)] max-phone:z-[60]",
+      )}
     >
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-surface-1 px-4 py-2 pt-[calc(0.5rem+env(safe-area-inset-top))] max-phone:gap-x-2 max-phone:px-3">
         <h2 className="text-sm font-semibold max-phone:order-1">ADS-B aircraft</h2>
@@ -324,6 +334,8 @@ export function AdsbView({ r }: { r: Receiver }) {
           >
             <span className="max-phone:sr-only">Fit map</span>
           </Button>
+          {/* Floating or popped out, the frame has them. */}
+          {!framed && <PanelControls />}
           <IconButton label="Close the ADS-B view" className="max-phone:size-11" onClick={close}>
             <CloseIcon />
           </IconButton>
@@ -378,7 +390,8 @@ export function AdsbView({ r }: { r: Receiver }) {
           <section
             aria-label="Aircraft table"
             className={cn(
-              "flex min-h-0 shrink-0 flex-col border-t border-border bg-surface-1 md:max-h-none md:w-[44rem] md:border-t-0 md:border-l",
+              "flex min-h-0 shrink-0 flex-col border-t border-border bg-surface-1 md:max-h-none md:border-t-0 md:border-l",
+              framed ? "md:w-1/2" : "md:w-[44rem]",
               // Phones: one scroll for the whole panel (details, charts, table) instead of boxes in a box.
               "max-phone:overflow-y-auto max-phone:overscroll-contain",
               chosen !== null && side === "aircraft"

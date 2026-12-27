@@ -18,8 +18,12 @@ import { saveAllReplays } from "./recordings/saveAll";
 import { VfoTabs } from "./shell/VfoTabs";
 import { ChunkBoundary } from "./stale/ChunkBoundary";
 import { SpectrumView } from "./spectrum/SpectrumView";
-import { Toaster } from "./ui";
 import { useTheme } from "./ui/theme";
+import { SHELL_QUERY, useMediaQuery } from "./shell/useMediaQuery";
+import { Toaster, cn } from "./ui";
+import { WorkspacePanel, workspace } from "./workspace";
+
+const ADSB_SIZE = { w: 1100, h: 660 };
 
 interface Props {
   device?: string;
@@ -34,6 +38,13 @@ export function App({ device = "dev0" }: Props) {
   const r = useReceiver(device);
   const [theme, setTheme] = useTheme();
   const inspector = useInspector();
+  // A selector: moving or resizing panels must not re-render the whole app.
+  const preset = useSyncExternalStore(
+    workspace.subscribe,
+    () => workspace.getSnapshot().layout.preset,
+  );
+  const wide = useMediaQuery(SHELL_QUERY);
+  const sideBySide = wide && preset === "side";
   const perms = usePermissions();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
@@ -99,37 +110,40 @@ export function App({ device = "dev0" }: Props) {
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <h1 className="sr-only">Superhet spectrum and waterfall</h1>
           <VfoTabs r={r} />
-          <div className="min-h-0 flex-1 p-3">
-            <div className="size-full overflow-hidden rounded-xl border border-border-strong">
-              <SpectrumView
-                device={device}
-                controller={r.levelController}
-                tuning={r.spectrumTuning}
-                vfoCtl={r.vfoCtl}
-                step={r.step}
-                createVfoAt={r.createVfoAt}
-                overlaySettings={r.overlay}
-                bookmarks={r.bookmarks}
-                channels={r.channels}
-                onAnnotationTune={(t, newVfo) => (newVfo ? r.tuneNew(t) : r.tuneTo(t))}
-                metrics={r.metrics}
-                registerView={r.registerView}
-                onStatus={r.setStatus}
-                onInfo={r.setInfo}
-                onError={r.setSpectrumError}
-              />
+          {/* Spectrum and the decoder dock: stacked, or side by side (layout preset). */}
+          <div className={cn("flex min-h-0 flex-1", sideBySide ? "flex-row" : "flex-col")}>
+            <div className="min-h-0 min-w-0 flex-1 p-3">
+              <div className="size-full overflow-hidden rounded-xl border border-border-strong">
+                <SpectrumView
+                  device={device}
+                  controller={r.levelController}
+                  tuning={r.spectrumTuning}
+                  vfoCtl={r.vfoCtl}
+                  step={r.step}
+                  createVfoAt={r.createVfoAt}
+                  overlaySettings={r.overlay}
+                  bookmarks={r.bookmarks}
+                  channels={r.channels}
+                  onAnnotationTune={(t, newVfo) => (newVfo ? r.tuneNew(t) : r.tuneTo(t))}
+                  metrics={r.metrics}
+                  registerView={r.registerView}
+                  onStatus={r.setStatus}
+                  onInfo={r.setInfo}
+                  onError={r.setSpectrumError}
+                />
+              </div>
             </div>
+            <ChunkBoundary>
+              <DigitalDock
+                plugins={r.plugins}
+                device={r.device}
+                vfos={r.vfoSnap.vfos}
+                selectedId={r.selected?.id ?? null}
+                adsb={r.adsb}
+                tune={{ device: r.tuningSnap.state, onTune: (freqHz) => r.tuneTo({ freqHz }) }}
+              />
+            </ChunkBoundary>
           </div>
-          <ChunkBoundary>
-            <DigitalDock
-              plugins={r.plugins}
-              device={r.device}
-              vfos={r.vfoSnap.vfos}
-              selectedId={r.selected?.id ?? null}
-              adsb={r.adsb}
-              tune={{ device: r.tuningSnap.state, onTune: (freqHz) => r.tuneTo({ freqHz }) }}
-            />
-          </ChunkBoundary>
         </main>
         <Inspector r={r} inspector={inspector} />
       </div>
@@ -137,9 +151,17 @@ export function App({ device = "dev0" }: Props) {
       {/* Last in the column: on phones the tab bar is the bottom edge, above the home indicator. */}
       <MobileTabBar inspector={inspector} hasPanels={panelsShown} />
       {adsbOpen && (
-        <ChunkBoundary>
-          <AdsbView r={r} />
-        </ChunkBoundary>
+        <WorkspacePanel
+          id="adsb"
+          title="ADS-B aircraft"
+          home="screen"
+          defaultSize={ADSB_SIZE}
+          tab={{ label: "ADS-B" }}
+        >
+          <ChunkBoundary>
+            <AdsbView r={r} />
+          </ChunkBoundary>
+        </WorkspacePanel>
       )}
       <BookmarkEditorHost store={r.bookmarks} />
       {paletteOpen && (

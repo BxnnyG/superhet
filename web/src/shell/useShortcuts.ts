@@ -1,7 +1,8 @@
 // Applies the keyboard shortcuts (see shortcuts.ts) to the receiver. One window listener for the
 // app's lifetime; it reads the latest receiver state through a ref.
 
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
+import { WorkspaceContext } from "../workspace/context";
 import type { AudioController } from "../audio/controller";
 import { toasts } from "../ui";
 import type { VfoController } from "../vfo/controller";
@@ -167,6 +168,7 @@ export function runShortcut(action: ShortcutAction, ctx: ShortcutContext): boole
 
 /** Listen for the shortcuts on the window while mounted. */
 export function useShortcuts(ctx: ShortcutContext): void {
+  const workspace = useContext(WorkspaceContext);
   const ref = useRef(ctx);
   useEffect(() => {
     ref.current = ctx;
@@ -186,9 +188,15 @@ export function useShortcuts(ctx: ShortcutContext): void {
       if (!action || ignoresShortcuts(e.target)) return;
       // A held key must not save the same replay over and over.
       if (e.repeat && action.type === "saveReplayAll") return;
-      if (runShortcut(action, ref.current)) e.preventDefault();
+      if (!runShortcut(action, ref.current)) return;
+      e.preventDefault();
+      // These open something in the main window: go there.
+      if (action.type === "help" || action.type === "palette") window.focus();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    // Also in the own windows of panels.
+    return workspace.onEachWindow((win) => {
+      win.addEventListener("keydown", onKey);
+      return () => win.removeEventListener("keydown", onKey);
+    });
+  }, [workspace]);
 }

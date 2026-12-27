@@ -11,6 +11,7 @@ import {
 import type { AnnotationTarget } from "../spectrum/annotations";
 import { formatFrequency } from "../spectrum/freq";
 import type { Vfo } from "../vfo/api";
+import { PRESETS, PRESET_LABEL, type Preset } from "../workspace/persist";
 import { MODE_LABEL } from "../vfo/model";
 import { INSPECTOR_LABEL, INSPECTOR_TABS, type InspectorTab } from "../shell/inspector";
 import { MODE_KEYS, shortcutKeys, type ShortcutAction } from "../shell/shortcuts";
@@ -69,6 +70,8 @@ export interface PaletteDeps {
   toggleAudio: () => void;
   exportLog: () => void;
   openSettings: () => void;
+  /** Layout presets and reset; absent below 900 px. */
+  layout?: { apply: (preset: Preset) => void; reset: () => void };
   /** Open the admin console route; the item shows for admins only. */
   openAdmin?: () => void;
   /** Open the own-sessions dialog; the item shows for accounts. */
@@ -291,6 +294,18 @@ function actionItems(deps: PaletteDeps): PaletteItem[] {
     add(`tab-${tab}`, `Open the ${INSPECTOR_LABEL[tab]} tab`, ["inspector", "panel", tab], () =>
       deps.showTab(tab),
     );
+  }
+  const layout = deps.layout;
+  if (layout !== undefined) {
+    for (const preset of PRESETS) {
+      add(
+        `layout-${preset}`,
+        `Layout: ${PRESET_LABEL[preset]}`,
+        ["workspace", "dock", "decoder", "arrangement"],
+        () => layout.apply(preset),
+      );
+    }
+    add("layout-reset", "Reset layout", ["workspace", "panels", "windows"], layout.reset);
   }
   add(
     "inspector",

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { WorkspaceContext } from "../workspace/context";
+import { PRESETS } from "../workspace/persist";
+import { SHELL_QUERY, useMediaQuery } from "./useMediaQuery";
 import { Button, Field, IconButton, Kbd, SegmentedControl, SettingsIcon, cn } from "../ui";
 import { PHONE_SHEET } from "../ui/Popover";
 import { type ThemePreference } from "../ui/theme";
@@ -14,8 +17,16 @@ interface Props {
   onShortcuts: () => void;
 }
 
+const PRESET_SHORT = { standard: "Standard", focus: "Focus", side: "Side" } as const;
+
 /** Settings popover (theme for now); the slot for future preferences. */
 export function SettingsMenu({ theme, onTheme, onShortcuts }: Props) {
+  const workspace = useContext(WorkspaceContext);
+  const preset = useSyncExternalStore(
+    workspace.subscribe,
+    () => workspace.getSnapshot().layout.preset,
+  );
+  const wide = useMediaQuery(SHELL_QUERY);
   const wheel = useSyncExternalStore(subscribeWheelMode, getWheelMode);
   const mwRaster = useSyncExternalStore(subscribeMwRaster, getMwRaster);
   const [open, setOpen] = useState(false);
@@ -108,6 +119,20 @@ export function SettingsMenu({ theme, onTheme, onShortcuts }: Props) {
             Tuning step on medium wave: 9 kHz (Europe, Africa, Asia) or 10 kHz (the Americas). Saved
             in this browser.
           </p>
+          {wide && (
+            <Field label="Layout">
+              <SegmentedControl
+                aria-label="Layout"
+                value={preset}
+                onChange={(p) => workspace.applyPreset(p)}
+                className="w-full"
+                options={PRESETS.map((p) => ({ value: p, label: PRESET_SHORT[p] }))}
+              />
+              <Button variant="secondary" size="sm" onClick={() => workspace.reset()}>
+                Reset layout
+              </Button>
+            </Field>
+          )}
           <Button
             variant="ghost"
             className="justify-between"
