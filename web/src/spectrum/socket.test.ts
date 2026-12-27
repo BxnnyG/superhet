@@ -158,3 +158,35 @@ describe("SpectrumSocket while logged out", () => {
     sock.stop();
   });
 });
+
+describe("SpectrumSocket stall watchdog", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", Object.assign(FakeSocket, { OPEN: 1 }));
+    FakeSocket.instances = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("replaces an open socket that delivers nothing", () => {
+    const statuses: string[] = [];
+    const socket = new SpectrumSocket({
+      device: "dev0",
+      getBins: () => 100,
+      onFrame: () => undefined,
+      onStatus: (s) => statuses.push(s),
+      session: false,
+    });
+    socket.start();
+    FakeSocket.instances[0]?.open();
+    vi.advanceTimersByTime(9_999);
+    expect(FakeSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1_000);
+    expect(FakeSocket.instances[0]?.readyState).toBe(3);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(statuses).toContain("reconnecting");
+    socket.stop();
+  });
+});

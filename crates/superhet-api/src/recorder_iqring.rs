@@ -136,9 +136,7 @@ impl Manager {
         }
         // Room for what the daemon will send, with a little slack for the rate rounding.
         let estimate = (seconds * status.rate as f64 * 2.0) as u64 + 4096;
-        if !self.ensure_space(estimate).await? {
-            return Err(StartError::QuotaFull);
-        }
+        self.require_space(estimate).await?;
         let id = db::reserve_id(&pool).await.map_err(internal)?;
         let tap_id = format!("ring{id}");
         let reply = self

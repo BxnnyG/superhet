@@ -29,6 +29,9 @@ import { ChannelStore } from "../channels/store";
 import { DecoderEventStore } from "../decoders/store";
 import { enterDigital } from "../digital/actions";
 import { describeHttpError } from "../http";
+import { useDevices } from "../devices/context";
+import { probeReady } from "../health/model";
+import { HealthMonitor } from "../health/monitor";
 import { useM17Audio } from "../m17/audio";
 import { claimOwner } from "../plugins/claim";
 import { ScanControls } from "../scanner/controls";
@@ -519,6 +522,33 @@ export function useReceiver(device: string) {
     (e): e is string => e !== null,
   );
 
+  const [monitor] = useState(
+    () => new HealthMonitor({ frames: () => metrics.frames, probe: () => probeReady() }),
+  );
+  useEffect(() => {
+    monitor.setRecover(() => {
+      setSpectrumError(null);
+      audio.clearError();
+      void tuning.refresh();
+      void vfoCtl.refresh();
+      if (canReadBookmarks) void bookmarks.refresh();
+      void channels.refresh();
+    });
+  });
+  const { devices } = useDevices();
+  const deviceOnline = devices.find((d) => d.id === device)?.online !== false;
+  const signal = tuningSnap.state?.signal ?? null;
+  const errorText = errors.join(" · ");
+  useEffect(
+    () => monitor.setInputs({ signal, deviceOnline, error: errorText }),
+    [monitor, signal, deviceOnline, errorText],
+  );
+  useEffect(() => {
+    monitor.start();
+    return () => monitor.stop();
+  }, [monitor]);
+  const health = useSyncExternalStore(monitor.subscribe, monitor.getSnapshot);
+
   return {
     device,
     store,
@@ -570,6 +600,7 @@ export function useReceiver(device: string) {
     tuneNew,
     startBookmark,
     errors,
+    health,
   };
 }
 

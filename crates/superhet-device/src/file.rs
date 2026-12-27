@@ -171,9 +171,10 @@ impl FileDevice {
     pub fn open(config: FileConfig) -> Result<Self, Error> {
         let len = std::fs::metadata(&config.path)?.len();
         if len < config.format.bytes_per_sample() as u64 {
-            return Err(Error::Config(format!(
-                "{} holds no complete sample",
-                config.path.display()
+            // Not a configuration error: the file may still be written or about to return.
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!("{} holds no complete sample", config.path.display()),
             )));
         }
         let shared = Arc::new(Shared {

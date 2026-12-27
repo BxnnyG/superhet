@@ -1,0 +1,15 @@
+[package]
+name = "superhet-shutdown"
+description = "The one shutdown signal of the Superhet services: SIGTERM or ctrl-c."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

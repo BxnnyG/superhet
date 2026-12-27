@@ -398,6 +398,11 @@ export class AudioController {
     if (change.rds || change.tones) this.publish(change);
   }
 
+  /** Forget an error that a recovered connection has made obsolete. */
+  clearError(): void {
+    this.publish({ error: null });
+  }
+
   private setError(error: string): void {
     this.publish({ error });
   }

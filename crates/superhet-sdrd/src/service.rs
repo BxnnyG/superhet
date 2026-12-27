@@ -200,7 +200,7 @@ impl Service {
     }
 }
 
-/// Republish the state document when the ADC overload state changes (it is part of it).
+/// Republish the state document when the ADC overload or signal state changes (both are part of it).
 async fn watch_overload(controller: Arc<Controller>, status: Arc<OverloadStatus>) {
     // Whole percent steps are enough; the exact clip share changes with every interval.
     let key = |status: &OverloadStatus| {
@@ -213,18 +213,21 @@ async fn watch_overload(controller: Arc<Controller>, status: Arc<OverloadStatus>
     };
     let mut seen = key(&status);
     let mut seen_dropped = dropped();
+    let mut seen_signal = controller.signal_key();
     let mut dropped_at = tokio::time::Instant::now();
     let mut tick = tokio::time::interval(OVERLOAD_POLL);
     loop {
         tick.tick().await;
         let now = key(&status);
+        let signal = controller.signal_key();
         // The drop count changes with every lost block; the UI does not need more than a
         // fresh value every few seconds, so a sustained overrun cannot flood the state feed.
         let now_dropped = dropped();
         let dropped_changed =
             now_dropped != seen_dropped && dropped_at.elapsed() >= DROPPED_REFRESH;
-        if now != seen || dropped_changed {
+        if now != seen || dropped_changed || signal != seen_signal {
             seen = now;
+            seen_signal = signal;
             if dropped_changed {
                 seen_dropped = now_dropped;
                 dropped_at = tokio::time::Instant::now();

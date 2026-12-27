@@ -79,6 +79,10 @@ fn entry(id: &str, doc: &Value, online: bool) -> Value {
             item[key] = v.clone();
         }
     }
+    // Present while the daemon answers but receives nothing from its source.
+    if online && let Some(signal) = doc.get("signal").filter(|v| v.is_object()) {
+        item["signal"] = signal.clone();
+    }
     item
 }
 
@@ -201,6 +205,11 @@ mod tests {
         assert_eq!(bare["online"], false);
         assert!(bare.get("label").is_none());
         assert!(bare["driver"].is_null());
+
+        let lost = json!({"signal": {"lost_since_ms": 5, "attempts": 1, "last_error": "x"}});
+        assert_eq!(entry("dev1", &lost, true)["signal"]["attempts"], 1);
+        // A stored document of an offline daemon says nothing about the present.
+        assert!(entry("dev1", &lost, false).get("signal").is_none());
     }
 
     #[test]

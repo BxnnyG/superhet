@@ -21,6 +21,7 @@ mod rds_detail;
 mod rds_quality;
 mod scanner;
 mod service;
+mod source;
 mod survey;
 mod tap;
 mod vfo;
@@ -48,8 +49,10 @@ const DEFAULT_LISTEN: &str = "0.0.0.0:8074";
 struct Deps {
     /// A device is configured, so the stream and the bus must both be up.
     device_expected: bool,
-    /// True while the DSP pipeline processes the device stream.
+    /// True while samples arrive from the device.
     pipeline_running: Option<Arc<AtomicBool>>,
+    /// False once the DSP thread, which also reopens a lost source, has died.
+    pipeline_alive: Option<Arc<AtomicBool>>,
     /// Bus client (connecting in the background).
     nats: Option<async_nats::Client>,
     /// What `/metrics` reads besides the process counters.
@@ -84,7 +87,13 @@ async fn metrics_text(State(deps): State<Deps>) -> impl IntoResponse {
                 sample_rate: state.sample_rate,
             };
             let (_, vfos) = src.vfos.snapshot();
-            metrics::global().render(&src.device, Some(tuning), &vfos, &src.overload)
+            let mut text =
+                metrics::global().render(&src.device, Some(tuning), &vfos, &src.overload);
+            text.push_str(&metrics::render_signal(
+                &src.device,
+                src.control.outage().as_ref(),
+            ));
+            text
         }
         None => metrics::global().render("", None, &[], &overload::OverloadStatus::default()),
     };
@@ -94,8 +103,17 @@ async fn metrics_text(State(deps): State<Deps>) -> impl IntoResponse {
     )
 }
 
-async fn healthz() -> &'static str {
-    "ok"
+/// Liveness. A missing signal is not a failure here: restarting the container would not plug
+/// the stick back in, the daemon reopens the source itself (see `/readyz` and ADR-0042).
+async fn healthz(State(deps): State<Deps>) -> (StatusCode, &'static str) {
+    if deps
+        .pipeline_alive
+        .as_ref()
+        .is_some_and(|a| !a.load(Ordering::Acquire))
+    {
+        return (StatusCode::SERVICE_UNAVAILABLE, "dsp thread stopped");
+    }
+    (StatusCode::OK, "ok")
 }
 
 /// 200 `ok` when ready (also without a configured device: health-only mode); otherwise 503
@@ -135,16 +153,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
+    // Installed first: start-up may wait for the bus, and `docker stop` must work then too.
+    let mut stop = Box::pin(superhet_shutdown::signal_received());
     let config = config::Config::from_env()?;
     // Keep the running parts alive for the lifetime of the process.
-    let (_running, control_service, deps) = start_pipeline(&config).await?;
+    let (_running, control_service, deps) = tokio::select! {
+        started = start_pipeline(&config) => started?,
+        () = &mut stop => return Ok(()),
+    };
 
     let listen = std::env::var("SUPERHET_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
     let addr: SocketAddr = listen.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "superhet-sdrd listening");
     axum::serve(listener, app(deps))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(stop)
         .await?;
     if let Some(service) = control_service {
         service.shutdown().await;
@@ -178,8 +201,9 @@ async fn start_pipeline(
     };
     deps.nats = Some(client.clone());
     let subject = superhet_bus::subjects::spectrum(&config.device_id)?;
-    let device = superhet_device::open_from_spec(spec)?;
-    tracing::info!(device = device.name(), %subject, "starting spectrum pipeline");
+    let source = source::Source::from_spec(spec)?;
+    let initial = superhet_device::DeviceControl::state(source.control.as_ref());
+    tracing::info!(device = initial.driver, %subject, "starting spectrum pipeline");
     let vfos = Arc::new(vfo::VfoShared::with_max(config.max_vfos));
     let audio_sink = publish::spawn_audio_publisher(client.clone(), &config.device_id)?;
     let rds_sink = publish::spawn_rds_publisher(client.clone(), &config.device_id)?;
@@ -220,7 +244,7 @@ async fn start_pipeline(
     let mut iq_ring = None;
     let mut ring_handle = None;
     if config.iq_ring.enabled() {
-        let ring = iqring::IqRing::new(config.iq_ring, device.sample_rate());
+        let ring = iqring::IqRing::new(config.iq_ring, initial.sample_rate);
         let (recorder, feed) = iqring::IqRecorder::start(Arc::clone(&ring))?;
         tracing::info!(
             seconds = config.iq_ring.seconds,
@@ -232,13 +256,14 @@ async fn start_pipeline(
         ring_handle = Some(ring);
     }
     let pipeline = pipeline::Pipeline::start(
-        device,
+        source,
         &config.spectrum,
         sink,
         Some(iq_tap),
         Some(zoom_engine),
     )?;
     deps.pipeline_running = Some(pipeline.running_flag());
+    deps.pipeline_alive = Some(pipeline.alive_flag());
     deps.metrics = Some(MetricsSource {
         device: config.device_id.clone(),
         control: pipeline.control(),
@@ -266,14 +291,6 @@ async fn start_pipeline(
         _iq_ring: iq_ring,
     };
     Ok((Some(running), Some(service), deps))
-}
-
-async fn shutdown_signal() {
-    if tokio::signal::ctrl_c().await.is_err() {
-        tracing::warn!("failed to install ctrl-c handler");
-        std::future::pending::<()>().await;
-    }
-    tracing::info!("shutting down");
 }
 
 #[cfg(test)]
@@ -330,6 +347,7 @@ mod tests {
     async fn readyz_is_unavailable_while_pipeline_is_down() {
         let deps = Deps {
             device_expected: true,
+            pipeline_alive: None,
             pipeline_running: Some(Arc::new(AtomicBool::new(false))),
             nats: None,
             metrics: None,
@@ -352,6 +370,7 @@ mod tests {
             .expect("background connect returns immediately");
         let deps = Deps {
             device_expected: true,
+            pipeline_alive: None,
             pipeline_running: Some(Arc::new(AtomicBool::new(true))),
             nats: Some(client),
             metrics: None,

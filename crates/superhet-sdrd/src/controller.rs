@@ -360,7 +360,11 @@ impl Controller {
             self.overload.get(),
             crate::metrics::global().device_dropped_blocks()
                 + crate::metrics::global().vfo_dropped_blocks(),
-            (self.scan_view_json().as_ref(), self.survey.view().as_ref()),
+            (
+                self.scan_view_json().as_ref(),
+                self.survey.view().as_ref(),
+                self.control.outage().as_ref(),
+            ),
         )
         .into();
         self.state.send_if_modified(|current| {
@@ -372,6 +376,14 @@ impl Controller {
             }
         });
         json
+    }
+
+    /// Changes whenever the reported signal loss does (the state is re-published then).
+    #[must_use]
+    pub fn signal_key(&self) -> Option<(u64, u32, String)> {
+        self.control
+            .outage()
+            .map(|o| (o.since_ms, o.attempts, o.last_error))
     }
 
     /// The newest published state document.

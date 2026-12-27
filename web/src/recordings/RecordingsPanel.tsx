@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePermissions } from "../auth/context";
 import { formatDateTime } from "../format";
 import {
+  Alert,
   Badge,
   Button,
   ConfirmDialog,
@@ -21,6 +22,7 @@ import { type Recording, type RecordingsApi, fileUrl, recordingsApi } from "./ap
 import {
   STATE_TEXT,
   endReason,
+  gapSummary,
   formatBytes,
   formatClock,
   isRunning,
@@ -34,6 +36,47 @@ const KIND_OPTIONS = [
   { value: "audio", label: "Audio" },
   { value: "iq", label: "IQ" },
 ];
+
+function Gaps({ rec }: { rec: Recording }) {
+  const gaps = gapSummary(rec);
+  if (gaps === null) return null;
+  return (
+    <details className="text-xs text-warn" data-testid="recording-gaps">
+      <summary>{gaps.text}</summary>
+      <ul className="pl-4 text-fg-muted">
+        {gaps.lines.map((line, i) => (
+          <li key={i}>{line}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** Says why nothing records when the server keeps its disk reserve. */
+function DiskWarning({ api, listed }: { api: RecordingsApi; listed: number }) {
+  const [free, setFree] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    const read = () =>
+      api.config().then(
+        (c) => live && setFree(c.diskLow ? (c.diskFreeBytes ?? 0) : null),
+        () => undefined,
+      );
+    void read();
+    const timer = window.setInterval(read, 30_000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [api, listed]);
+  if (free === null) return null;
+  return (
+    <Alert tone="warn" className="mx-4 mt-3">
+      The disk is nearly full ({formatBytes(free)} free). Recording is stopped to keep the database
+      safe; delete recordings or free space elsewhere.
+    </Alert>
+  );
+}
 
 const fail = (title: string, e: unknown) =>
   toasts.push({ tone: "danger", title, body: e instanceof Error ? e.message : String(e) });
@@ -93,6 +136,7 @@ export function RecordingsPanel({
         <TextField label="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
         <Select label="Type" value={kind} options={KIND_OPTIONS} onChange={setKind} />
       </div>
+      <DiskWarning api={api} listed={list.items.length} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {list.error !== null && (
           <p role="alert" className="px-4 py-3 text-sm text-danger">
@@ -164,6 +208,7 @@ export function RecordingsPanel({
                   {r.owner !== null && ` · ${r.owner}`}
                 </p>
                 {endReason(r) !== null && <p className="text-xs text-fg-muted">{endReason(r)}</p>}
+                <Gaps rec={r} />
                 {playing === r.id && r.kind === "audio" && (
                   <audio
                     controls

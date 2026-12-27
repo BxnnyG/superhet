@@ -110,6 +110,11 @@ fn start_failure(err: StartError) -> Response {
             "quota_full",
             "the recordings quota is used up; delete recordings or raise SUPERHET_RECORDINGS_MAX_GB",
         ),
+        StartError::DiskFull => failure(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "disk_full",
+            "the disk is nearly full; free some space (SUPERHET_DISK_RESERVE_MB is kept for the database)",
+        ),
         StartError::TooMany => failure(
             StatusCode::CONFLICT,
             "too_many",
@@ -305,6 +310,9 @@ async fn config(
             "max_bytes": cfg.max_bytes,
             "used_bytes": used,
             "quota_exhausted": state.mgr.quota_exhausted(),
+            "disk_free_bytes": crate::disk::free_bytes(&cfg.dir),
+            "disk_reserve_bytes": cfg.reserve_bytes,
+            "disk_low": state.mgr.disk_low(),
             "replay_buffers": {"vfos": rings, "bytes": ring_bytes},
             "hit_recording": state.mgr.hit_recording_devices(),
             "limits": {
@@ -819,7 +827,7 @@ async fn replay(
         .mgr
         .replay_ogg(&device, vfo, seconds, query.gated.unwrap_or(true))
     {
-        Some((bytes, _)) => {
+        Some((bytes, ..)) => {
             let mut response = Response::new(Body::from(bytes));
             let headers = response.headers_mut();
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/ogg"));

@@ -7,7 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use std::sync::atomic::{AtomicU64, Ordering};
+use superhet_device::Outage;
 
 use superhet_bus::metrics::{Exposition, Kind};
 
@@ -30,6 +33,10 @@ pub struct Metrics {
     vfo_dropped_blocks: AtomicU64,
     /// Frames the publishers dropped (bus down or lagging), per entry of [`STREAMS`].
     frames_dropped: [AtomicU64; STREAMS.len()],
+    /// Times the sample stream of the source was lost.
+    source_losses: AtomicU64,
+    /// Attempts to reopen a lost source.
+    reopen_attempts: AtomicU64,
     /// RDS block error rate in percent per VFO id, for VFOs with a rate.
     rds_bler: Mutex<BTreeMap<u32, u8>>,
 }
@@ -40,6 +47,8 @@ static METRICS: Metrics = Metrics {
     device_dropped_blocks: AtomicU64::new(0),
     vfo_dropped_blocks: AtomicU64::new(0),
     frames_dropped: [const { AtomicU64::new(0) }; STREAMS.len()],
+    source_losses: AtomicU64::new(0),
+    reopen_attempts: AtomicU64::new(0),
     rds_bler: Mutex::new(BTreeMap::new()),
 };
 
@@ -54,6 +63,16 @@ impl Metrics {
     pub fn block_processed(&self, samples: usize) {
         self.blocks.fetch_add(1, Ordering::Relaxed);
         self.samples.fetch_add(samples as u64, Ordering::Relaxed);
+    }
+
+    /// Counts a lost sample stream.
+    pub fn source_lost(&self) {
+        self.source_losses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts an attempt to reopen the source.
+    pub fn reopen_attempt(&self) {
+        self.reopen_attempts.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Records the device backend's running total of dropped blocks.
@@ -125,6 +144,18 @@ impl Metrics {
             "IQ samples processed by the DSP thread.",
             Kind::Counter,
             self.samples.load(Ordering::Relaxed),
+        );
+        e.single_u64(
+            "superhet_sdrd_source_losses_total",
+            "Times the sample stream of the source was lost.",
+            Kind::Counter,
+            self.source_losses.load(Ordering::Relaxed),
+        );
+        e.single_u64(
+            "superhet_sdrd_source_reopen_attempts_total",
+            "Attempts to reopen a lost source.",
+            Kind::Counter,
+            self.reopen_attempts.load(Ordering::Relaxed),
         );
         e.family(
             "superhet_sdrd_dropped_blocks_total",
@@ -216,6 +247,36 @@ impl Metrics {
     }
 }
 
+/// The gauges of the sample stream: whether it delivers, and for how long it has not.
+#[must_use]
+pub fn render_signal(device: &str, outage: Option<&Outage>) -> String {
+    let dev = [("device", device)];
+    let lost_seconds = outage.map_or(0, |o| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .saturating_sub(o.since_ms / 1000)
+    });
+    let mut e = Exposition::new();
+    e.family(
+        "superhet_sdrd_signal_present",
+        "1 while samples arrive from the source.",
+        Kind::Gauge,
+    )
+    .sample_u64(
+        "superhet_sdrd_signal_present",
+        &dev,
+        u64::from(outage.is_none()),
+    );
+    e.family(
+        "superhet_sdrd_signal_lost_seconds",
+        "Seconds since the samples stopped (0 while they arrive).",
+        Kind::Gauge,
+    )
+    .sample_u64("superhet_sdrd_signal_lost_seconds", &dev, lost_seconds);
+    e.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +307,8 @@ mod tests {
             device_dropped_blocks: AtomicU64::new(3),
             vfo_dropped_blocks: AtomicU64::new(0),
             frames_dropped: [const { AtomicU64::new(0) }; STREAMS.len()],
+            source_losses: AtomicU64::new(0),
+            reopen_attempts: AtomicU64::new(0),
             rds_bler: Mutex::new(BTreeMap::new()),
         };
         assert_eq!(metrics.frame_dropped("audio"), 1);

@@ -574,7 +574,7 @@ mod tests {
             "file:{}?format=cu8&rate={RATE}&freq={CENTER}&block=4096",
             path.display()
         );
-        let device = superhet_device::open_from_spec(&spec).expect("device");
+        let source = crate::source::Source::from_spec(&spec).expect("source");
         let probe = Arc::new(ScanProbe::default());
         let settings = SpectrumSettings {
             fft_size: 4096,
@@ -584,7 +584,7 @@ mod tests {
             max_db: 0.0,
         };
         let feed = Arc::clone(&probe);
-        let pipeline = Pipeline::start(device, &settings, move |f| feed.offer(&f), None, None)
+        let pipeline = Pipeline::start(source, &settings, move |f| feed.offer(&f), None, None)
             .expect("pipeline");
         let (tx, _rx) = tokio::sync::watch::channel(None);
         let controller = Arc::new(Controller::new(

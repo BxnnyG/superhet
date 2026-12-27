@@ -149,6 +149,13 @@ system; any growth means glitches in waterfall or audio (lower the sample rate, 
 `docs/perf.md`). The counter moves with every lost block, so the state is re-published for it at
 most every 5 s. The UI hides it while zero. Clients must tolerate the field being absent.
 
+`signal` is present only while no samples arrive from the source (unplugged stick, USB error,
+ended file): `{"lost_since_ms","attempts","last_error"}`. The daemon reopens the source with
+backoff and removes the field with the first block (ADR-0042). Tuning requests are accepted
+meanwhile and applied to the reopened device. Meanwhile `/readyz` of the daemon answers 503,
+`/healthz` stays 200, and the entry of the device in `GET /api/v1/devices` carries the same
+`signal` object next to `online: true`.
+
 ## VFOs
 
 A VFO is a demodulated channel at an absolute frequency inside the passband of the device. The

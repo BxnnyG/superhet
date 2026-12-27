@@ -12,6 +12,7 @@ name = "superhet-updater"
 path = "src/main.rs"
 
 [dependencies]
+superhet-shutdown.workspace = true
 axum.workspace = true
 superhet-buildinfo.workspace = true
 tokio = { workspace = true, features = ["time", "fs", "io-util", "process"] }

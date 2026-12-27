@@ -1,5 +1,6 @@
 // Typed wrappers for the device REST API (docs/api-devices.md) with runtime validation.
 
+import type { SignalLoss } from "../health/model";
 import { parseScannerState, type ScannerState } from "../scanner/model";
 import { apiFetch } from "../auth/session";
 
@@ -52,6 +53,8 @@ export interface DeviceState {
   droppedBlocks?: number;
   /** The scanner (docs/scanner.md); absent on daemons without one. */
   scanner?: ScannerState;
+  /** Present only while the daemon gets no samples from its source. */
+  signal?: SignalLoss;
 }
 
 export interface OverloadState {
@@ -182,6 +185,14 @@ export function parseDeviceState(raw: unknown): DeviceState {
   }
   const scanner = parseScannerState(raw.scanner);
   if (scanner) state.scanner = scanner;
+  const sig = raw.signal;
+  if (isRec(sig) && typeof sig.lost_since_ms === "number") {
+    state.signal = {
+      lostSinceMs: sig.lost_since_ms,
+      attempts: typeof sig.attempts === "number" ? sig.attempts : 0,
+      lastError: typeof sig.last_error === "string" ? sig.last_error : "",
+    };
+  }
   return state;
 }
 
@@ -219,10 +230,19 @@ export async function readJson(res: Response): Promise<unknown> {
   }
 }
 
+/** Text for the bare `{"error":"unavailable"}` of the session check. */
+const UNAVAILABLE = "The server cannot reach its database or message bus. Try again in a moment.";
+
 export function httpError(res: Response, body: unknown): ApiError {
   if (isRec(body) && typeof body.error === "string") {
+    const text =
+      typeof body.message === "string" && body.message !== ""
+        ? body.message
+        : body.error === "unavailable"
+          ? UNAVAILABLE
+          : body.error;
     return new ApiError(
-      body.error,
+      text,
       res.status,
       typeof body.code === "string" ? body.code : undefined,
       parseHolders(body.holders),

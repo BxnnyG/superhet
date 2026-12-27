@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_nats::Client;
 use futures_util::StreamExt;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use superhet_bus::audio::{self, AudioFrame};
 use superhet_bus::audit::Outcome;
@@ -23,6 +24,7 @@ use superhet_bus::subjects;
 use superhet_bus::tap::{self, TapFormat, TapKind, TapOpen};
 use superhet_db::{PgPool, recordings as db};
 use superhet_recording::files::{self, Kind, Part};
+use superhet_recording::gap::GapTracker;
 use superhet_recording::gate::{Gate, Kept};
 use superhet_recording::ogg::{OggOpusWriter, OpusTags, PACKET_SAMPLES};
 use superhet_recording::quota::{self, Entry};
@@ -53,6 +55,12 @@ pub const IQ_DEFAULT_MB: u64 = 2048;
 pub const IQ_MAX_MB: u64 = 16_384;
 /// A recording without data for this long ends (the VFO is gone, the device retuned).
 const IDLE: Duration = Duration::from_secs(15);
+/// How long a recording waits while the receiver reports no signal or the bus is down.
+const MAX_OUTAGE: Duration = Duration::from_secs(15 * 60);
+/// Running recordings check quota, disk space and silence this often.
+const CHECK_EVERY: Duration = Duration::from_secs(2);
+/// Length of one audio frame.
+const FRAME_MS: u64 = 20;
 /// Frames of squelch-closed audio after which a scanner hit recording ends (4 s).
 const HIT_SILENCE_FRAMES: usize = 200;
 /// Hit recordings shorter than this are discarded (squelch tails, noise).
@@ -73,6 +81,8 @@ pub struct Config {
     pub max_bytes: u64,
     /// Replay window in seconds.
     pub replay_seconds: u32,
+    /// Free disk space recordings must leave, 0 = no check.
+    pub reserve_bytes: u64,
 }
 
 impl Config {
@@ -95,6 +105,7 @@ impl Config {
             dir: PathBuf::from(dir),
             max_bytes: gb.saturating_mul(1024 * 1024 * 1024),
             replay_seconds: ring::clamp_seconds(seconds),
+            reserve_bytes: crate::disk::reserve_from_env(),
         }
     }
 }
@@ -117,6 +128,8 @@ pub enum StartError {
     NoBus,
     /// The quota is used up by recordings marked keep (or nothing can be freed).
     QuotaFull,
+    /// Writing would leave less than the reserved free disk space.
+    DiskFull,
     /// Too many recordings running.
     TooMany,
     /// The request is not acceptable.
@@ -270,6 +283,10 @@ pub struct Manager {
     /// Devices whose "save all receivers" is running.
     saving_all: Mutex<HashSet<String>>,
     over_quota: AtomicBool,
+    /// Set by [`Manager::stop_all`]: nothing new starts after it.
+    closing: AtomicBool,
+    /// Devices whose state says that no samples arrive.
+    signal_lost: Mutex<HashSet<String>>,
 }
 
 /// Holds the "save all" slot of a device until dropped.
@@ -298,6 +315,10 @@ fn now_ms() -> i64 {
 #[must_use]
 pub fn unix_ms() -> i64 {
     now_ms()
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn now_ns() -> u64 {
@@ -341,6 +362,8 @@ impl Manager {
             hooks: Mutex::default(),
             saving_all: Mutex::default(),
             over_quota: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            signal_lost: Mutex::default(),
         })
     }
 
@@ -353,6 +376,7 @@ impl Manager {
                 dir,
                 max_bytes: 0,
                 replay_seconds: 60,
+                reserve_bytes: 0,
             },
             None,
             None,
@@ -382,6 +406,39 @@ impl Manager {
     #[must_use]
     pub fn quota_exhausted(&self) -> bool {
         self.over_quota.load(Ordering::Relaxed)
+    }
+
+    /// Whether the free disk space is down to the reserve.
+    #[must_use]
+    pub fn disk_low(&self) -> bool {
+        crate::disk::below_reserve(&self.cfg.dir, self.cfg.reserve_bytes, 0)
+    }
+
+    /// Whether the device's samples, or the bus that carries them, are missing for the moment:
+    /// recordings wait instead of ending.
+    fn interrupted(&self, device: &str) -> bool {
+        lock(&self.signal_lost).contains(device)
+            || self
+                .nats
+                .as_ref()
+                .is_some_and(|c| c.connection_state() != async_nats::connection::State::Connected)
+    }
+
+    fn on_state(&self, subject: &str, payload: &[u8]) {
+        let Some(device) = subject.split('.').nth(3) else {
+            return;
+        };
+        let Ok(doc) = serde_json::from_slice::<Value>(payload) else {
+            return;
+        };
+        let mut lost = lock(&self.signal_lost);
+        if doc.get("signal").is_some_and(Value::is_object) {
+            if lost.len() < 64 {
+                lost.insert(device.to_owned());
+            }
+        } else {
+            lost.remove(device);
+        }
     }
 
     /// Claim the "save all receivers" slot of `device`; `None` while one is running.
@@ -414,7 +471,8 @@ impl Manager {
 
     // ---- replay -------------------------------------------------------------------------
 
-    /// The last `seconds` of a VFO as an Ogg file, with the number of 20 ms frames in it.
+    /// The last `seconds` of a VFO as an Ogg file, with the number of 20 ms frames in it and
+    /// the holes in the reception during that time.
     #[must_use]
     pub fn replay_ogg(
         &self,
@@ -422,8 +480,28 @@ impl Manager {
         vfo: u32,
         seconds: u32,
         gated: bool,
-    ) -> Option<(Vec<u8>, usize)> {
-        let frames = lock(&self.replay).last(device, vfo, seconds, gated)?;
+    ) -> Option<(Vec<u8>, usize, GapTracker)> {
+        // Gaps are told from all frames: what the gate drops is silence, not missing time.
+        let all = lock(&self.replay).last(device, vfo, seconds, false)?;
+        let mut gate = Gate::new();
+        let mut gaps = GapTracker::default();
+        let mut frames = Vec::with_capacity(all.len());
+        for frame in all {
+            gaps.observe(
+                frame.capture_unix_ns / 1_000_000,
+                FRAME_MS,
+                frames.len() as u64 * FRAME_MS,
+            );
+            if gated {
+                let open = frame.open;
+                frames.extend(gate.push(frame, open).into_iter().map(|k| k.frame));
+            } else {
+                frames.push(frame);
+            }
+        }
+        if frames.is_empty() {
+            return None;
+        }
         let mut tags = OpusTags::default();
         tags.add("TITLE", "Superhet instant replay");
         tags.add("DEVICE", device);
@@ -435,7 +513,7 @@ impl Manager {
             }
         }
         bytes.extend(writer.finish());
-        Some((bytes, frames.len()))
+        Some((bytes, frames.len(), gaps))
     }
 
     /// Turn the replay buffer into a recording.
@@ -455,12 +533,10 @@ impl Manager {
             group,
         } = req;
         let pool = self.db.as_ref().ok_or(StartError::NoDatabase)?;
-        let (bytes, frames) = self
+        let (bytes, frames, gaps) = self
             .replay_ogg(device, vfo, seconds, gated)
             .ok_or(StartError::Empty)?;
-        if !self.ensure_space(bytes.len() as u64).await? {
-            return Err(StartError::QuotaFull);
-        }
+        self.require_space(bytes.len() as u64).await?;
         let id = db::reserve_id(pool).await.map_err(internal)?;
         let stem = files::make_stem(id, freq_hz);
         let path = files::resolve(&self.cfg.dir, Kind::Audio, &stem, Part::Main)
@@ -492,6 +568,7 @@ impl Manager {
                 if let Some(group) = group {
                     meta["group"] = json!(group);
                 }
+                gaps.write_to(&mut meta);
                 meta
             },
         };
@@ -506,6 +583,18 @@ impl Manager {
     }
 
     // ---- quota --------------------------------------------------------------------------
+
+    /// [`Manager::ensure_space`] for a new recording, naming what is full.
+    async fn require_space(&self, extra: u64) -> Result<(), StartError> {
+        if !self.ensure_space(extra).await? {
+            return Err(StartError::QuotaFull);
+        }
+        // Old recordings are never deleted to keep the reserve: only the quota may do that.
+        if crate::disk::below_reserve(&self.cfg.dir, self.cfg.reserve_bytes, extra) {
+            return Err(StartError::DiskFull);
+        }
+        Ok(())
+    }
 
     /// Free space for `extra` more bytes by deleting the oldest recordings that are not marked
     /// keep. Returns whether it fits afterwards.
@@ -561,6 +650,10 @@ impl Manager {
 
     fn register(&self, id: i64, active: Active) -> Result<(), StartError> {
         let mut map = lock(&self.active);
+        // Checked under the same lock as `stop_all` collects the running ones.
+        if self.closing.load(Ordering::Acquire) {
+            return Err(StartError::Invalid("the server is shutting down".into()));
+        }
         if map.len() >= MAX_ACTIVE {
             return Err(StartError::TooMany);
         }
@@ -577,9 +670,7 @@ impl Manager {
         if lock(&self.active).len() >= MAX_ACTIVE {
             return Err(StartError::TooMany);
         }
-        if !self.ensure_space(HEADROOM).await? {
-            return Err(StartError::QuotaFull);
-        }
+        self.require_space(HEADROOM).await?;
         let id = db::reserve_id(&pool).await.map_err(internal)?;
         let stem = files::make_stem(id, req.freq_hz);
         let path = files::resolve(&self.cfg.dir, Kind::Audio, &stem, Part::Main)
@@ -668,9 +759,7 @@ impl Manager {
         if lock(&self.active).len() >= MAX_ACTIVE {
             return Err(StartError::TooMany);
         }
-        if !self.ensure_space(req.max_bytes.min(HEADROOM)).await? {
-            return Err(StartError::QuotaFull);
-        }
+        self.require_space(req.max_bytes.min(HEADROOM)).await?;
         let id = db::reserve_id(&pool).await.map_err(internal)?;
         let freq = i64::try_from(req.center_hz).ok();
         let stem = files::make_stem(id, freq);
@@ -842,10 +931,12 @@ impl Manager {
 
     /// Stop everything (shutdown).
     pub async fn stop_all(&self) {
-        let ids: Vec<i64> = lock(&self.active).keys().copied().collect();
-        for id in ids {
-            self.stop(id, Stop::Shutdown).await;
-        }
+        let ids: Vec<i64> = {
+            let active = lock(&self.active);
+            self.closing.store(true, Ordering::Release);
+            active.keys().copied().collect()
+        };
+        join_all(ids.into_iter().map(|id| self.stop(id, Stop::Shutdown))).await;
     }
 
     // ---- tasks --------------------------------------------------------------------------
@@ -867,26 +958,54 @@ impl Manager {
         let mut first = true;
         let mut reason = "stopped";
         let mut failed = false;
-        let mut check = tokio::time::interval(Duration::from_secs(5));
+        let mut check = tokio::time::interval(CHECK_EVERY);
         let started = now_ms();
+        let mut gaps = GapTracker::default();
+        let mut last_frame = tokio::time::Instant::now();
         loop {
             let frame = tokio::select! {
-                _ = stop.changed() => break,
+                _ = stop.changed() => {
+                    if *stop.borrow() == Some(Stop::Shutdown) {
+                        reason = "shutdown";
+                    }
+                    break;
+                }
                 _ = check.tick() => {
                     if self.quota_exhausted() {
                         reason = "quota";
                         break;
                     }
+                    if self.disk_low() {
+                        reason = "disk_full";
+                        break;
+                    }
+                    let patience = if self.interrupted(&req.device) { MAX_OUTAGE } else { IDLE };
+                    if last_frame.elapsed() >= patience {
+                        reason = "stream_ended";
+                        break;
+                    }
                     continue;
                 }
-                frame = tokio::time::timeout(IDLE, rx.recv()) => match frame {
-                    Ok(Some(frame)) => frame,
-                    _ => {
+                frame = rx.recv() => match frame {
+                    Some(frame) => frame,
+                    None => {
                         reason = "stream_ended";
                         break;
                     }
                 },
             };
+            last_frame = tokio::time::Instant::now();
+            {
+                let captured = frame.capture_unix_ns / 1_000_000;
+                let position = writer.as_ref().map_or(0, |w| w.samples() * 1000 / 48_000);
+                if gaps.is_unused() {
+                    // Nothing for a while after the start is a hole too; measured on arrival,
+                    // as the daemon's clock need not agree with this one to the second.
+                    let waited = u64::try_from(now_ms() - started).unwrap_or(0);
+                    gaps = GapTracker::from_start(captured.saturating_sub(waited));
+                }
+                gaps.observe(captured, FRAME_MS, position);
+            }
             let kept: Vec<Kept<ReplayFrame>> = if req.gated {
                 let open = frame.open;
                 gate.push(frame, open)
@@ -983,6 +1102,8 @@ impl Manager {
         if let Some(n) = req.idle_stop_frames {
             meta["idle_stop_frames"] = json!(n);
         }
+        gaps.finish(millis(last_frame.elapsed()), duration_ms);
+        gaps.write_to(&mut meta);
         let short_hit =
             req.source == "scanner" && i64::try_from(duration_ms).unwrap_or(0) < HIT_MIN_MS;
         let discard = !channels || short_hit;
@@ -1059,17 +1180,24 @@ impl Manager {
         let started = std::time::Instant::now();
         let mut refresh = tokio::time::interval(tap::LEASE_REFRESH);
         refresh.tick().await;
-        let mut check = tokio::time::interval(Duration::from_secs(5));
+        let mut check = tokio::time::interval(CHECK_EVERY);
         let mut last_data = std::time::Instant::now();
+        let mut gaps = GapTracker::from_start(u64::try_from(now_ms()).unwrap_or(0));
+        let rate = u64::from(req.rate.max(1));
         loop {
             tokio::select! {
-                _ = stop.changed() => break,
+                _ = stop.changed() => {
+                    if *stop.borrow() == Some(Stop::Shutdown) { reason = "shutdown"; }
+                    break;
+                }
                 _ = refresh.tick() => {
                     let _ = client.publish(open_subject.clone(), open_payload.clone().into()).await;
                 }
                 _ = check.tick() => {
                     if self.quota_exhausted() { reason = "quota"; break; }
-                    if last_data.elapsed() > IDLE { reason = "stream_ended"; break; }
+                    if self.disk_low() { reason = "disk_full"; break; }
+                    let patience = if self.interrupted(&req.device) { MAX_OUTAGE } else { IDLE };
+                    if last_data.elapsed() > patience { reason = "stream_ended"; break; }
                 }
                 msg = sub.next() => {
                     let Some(msg) = msg else { reason = "stream_ended"; break; };
@@ -1080,6 +1208,13 @@ impl Manager {
                     let take = take - take % usize::try_from(sample_bytes).unwrap_or(1);
                     if take > 0 {
                         let chunk = &msg.payload[..take];
+                        // Chunks carry no capture time: they end when they arrive.
+                        let chunk_ms = take as u64 / sample_bytes * 1000 / rate;
+                        gaps.observe(
+                            u64::try_from(now_ms()).unwrap_or(0).saturating_sub(chunk_ms),
+                            chunk_ms,
+                            written / sample_bytes * 1000 / rate,
+                        );
                         if file.write_all(chunk).await.is_err() { failed = true; reason = "error"; break; }
                         hash.update(chunk);
                         written += take as u64;
@@ -1110,12 +1245,14 @@ impl Manager {
         let digest = hash.finish_hex();
         let doc = meta.to_json(Some(samples), Some(&digest));
         let _ = tokio::fs::write(&meta_path, doc.to_string()).await;
-        let info = json!({
+        let mut info = json!({
             "datatype": req.datatype.as_str(), "sample_rate": req.rate, "samples": samples,
             "sha512": digest, "end_reason": reason, "completeness_percent": completeness,
             "source": if matches!(req.source, IqSource::Window) { "window" } else { "vfo" },
             "center_hz": req.center_hz,
         });
+        gaps.finish(millis(last_data.elapsed()), duration_ms);
+        gaps.write_to(&mut info);
         self.finish(id, Kind::Iq, failed, samples == 0, duration_ms, info)
             .await;
     }
@@ -1145,20 +1282,25 @@ impl Manager {
         let mut audio_sub = None;
         let mut rds_sub = None;
         let mut hit_sub = None;
+        let mut state_sub = None;
         loop {
             // (Re)subscribe lazily: the client connects in the background.
             if audio_sub.is_none() {
                 audio_sub = client.subscribe(subjects::ALL_AUDIO).await.ok();
                 rds_sub = client.subscribe(subjects::ALL_RDS).await.ok();
                 hit_sub = client.subscribe(subjects::ALL_SCANNER_HITS).await.ok();
+                state_sub = client.subscribe("sh.v1.dev.*.state").await.ok();
                 if audio_sub.is_none() {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 }
             }
-            let (Some(audio), Some(rds), Some(hits)) =
-                (audio_sub.as_mut(), rds_sub.as_mut(), hit_sub.as_mut())
-            else {
+            let (Some(audio), Some(rds), Some(hits), Some(states)) = (
+                audio_sub.as_mut(),
+                rds_sub.as_mut(),
+                hit_sub.as_mut(),
+                state_sub.as_mut(),
+            ) else {
                 audio_sub = None;
                 continue;
             };
@@ -1169,6 +1311,7 @@ impl Manager {
                 },
                 msg = rds.next() => if let Some(msg) = msg { self.on_rds(&msg.subject, &msg.payload); },
                 msg = hits.next() => if let Some(msg) = msg { self.on_hit(&msg.subject, &msg.payload).await; },
+                msg = states.next() => if let Some(msg) = msg { self.on_state(&msg.subject, &msg.payload); },
                 _ = janitor.tick() => {
                     lock(&self.replay).expire(now_ns());
                     let _ = self.ensure_space(0).await;

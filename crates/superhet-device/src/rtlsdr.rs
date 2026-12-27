@@ -120,6 +120,8 @@ impl Drop for Handle {
 /// Stale-data allowance after a retune, in samples: two USB buffers (the one being filled when
 /// the hardware changed plus one in flight), see `CallbackCtx::on_data`.
 const SETTLE_SAMPLES: usize = ASYNC_BUF_LEN as usize;
+/// How long `stop` waits for the read thread before giving up on it.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// Largest accepted crystal correction in ppm.
 const MAX_PPM: i32 = 1000;
 
@@ -396,8 +398,10 @@ impl RtlSdrDevice {
         let index = match &config.selector {
             DeviceSelector::Index(i) if *i < count => *i,
             DeviceSelector::Index(i) => {
-                return Err(Error::Config(format!(
-                    "RTL-SDR index {i} out of range ({count} device(s) found)"
+                // Not a configuration error: the stick may be plugged in later.
+                return Err(Error::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("no RTL-SDR with index {i} ({count} device(s) found)"),
                 )));
             }
             DeviceSelector::Serial(s) => {
@@ -406,8 +410,9 @@ impl RtlSdrDevice {
                 // SAFETY: `c` is a valid NUL-terminated string for the duration of the call.
                 let idx = unsafe { ffi::rtlsdr_get_index_by_serial(c.as_ptr()) };
                 u32::try_from(idx).map_err(|_| {
-                    Error::Config(format!(
-                        "no RTL-SDR with serial {s:?} (librtlsdr code {idx})"
+                    Error::Io(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("no RTL-SDR with serial {s:?} (librtlsdr code {idx})"),
                     ))
                 })?
             }
@@ -635,7 +640,14 @@ impl Device for RtlSdrDevice {
         };
         // A cancel issued before `read_async` has started is ignored by librtlsdr, so repeat it
         // until the thread is gone; the callback also checks the stop flag.
+        // After a USB error librtlsdr may never leave `read_async`; do not hang with it. The
+        // abandoned thread keeps its handle, so the device is simply never closed.
+        let deadline = std::time::Instant::now() + STOP_TIMEOUT;
         while !worker.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                tracing::warn!("rtlsdr device thread does not stop; abandoning it");
+                return;
+            }
             // SAFETY: valid open device; `cancel_async` is the documented cross-thread call.
             unsafe {
                 ffi::rtlsdr_cancel_async(self.control.handle.ptr());

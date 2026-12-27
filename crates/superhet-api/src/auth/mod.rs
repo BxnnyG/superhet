@@ -72,6 +72,10 @@ const LIFETIMES: Lifetimes = Lifetimes {
 /// Lifted and expired bans stay listed ("all") this long.
 const BAN_HISTORY_DAYS: i32 = 30;
 
+/// Every protected request looks its session up; without a database it must fail fast, not
+/// after the pool's own five seconds.
+const SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_millis(2500);
+
 /// How often expired sessions are pruned in the background.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
 
@@ -616,6 +620,15 @@ pub(crate) fn unavailable() -> Response {
     error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None)
 }
 
+/// The same code with a sentence a person can act on.
+fn database_unreachable() -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+        Some("The database is not reachable. Try again in a moment."),
+    )
+}
+
 pub(crate) fn internal() -> Response {
     error(StatusCode::INTERNAL_SERVER_ERROR, "internal", None)
 }
@@ -633,12 +646,20 @@ async fn enforce(State(auth): State<AuthState>, mut request: Request, next: Next
         request.headers(),
         request.uri(),
     );
-    let principal = match auth.resolve_principal(request.headers(), &client).await {
-        Ok(Some(principal)) => principal,
-        Ok(None) => return unauthenticated(),
-        Err(err) => {
+    let lookup = tokio::time::timeout(
+        SESSION_LOOKUP_TIMEOUT,
+        auth.resolve_principal(request.headers(), &client),
+    );
+    let principal = match lookup.await {
+        Ok(Ok(Some(principal))) => principal,
+        Ok(Ok(None)) => return unauthenticated(),
+        Ok(Err(err)) => {
             tracing::warn!(%err, "session lookup failed");
-            return unavailable();
+            return database_unreachable();
+        }
+        Err(_) => {
+            tracing::warn!("session lookup timed out");
+            return database_unreachable();
         }
     };
     // Unknown paths have no matched route: let the fallback answer 404 (the caller is signed in).

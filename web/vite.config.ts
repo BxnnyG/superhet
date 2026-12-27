@@ -10,6 +10,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/healthz": apiTarget,
+      "/readyz": apiTarget,
       "/api": { target: apiTarget, ws: true },
     },
   },

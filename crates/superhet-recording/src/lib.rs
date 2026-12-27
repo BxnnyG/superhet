@@ -4,6 +4,7 @@
 //! in), so every rule is unit-tested.
 
 pub mod files;
+pub mod gap;
 pub mod gate;
 pub mod ogg;
 pub mod quota;
