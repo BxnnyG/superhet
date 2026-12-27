@@ -23,6 +23,8 @@ pub mod dmo;
 pub mod phy;
 pub mod survey;
 pub mod tetmon;
+pub mod timeline;
+pub mod voice;
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -37,11 +39,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use superhet_dsp::resample::Resampler;
+use superhet_plugin_protocol::framed::{CAPABILITY_TUNED, FrameKind, TUNED_COMMAND};
 
 use crate::dab::link::{self, Link};
 use crate::m17::{HEARTBEAT_EVERY, INPUT_QUEUE, TICK, handle, on_path, unix_ms};
-use call::{Emit, Tracker, Voice};
+use call::{Emit, Tracker};
 use tetmon::{Console, Message, parse_datagram};
+use voice::{Candidate, Selection, Selector};
 
 /// Name of the decoder, looked up on `PATH`.
 pub const TOOL: &str = "tetra-rx";
@@ -64,6 +68,10 @@ const STATUS_REFRESH: Duration = Duration::from_secs(5);
 /// `auto` mode: it takes a direct mode burst for a cell's.
 const DMO_HOLD_MS: u64 = 10_000;
 
+/// After a retune the decoder still works on samples of the old carrier; what it says this long
+/// is ignored.
+const RETUNE_HOLD_MS: u64 = 500;
+
 /// Which of the two air interfaces to receive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -77,7 +85,7 @@ pub enum Mode {
 }
 
 /// Instance configuration (`plugins/tetra/schema/config.json`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub mode: Mode,
     /// Decode voice when the codec is installed. `false`: signalling only.
@@ -86,6 +94,10 @@ pub struct Config {
     pub mute_encrypted: bool,
     /// Conjugate the input (a receiver chain that mirrors the spectrum).
     pub invert: bool,
+    /// Which call is heard at the start (the control message `voice` changes it while running).
+    pub voice: Selection,
+    /// Why the config member `voice` was not taken over (`auto` applies then).
+    pub voice_refused: Option<String>,
 }
 
 impl Default for Config {
@@ -95,6 +107,8 @@ impl Default for Config {
             audio: true,
             mute_encrypted: true,
             invert: false,
+            voice: Selection::default(),
+            voice_refused: None,
         }
     }
 }
@@ -119,6 +133,14 @@ impl Config {
                     Some("dmo") => Mode::Dmo,
                     _ => return Err("config.mode must be \"auto\", \"tmo\" or \"dmo\"".to_owned()),
                 };
+                continue;
+            }
+            if key == "voice" {
+                // Not worth stopping the decoder for.
+                match Selection::from_json(value) {
+                    Ok(voice) => config.voice = voice,
+                    Err(err) => config.voice_refused = Some(err),
+                }
                 continue;
             }
             let flag = value
@@ -270,10 +292,14 @@ struct Shared {
     dmo: Option<Mutex<dmo::Receiver>>,
     /// Time (ms since `epoch`, plus one) of the last direct mode synchronisation burst; 0: none.
     dmo_synced_at: AtomicU64,
+    /// Time (ms since `epoch`, plus one) of the last retune to another carrier; 0: none.
+    retuned_at: AtomicU64,
     tool: Value,
     codec: Mutex<Value>,
     /// Blocks for the codec; `None` without a (working) codec.
     voice_tx: Mutex<Option<mpsc::SyncSender<Vec<u8>>>>,
+    /// Which call's voice goes to the codec. Always locked last.
+    selector: Mutex<Selector>,
     /// Carrier offset the demodulator measured, Hz.
     offset_hz: AtomicI32,
     epoch: Instant,
@@ -307,6 +333,27 @@ impl Shared {
         at != 0 && self.now().saturating_sub(at - 1) < DMO_HOLD_MS
     }
 
+    /// The decoder may still report what it heard before the last retune.
+    fn settling(&self) -> bool {
+        let at = self.retuned_at.load(Ordering::SeqCst);
+        at != 0 && self.now().saturating_sub(at - 1) < RETUNE_HOLD_MS
+    }
+
+    /// The host says the receiver is on `hz`.
+    fn retune(&self, hz: u64) {
+        let mut tracker = self.tracker();
+        let now = self.now();
+        let Some(mut emits) = tracker.retune(hz, now) else {
+            return;
+        };
+        self.retuned_at.store(now + 1, Ordering::SeqCst);
+        if let Some(mut dmo) = self.dmo() {
+            emits.extend(dmo.tracker.retune(now));
+        }
+        self.publish(&mut tracker, &emits);
+        self.selector().reset();
+    }
+
     fn status_doc(&self, tracker: &Tracker) -> Value {
         let codec = self.codec.lock().map(|c| c.clone()).unwrap_or(Value::Null);
         let mut status = tracker.status(
@@ -314,17 +361,75 @@ impl Shared {
             &codec,
             Some(self.offset_hz.load(Ordering::Relaxed)),
         );
+        let mut calls = tracker.candidates();
         if let Some(dmo) = self.dmo() {
             dmo.describe(&mut status, self.now());
+            calls.extend(dmo.tracker.candidates());
         }
+        if let Some(timeline) = status.get_mut("timeline").and_then(Value::as_array_mut) {
+            newest(timeline, timeline::MAX_SEGMENTS);
+        }
+        let unavailable = unavailable(&status["codec"]);
+        self.selector()
+            .describe(&mut status, &calls, unavailable, self.now());
         status
+    }
+
+    fn selector(&self) -> std::sync::MutexGuard<'_, Selector> {
+        self.selector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A voice block of `call`: hand it to the codec when it is the one that is heard. True when
+    /// the codec took it.
+    fn offer(&self, call: Candidate, block: Vec<u8>, now: u64) -> bool {
+        if !self.selector().offer(call, now) {
+            return false;
+        }
+        let tx = self.voice_tx.lock().ok().and_then(|tx| tx.clone());
+        // A full queue drops the block: audio must not lag behind the air.
+        tx.is_some_and(|tx| {
+            !matches!(
+                tx.try_send(block),
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
+            )
+        })
+    }
+
+    /// A control message of the host: `{"cmd": "voice", ...}` changes which call is heard without
+    /// touching the receiver, `{"cmd": "tuned", ...}` says where the receiver is.
+    fn control(&self, payload: &[u8]) {
+        match parse_control(payload) {
+            Ok(Control::Voice(selection)) => {
+                let mut tracker = self.tracker();
+                self.selector().select(selection);
+                self.selector().take_changed(self.now());
+                let status = self.status_doc(&tracker);
+                tracker.take_dirty();
+                let _ = self.link.status(&status);
+            }
+            Ok(Control::Tuned(hz)) => self.retune(hz),
+            Err(err) => {
+                let _ = self.link.log(&format!("control message refused: {err}"));
+            }
+        }
     }
 
     /// Send events and, when anything changed, the new status. Called with the tracker lock held
     /// so the host sees the events in the order they happened.
     fn publish(&self, tracker: &mut Tracker, emits: &[Emit]) {
         let dmo_dirty = self.dmo().is_some_and(|mut dmo| dmo.tracker.take_dirty());
-        let dirty = tracker.take_dirty() | dmo_dirty;
+        let selection_changed = {
+            let mut selector = self.selector();
+            for emit in emits.iter().filter(|e| e.kind == "tetra.call.end") {
+                if let Some(call) = emit.data["call"].as_str() {
+                    selector.ended(call, self.now());
+                }
+            }
+            selector.take_changed(self.now())
+        };
+        let dirty = tracker.take_dirty() | dmo_dirty | selection_changed;
         if emits.is_empty() && !dirty {
             return;
         }
@@ -367,7 +472,7 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (link, mut incoming, _hello) = match link::connect(socket) {
+    let (link, mut incoming, hello) = match link::connect_with(socket, &[CAPABILITY_TUNED]) {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("cannot reach the host at {socket}: {err}");
@@ -375,6 +480,9 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
         }
     };
     let link = Arc::new(link);
+    if let Some(err) = &config.voice_refused {
+        let _ = link.log(&format!("config.voice refused, using auto: {err}"));
+    }
     let codec_dir = std::env::var(CODEC_DIR_ENV).ok();
     let codec_state = if config.audio {
         match locate_codec(codec_dir.as_deref()) {
@@ -422,13 +530,19 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
     };
     let shared = Arc::new(Shared {
         link: Arc::clone(&link),
-        tracker: Mutex::new(Tracker::new(config.mute_encrypted)),
+        tracker: Mutex::new({
+            let mut tracker = Tracker::new(config.mute_encrypted);
+            tracker.set_tuned(hello.freq_hz);
+            tracker
+        }),
         dmo: (config.mode != Mode::Tmo)
             .then(|| Mutex::new(dmo::Receiver::new(config.mute_encrypted))),
         dmo_synced_at: AtomicU64::new(0),
+        retuned_at: AtomicU64::new(0),
         tool,
         codec: Mutex::new(codec_json),
         voice_tx: Mutex::new(None),
+        selector: Mutex::new(Selector::new(config.voice.clone())),
         offset_hz: AtomicI32::new(0),
         epoch: Instant::now(),
         stopping: AtomicBool::new(false),
@@ -521,6 +635,7 @@ pub fn run(config: &Value, socket: &str) -> ExitCode {
 
     loop {
         match incoming.read_frame() {
+            Ok(Some(frame)) if frame.kind == FrameKind::Control => shared.control(&frame.payload),
             Ok(Some(frame)) => handle(&frame, &input),
             Ok(None) => break,
             Err(err) => {
@@ -714,9 +829,7 @@ fn demodulate(
 
 fn direct_mode(bursts: &[dmo::burst::Burst], position: i64, shared: &Shared) {
     let (now, wall) = (shared.now(), unix_ms());
-    let tx = shared.voice_tx.lock().ok().and_then(|tx| tx.clone());
-    // A full queue drops the block: audio must not lag behind the air.
-    let mut play = |block: Vec<u8>| tx.as_ref().is_some_and(|tx| tx.try_send(block).is_ok());
+    let mut play = |call: Candidate, block: Vec<u8>| shared.offer(call, block, now);
     let Some(output) = shared
         .dmo()
         .map(|mut dmo| dmo.process(bursts, position, now, wall, &mut play))
@@ -751,24 +864,18 @@ fn listen(socket: &UdpSocket, shared: &Shared) {
             continue;
         };
         let (now, wall) = (shared.now(), unix_ms());
-        if shared.dmo_holds_the_channel() {
+        if shared.dmo_holds_the_channel() || shared.settling() {
             continue;
         }
         match message {
             Message::Voice { usage, block } => {
                 let mut tracker = shared.tracker();
-                let (action, emits) = tracker.voice(usage, now, wall);
-                if action == Voice::Play {
-                    let tx = shared.voice_tx.lock().ok().and_then(|tx| tx.clone());
-                    if let Some(tx) = tx {
-                        // A full queue drops the block: audio must not lag behind the air.
-                        if !matches!(
-                            tx.try_send(block),
-                            Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-                        ) {
-                            tracker.played(usage);
-                        }
-                    }
+                // A withheld block is offered too: the selector gives the call up.
+                let (_, emits) = tracker.voice(usage, now, wall);
+                if let Some(call) = tracker.candidate(usage)
+                    && shared.offer(call, block, now)
+                {
+                    tracker.played(usage);
                 }
                 shared.publish(&mut tracker, &emits);
             }
@@ -778,6 +885,44 @@ fn listen(socket: &UdpSocket, shared: &Shared) {
                 shared.publish(&mut tracker, &emits);
             }
         }
+    }
+}
+
+enum Control {
+    Voice(Selection),
+    Tuned(u64),
+}
+
+/// `{"cmd": "voice", "mode": ..}` (see [`Selection::from_json`]) or `{"cmd": "tuned",
+/// "freq_hz": ..}`.
+fn parse_control(payload: &[u8]) -> Result<Control, String> {
+    let mut message: Value = serde_json::from_slice(payload).map_err(|err| err.to_string())?;
+    let object = message.as_object_mut().ok_or("not an object")?;
+    match object.remove("cmd").as_ref().and_then(Value::as_str) {
+        Some("voice") => Selection::from_json(&message).map(Control::Voice),
+        Some(TUNED_COMMAND) => message["freq_hz"]
+            .as_u64()
+            .map(Control::Tuned)
+            .ok_or_else(|| "freq_hz must be a number".to_owned()),
+        _ => Err("cmd must be \"voice\"".to_owned()),
+    }
+}
+
+/// Why the codec cannot be given anything at all.
+fn unavailable(codec: &Value) -> Option<&'static str> {
+    match codec["state"].as_str() {
+        Some("ready") => None,
+        Some("disabled") => Some("disabled"),
+        _ => Some("no-codec"),
+    }
+}
+
+/// Keep the `max` segments that started last.
+fn newest(timeline: &mut Vec<Value>, max: usize) {
+    if timeline.len() > max {
+        timeline.sort_by_key(|s| std::cmp::Reverse(s["from_unix_ms"].as_u64()));
+        timeline.truncate(max);
+        timeline.sort_by_key(|s| (s["slot"].as_u64(), s["from_unix_ms"].as_u64()));
     }
 }
 
@@ -796,7 +941,7 @@ fn watch_stdout(stdout: impl Read, shared: &Shared) {
         let lines = console.line(text.trim_end());
         // Timeslot readings come with every burst; publishing is left to the tracker, which
         // only marks a change.
-        if !lines.is_empty() && !shared.dmo_holds_the_channel() {
+        if !lines.is_empty() && !shared.dmo_holds_the_channel() && !shared.settling() {
             let (now, wall) = (shared.now(), unix_ms());
             let mut tracker = shared.tracker();
             let emits: Vec<Emit> = lines
@@ -936,11 +1081,16 @@ fn idle_without_tool(
 ) -> ExitCode {
     report_missing_tool(link, searched);
     let tracker = Tracker::new(config.mute_encrypted);
-    let status = tracker.status(&tool_status("missing", None, searched, None), codec, None);
-    let _ = link.status(&status);
+    let mut selector = Selector::new(config.voice.clone());
+    let unavailable = unavailable(codec);
+    let mut document = tracker.status(&tool_status("missing", None, searched, None), codec, None);
+    selector.describe(&mut document, &[], unavailable, 0);
+    let _ = link.status(&document);
+    let status = Arc::new(Mutex::new(document));
     let stopping = Arc::new(AtomicBool::new(false));
     {
         let link = Arc::clone(link);
+        let status = Arc::clone(&status);
         let stopping = Arc::clone(&stopping);
         std::thread::spawn(move || {
             let mut last_beat = Instant::now();
@@ -954,7 +1104,9 @@ fn idle_without_tool(
                     last_beat = Instant::now();
                 }
                 if last_status.elapsed() >= Duration::from_secs(30) {
-                    let _ = link.status(&status);
+                    if let Ok(status) = status.lock() {
+                        let _ = link.status(&status);
+                    }
                     last_status = Instant::now();
                 }
             }
@@ -964,8 +1116,26 @@ fn idle_without_tool(
         let link = Arc::clone(link);
         crate::dsd::watch_stdin(move || link.close());
     }
-    // The samples the host sends have nowhere to go.
-    while let Ok(Some(_)) = incoming.read_frame() {}
+    // The samples the host sends have nowhere to go; the selection is still kept and shown.
+    while let Ok(Some(frame)) = incoming.read_frame() {
+        if frame.kind != FrameKind::Control {
+            continue;
+        }
+        match parse_control(&frame.payload) {
+            // Nothing is received, so nothing depends on the frequency.
+            Ok(Control::Tuned(_)) => {}
+            Ok(Control::Voice(selection)) => {
+                selector.select(selection);
+                if let Ok(mut status) = status.lock() {
+                    selector.describe(&mut status, &[], unavailable, 0);
+                    let _ = link.status(&status);
+                }
+            }
+            Err(err) => {
+                let _ = link.log(&format!("control message refused: {err}"));
+            }
+        }
+    }
     stopping.store(true, Ordering::SeqCst);
     ExitCode::SUCCESS
 }
@@ -1000,6 +1170,42 @@ mod tests {
             json!([1]),
         ] {
             assert!(Config::from_json(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bad_voice_key_falls_back_to_auto() {
+        let config =
+            Config::from_json(&json!({"audio": false, "voice": {"mode": "slot"}})).expect("valid");
+        assert!(!config.audio && config.voice_refused.is_some());
+        assert_eq!(config.voice, Selection::default());
+    }
+
+    #[test]
+    fn the_config_schema_and_the_parser_agree_on_voice() {
+        let schema =
+            serde_json::from_str(include_str!("../../../../plugins/tetra/schema/config.json"))
+                .expect("schema json");
+        let schema = superhet_plugin_protocol::ConfigValidator::new(&schema).expect("schema");
+        for voice in [
+            json!({"mode": "auto"}),
+            json!({"mode": "slot", "slot": 2}),
+            json!({"mode": "slot", "slot": 2.0}),
+            json!({"mode": "ssi", "ssi": 9001.0, "blocked": [1.0], "preferred": []}),
+            json!({"mode": "slot"}),
+            json!({"mode": "ssi"}),
+            json!({"mode": "auto", "slot": 1}),
+            json!({"mode": "auto", "ssi": 1}),
+            json!({"mode": "slot", "slot": 1, "ssi": 1}),
+            json!({"mode": "slot", "slot": 5}),
+            json!({"mode": "slot", "slot": 1.5}),
+            json!({"slot": 1}),
+        ] {
+            assert_eq!(
+                schema.check(&json!({ "voice": voice })).is_ok(),
+                Selection::from_json(&voice).is_ok(),
+                "{voice}"
+            );
         }
     }
 

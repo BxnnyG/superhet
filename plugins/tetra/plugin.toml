@@ -15,6 +15,8 @@
 #   audio = true             # false: signalling only, the codec is not started
 #   mute_encrypted = true    # do not play the audio of calls flagged as encrypted
 #   invert = false           # conjugate the input (a receiver chain that mirrors the spectrum)
+#   voice = { mode = "auto" } # which call is heard: auto, slot or ssi, with blocked / preferred lists
+# While it runs the control message {"cmd": "voice", ...} changes that without a restart.
 
 [plugin]
 id = "org.superhet.decoder.tetra"

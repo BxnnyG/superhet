@@ -29,6 +29,8 @@ export interface TetraCall {
   encrypted: boolean;
   /** Audio of this call is withheld (encrypted). */
   muted: boolean;
+  /** Whether it is heard; null in events and while nothing can be heard. */
+  audio: "heard" | "withheld" | "not-selected" | null;
   startedMs: number | null;
   durationMs: number | null;
   voiceMs: number | null;
@@ -107,6 +109,52 @@ export interface TetraSlot {
   lastSeenMs: number | null;
 }
 
+/** What a timeslot carried for a while. */
+export interface TetraSegment {
+  slot: number;
+  /** Direct mode channel "A" or "B"; null in trunked mode. */
+  channel: string | null;
+  use: string;
+  fromMs: number;
+  /** null while it lasts. */
+  toMs: number | null;
+  /** The call in it; this and the three below are null when not known. */
+  call: string | null;
+  dst: number | null;
+  talker: number | null;
+  encrypted: boolean | null;
+}
+
+/** Which call is heard: the rule and the lists. */
+export interface TetraVoiceSelection {
+  mode: "auto" | "slot" | "ssi";
+  /** Set when mode is slot. */
+  slot: number | null;
+  /** Set when mode is ssi. */
+  ssi: number | null;
+  blocked: number[];
+  preferred: number[];
+}
+
+export type TetraSilence =
+  | "disabled"
+  | "no-codec"
+  | "no-call"
+  | "no-voice"
+  | "hang"
+  | "encrypted"
+  | "slot-unknown"
+  | "not-selected";
+
+export interface TetraAudio {
+  selection: TetraVoiceSelection;
+  /** The call that is heard, and its timeslot when known. */
+  call: string | null;
+  slot: number | null;
+  /** Why nothing is heard; null while a call is. */
+  silent: TetraSilence | null;
+}
+
 /** A channel the cell assigned. */
 export interface TetraChannel {
   dlHz: number;
@@ -183,6 +231,9 @@ export interface TetraStatus {
   messages: number;
   signal: TetraSignal;
   slots: TetraSlot[];
+  timeline: TetraSegment[];
+  /** null when the plugin does not report it. */
+  audio: TetraAudio | null;
   channels: TetraChannel[];
   ssis: TetraSsi[];
   pdus: TetraPdu[];
@@ -212,6 +263,8 @@ export const EMPTY_STATUS: TetraStatus = {
   messages: 0,
   signal: NO_SIGNAL,
   slots: [],
+  timeline: [],
+  audio: null,
   channels: [],
   ssis: [],
   pdus: [],
@@ -253,6 +306,10 @@ export function parseCall(raw: unknown): TetraCall | null {
     talker: num(raw.talker),
     encrypted: raw.encrypted === true,
     muted: raw.muted === true,
+    audio:
+      raw.audio === "heard" || raw.audio === "withheld" || raw.audio === "not-selected"
+        ? raw.audio
+        : null,
     startedMs: num(raw.started_unix_ms),
     durationMs: num(raw.duration_ms),
     voiceMs: num(raw.voice_ms),
@@ -333,6 +390,70 @@ function parseSlot(raw: unknown): TetraSlot | null {
   return slot === null || use === null
     ? null
     : { slot, use, lastSeenMs: num(raw.last_seen_unix_ms) };
+}
+
+function parseSegment(raw: unknown): TetraSegment | null {
+  if (!isRec(raw)) return null;
+  const slot = num(raw.slot);
+  const use = str(raw.use);
+  const fromMs = num(raw.from_unix_ms);
+  if (slot === null || use === null || fromMs === null) return null;
+  return {
+    slot,
+    channel: str(raw.channel),
+    use,
+    fromMs,
+    toMs: num(raw.to_unix_ms),
+    call: str(raw.call),
+    dst: num(raw.dst),
+    talker: num(raw.talker),
+    encrypted: flag(raw.encrypted),
+  };
+}
+
+const SILENCE: readonly TetraSilence[] = [
+  "disabled",
+  "no-codec",
+  "no-call",
+  "no-voice",
+  "hang",
+  "encrypted",
+  "slot-unknown",
+  "not-selected",
+];
+
+function parseAudio(raw: unknown): TetraAudio | null {
+  if (!isRec(raw)) return null;
+  const mode = raw.mode;
+  if (mode !== "auto" && mode !== "slot" && mode !== "ssi") return null;
+  return {
+    selection: {
+      mode,
+      slot: num(raw.selected_slot),
+      ssi: num(raw.selected_ssi),
+      blocked: numbers(raw.blocked),
+      preferred: numbers(raw.preferred),
+    },
+    call: str(raw.call),
+    slot: num(raw.slot),
+    silent: SILENCE.find((reason) => reason === raw.silent) ?? null,
+  };
+}
+
+/**
+ * The control message (`POST /plugin-instances/{id}/control`) that sets the selection while the
+ * decoder runs; without `cmd` it is the config member `voice`.
+ */
+export function voiceMessage(selection: TetraVoiceSelection): Rec {
+  const { mode, slot, ssi, blocked, preferred } = selection;
+  return {
+    cmd: "voice",
+    mode,
+    ...(mode === "slot" ? { slot } : {}),
+    ...(mode === "ssi" ? { ssi } : {}),
+    blocked,
+    preferred,
+  };
 }
 
 function parseChannel(raw: unknown): TetraChannel | null {
@@ -440,6 +561,8 @@ export function parseStatus(raw: unknown): TetraStatus {
       levelDbfs: num(signal.level_dbfs),
     },
     slots: list(doc.slots, parseSlot),
+    timeline: list(doc.timeline, parseSegment),
+    audio: parseAudio(doc.audio),
     channels: list(doc.channels, parseChannel),
     ssis: list(doc.ssis, parseSsi),
     pdus: list(doc.pdus, parsePdu),

@@ -11,8 +11,9 @@ pub mod sds;
 
 use serde_json::{Value, json};
 
-use crate::tetra::call::{Emit, SYNC_LOST_MS, Voice};
+use crate::tetra::call::{Emit, SYNC_LOST_MS};
 use crate::tetra::phy::SAMPLE_RATE;
+use crate::tetra::voice::Candidate;
 use burst::{Burst, FRAME, Kind};
 use call::{Context, TIMING_TOLERANCE, Timing, Tracker};
 use pdu::{Encryption, Normal, Sch, Signalling};
@@ -118,15 +119,15 @@ impl Receiver {
 
     /// Handle the bursts a scanner found; `position` is the scanner's sample position, `now`
     /// monotonic ms, `unix_ms` the wall clock. `play` takes each
-    /// speech traffic slot that should be heard, as the channel decoder's input block, and says
-    /// whether the decoder accepted it.
+    /// speech traffic slot, as the channel decoder's input block, with the call it belongs to
+    /// (`withheld` when it must not be heard), and says whether the decoder took it.
     pub fn process(
         &mut self,
         bursts: &[Burst],
         position: i64,
         now: u64,
         unix_ms: u64,
-        play: &mut dyn FnMut(Vec<u8>) -> bool,
+        play: &mut dyn FnMut(Candidate, Vec<u8>) -> bool,
     ) -> Output {
         let mut out = Output::default();
         for burst in bursts {
@@ -217,7 +218,7 @@ impl Receiver {
         burst: &Burst,
         now: u64,
         unix_ms: u64,
-        play: &mut dyn FnMut(Vec<u8>) -> bool,
+        play: &mut dyn FnMut(Candidate, Vec<u8>) -> bool,
         out: &mut Output,
     ) {
         let mut bits = burst.bits(NORMAL_BLOCK_1.0, NORMAL_BLOCK_1.1).to_vec();
@@ -228,8 +229,9 @@ impl Receiver {
         let Some((call, colour, _)) = self.tracker.traffic_slot(burst.t0, burst.level) else {
             return;
         };
-        if self.tracker.voice(call, burst.t0, true, now) == Some(Voice::Play)
-            && play(coding::speech_block(&bits, colour))
+        if self.tracker.voice(call, burst.t0, true, now).is_some()
+            && let Some(candidate) = self.tracker.candidate(call)
+            && play(candidate, coding::speech_block(&bits, colour))
         {
             self.tracker.played(call);
         }

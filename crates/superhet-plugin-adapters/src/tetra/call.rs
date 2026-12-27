@@ -16,8 +16,10 @@ use serde_json::{Map, Value, json};
 
 use super::survey::{Sighting, SsiKind, Stamp, Survey};
 use super::tetmon::{
-    Allocation, ConsoleLine, Message, NeighbourInfo, SetupInfo, SysInfo, service_names,
+    Allocation, ConsoleLine, Message, NeighbourInfo, SetupInfo, SlotUse, SysInfo, service_names,
 };
+use super::timeline::{Content, InCall, Timeline};
+use super::voice::Candidate;
 
 /// A call with no sign of life for this long is over (late-entry set-up repeats come more often).
 pub const IDLE_END_MS: u64 = 12_000;
@@ -31,6 +33,9 @@ pub const LAST_CONTROL_USAGE: u32 = 3;
 const REPEAT_WINDOW_MS: u64 = 5_000;
 /// Set-up details waiting for their call (the console may be ahead of the datagram).
 const MAX_PENDING: usize = 16;
+/// An allocated carrier this close to the tuned frequency is the one received (half the carrier
+/// spacing).
+const CARRIER_TOLERANCE_HZ: u64 = 12_500;
 
 /// An event to publish.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +195,8 @@ struct Call {
     talker: Option<u32>,
     encrypted: bool,
     detail: Detail,
+    /// Downlink carrier and timeslots the call was allocated.
+    downlink: Option<(u32, Vec<u8>)>,
     /// Parties already counted for this call.
     counted: Vec<u32>,
     started_unix_ms: u64,
@@ -219,6 +226,15 @@ impl Call {
         data
     }
 
+    /// These timeslots of that carrier were given away.
+    fn release(&mut self, dl_hz: u32, slots: &[u8]) {
+        if let Some((hz, held)) = self.downlink.as_mut()
+            && *hz == dl_hz
+        {
+            held.retain(|s| !slots.contains(s));
+        }
+    }
+
     fn muted(&self, mute_encrypted: bool) -> bool {
         mute_encrypted && self.encrypted
     }
@@ -244,6 +260,15 @@ pub struct Tracker {
     recent: VecDeque<(String, u64)>,
     messages: u64,
     dirty: bool,
+    timeline: Timeline,
+    /// Unix time minus the monotonic clock, ms, from the latest stamp.
+    clock: Option<u64>,
+    /// The frequency received; allocations on this carrier are what our timeslots carry.
+    tuned_hz: Option<u64>,
+    /// Where the history began; a move of half a carrier spacing from here is another carrier.
+    anchor_hz: Option<u64>,
+    /// The host reports every retune, so nothing has to be concluded from the cell.
+    live_tuned: bool,
 }
 
 impl Tracker {
@@ -265,12 +290,56 @@ impl Tracker {
             recent: VecDeque::new(),
             messages: 0,
             dirty: false,
+            timeline: Timeline::default(),
+            clock: None,
+            tuned_hz: None,
+            anchor_hz: None,
+            live_tuned: false,
         }
+    }
+
+    /// The frequency the instance was started on. Without one no call is put into a timeslot.
+    /// Unless the host reports retunes (`retune`), it is forgotten when the cell changes.
+    pub fn set_tuned(&mut self, hz: Option<u64>) {
+        self.tuned_hz = hz;
+        self.anchor_hz = hz;
+    }
+
+    /// The host says where the receiver is now. When that is another carrier, everything read
+    /// from the old one goes: its calls end, the timeline, slot readings and allocations are
+    /// dropped. Returns the events then.
+    pub fn retune(&mut self, hz: u64, now: u64) -> Option<Vec<Emit>> {
+        self.live_tuned = true;
+        self.tuned_hz = Some(hz);
+        self.dirty = true;
+        let Some(anchor) = self.anchor_hz else {
+            self.anchor_hz = Some(hz);
+            return None;
+        };
+        if anchor.abs_diff(hz) < CARRIER_TOLERANCE_HZ {
+            return None;
+        }
+        self.anchor_hz = Some(hz);
+        let mut out = Vec::new();
+        while !self.active.is_empty() {
+            out.extend(self.end_at(0, "lost", None, now));
+        }
+        self.pending.clear();
+        self.timeline.clear();
+        self.survey.retuned();
+        Some(out)
     }
 
     /// Feed one parsed datagram. `now` is monotonic ms, `unix_ms` the wall clock. Voice goes
     /// through `voice`.
     pub fn message(&mut self, message: Message, now: u64, unix_ms: u64) -> Vec<Emit> {
+        self.stamp(now, unix_ms);
+        let out = self.on_message(message, now, unix_ms);
+        self.record(now);
+        out
+    }
+
+    fn on_message(&mut self, message: Message, now: u64, unix_ms: u64) -> Vec<Emit> {
         let at = Stamp { ms: now, unix_ms };
         match message {
             Message::Burst => {
@@ -505,6 +574,8 @@ impl Tracker {
 
     /// Drop what is known about a cell: the channel turned out to carry direct mode.
     pub fn forget_cell(&mut self) {
+        self.survey.reset_slots();
+        self.dirty |= self.timeline.clear();
         if self.cell.is_none() && !self.survey.has_neighbours() {
             return;
         }
@@ -518,6 +589,13 @@ impl Tracker {
 
     /// Something the console said.
     pub fn console(&mut self, line: ConsoleLine, now: u64, unix_ms: u64) -> Vec<Emit> {
+        self.stamp(now, unix_ms);
+        let out = self.on_console(line, now, unix_ms);
+        self.record(now);
+        out
+    }
+
+    fn on_console(&mut self, line: ConsoleLine, now: u64, unix_ms: u64) -> Vec<Emit> {
         let at = Stamp { ms: now, unix_ms };
         match line {
             ConsoleLine::SysInfo(info) => self.sysinfo(info, now),
@@ -539,16 +617,41 @@ impl Tracker {
                     .collect()
             }
             ConsoleLine::Allocation(allocation) => {
-                for call in &mut self.active {
-                    let same_usage = allocation.usage.map(u32::from) == call.usage;
-                    if (allocation.usage.is_some() && same_usage)
-                        || (allocation.ssi.is_some() && allocation.ssi == call.dst)
-                    {
-                        call.detail.carrier_hz = Some(allocation.dl_hz);
-                        if !allocation.slots.is_empty() {
-                            call.detail.slots.clone_from(&allocation.slots);
+                let downlink =
+                    allocation.direction != Some("uplink") && !allocation.slots.is_empty();
+                // Whoever was given these slots, the calls it is not for are no longer on them,
+                // also when its own call is not known (yet).
+                if downlink {
+                    let usage = allocation.usage.map(u32::from);
+                    let ssi = allocation.ssi;
+                    for call in &mut self.active {
+                        let other_channel =
+                            usage.is_some() && call.usage.is_some() && usage != call.usage;
+                        let ours = (usage.is_some() && usage == call.usage)
+                            || (!other_channel
+                                && ssi.is_some()
+                                && [call.dst, call.src, call.talker].contains(&ssi));
+                        if !ours {
+                            call.release(allocation.dl_hz, &allocation.slots);
                         }
-                        self.dirty = true;
+                    }
+                }
+                for i in 0..self.active.len() {
+                    let call = &mut self.active[i];
+                    let usage = allocation.usage.map(u32::from);
+                    let same_usage = usage.is_some() && usage == call.usage;
+                    let same_dst = allocation.ssi.is_some() && allocation.ssi == call.dst;
+                    if !same_usage && !same_dst {
+                        continue;
+                    }
+                    call.detail.carrier_hz = Some(allocation.dl_hz);
+                    if !allocation.slots.is_empty() {
+                        call.detail.slots.clone_from(&allocation.slots);
+                    }
+                    self.dirty = true;
+                    // Another usage marker is another traffic channel, whoever is addressed.
+                    if downlink && (same_usage || usage.is_none() || call.usage.is_none()) {
+                        self.claim(i, allocation.dl_hz, &allocation.slots);
                     }
                 }
                 self.survey.allocation(allocation, at);
@@ -737,6 +840,13 @@ impl Tracker {
     /// One traffic slot of voice arrived on `usage`. Returns what to do with it and the events it
     /// caused (a call whose set-up was missed starts here).
     pub fn voice(&mut self, usage: u32, now: u64, unix_ms: u64) -> (Voice, Vec<Emit>) {
+        self.stamp(now, unix_ms);
+        let answer = self.on_voice(usage, now, unix_ms);
+        self.record(now);
+        answer
+    }
+
+    fn on_voice(&mut self, usage: u32, now: u64, unix_ms: u64) -> (Voice, Vec<Emit>) {
         let stamp = Stamp { ms: now, unix_ms };
         self.sync_seen(stamp);
         let mut out = Vec::new();
@@ -802,6 +912,7 @@ impl Tracker {
         }
         if !sync {
             self.sync_since_unix_ms = None;
+            self.survey.reset_slots();
         }
         self.survey.tick(now);
         let mut out = Vec::new();
@@ -812,7 +923,110 @@ impl Tracker {
         {
             out.extend(self.end_at(i, "lost", None, now));
         }
+        self.record(now);
+        if let Some(clock) = self.clock {
+            self.timeline.prune(clock + now);
+        }
         out
+    }
+
+    /// The calls on the air, for the choice of what is heard.
+    #[must_use]
+    pub fn candidates(&self) -> Vec<Candidate> {
+        self.active.iter().map(|c| self.candidate_of(c)).collect()
+    }
+
+    /// The call whose voice is on this traffic channel.
+    #[must_use]
+    pub fn candidate(&self, usage: u32) -> Option<Candidate> {
+        self.active
+            .iter()
+            .find(|c| c.usage == Some(usage))
+            .map(|c| self.candidate_of(c))
+    }
+
+    fn candidate_of(&self, call: &Call) -> Candidate {
+        Candidate {
+            call: call.id.clone(),
+            dst: call.dst,
+            src: call.src,
+            talker: call.talker,
+            priority: call.detail.priority.unwrap_or(0),
+            slots: self.slots_here(call).to_vec(),
+            withheld: call.muted(self.mute_encrypted),
+        }
+    }
+
+    /// The timeslots of the serving carrier the call is known to be on.
+    fn slots_here<'a>(&self, call: &'a Call) -> &'a [u8] {
+        match (&call.downlink, self.tuned_hz) {
+            (Some((dl_hz, slots)), Some(tuned))
+                if u64::from(*dl_hz).abs_diff(tuned) < CARRIER_TOLERANCE_HZ =>
+            {
+                slots
+            }
+            _ => &[],
+        }
+    }
+
+    /// Call `i` was given these timeslots; no other call is on them any more.
+    fn claim(&mut self, i: usize, dl_hz: u32, slots: &[u8]) {
+        for call in &mut self.active {
+            call.release(dl_hz, slots);
+        }
+        if let Some(call) = self.active.get_mut(i) {
+            call.downlink = Some((dl_hz, slots.to_vec()));
+        }
+    }
+
+    /// Take over an allocation that arrived just before the call did.
+    fn allocate(&mut self, i: usize, now: u64) {
+        let call = &self.active[i];
+        if call.downlink.is_none()
+            && let Some((dl_hz, slots)) = self.survey.just_allocated(call.usage, call.dst, now)
+        {
+            self.claim(i, dl_hz, &slots);
+        }
+    }
+
+    fn stamp(&mut self, now: u64, unix_ms: u64) {
+        if unix_ms != 0 {
+            self.clock = Some(unix_ms.saturating_sub(now));
+        }
+    }
+
+    /// Put what the timeslots carry now into the timeline.
+    fn record(&mut self, now: u64) {
+        let Some(clock) = self.clock else { return };
+        let uses = self.survey.slot_uses();
+        for (lane, reading) in uses.into_iter().enumerate() {
+            let slot = lane as u8 + 1;
+            let Some((usage, seen)) = reading.filter(|_| self.in_sync) else {
+                self.dirty |= self.timeline.lose(lane);
+                continue;
+            };
+            // Only a slot carrying traffic has a call, and only one that was allocated it.
+            let mut on_it = self
+                .active
+                .iter()
+                .filter(|c| usage == SlotUse::Traffic && self.slots_here(c).contains(&slot));
+            let call = match (on_it.next(), on_it.next()) {
+                (Some(c), None) => Some(InCall {
+                    call: c.id.clone(),
+                    dst: c.dst,
+                    talker: c.talker,
+                    encrypted: c.encrypted,
+                }),
+                _ => None,
+            };
+            let content = Content {
+                slot,
+                channel: None,
+                usage: usage.name(),
+                call,
+            };
+            self.dirty |= self.timeline.set(lane, content, seen.unix_ms, clock + now);
+        }
     }
 
     /// The adapter is going away.
@@ -821,6 +1035,7 @@ impl Tracker {
         while !self.active.is_empty() {
             out.extend(self.end_at(0, "stop", None, now));
         }
+        self.record(now);
         out
     }
 
@@ -871,6 +1086,7 @@ impl Tracker {
             "last": self.last,
             "calls": self.calls,
             "messages": self.messages,
+            "timeline": self.timeline.describe(),
         });
         if let Some(status) = status.as_object_mut() {
             self.survey.describe(status);
@@ -906,10 +1122,20 @@ impl Tracker {
     }
 
     fn update_cell(&mut self, cell: Cell, at: Stamp) -> Vec<Emit> {
+        let mut out = Vec::new();
         if let Some(old) = &self.cell
             && old.differs(&cell)
         {
             let new_network = (old.mcc, old.mnc) != (cell.mcc, cell.mnc);
+            // Calls and timeslot history belong to the cell that was left.
+            while !self.active.is_empty() {
+                out.extend(self.end_at(0, "lost", None, at.ms));
+            }
+            self.pending.clear();
+            self.timeline.clear();
+            if !self.live_tuned {
+                self.tuned_hz = None;
+            }
             self.survey.new_cell(new_network);
             self.load = None;
             // In sync since this cell was first heard.
@@ -919,14 +1145,15 @@ impl Tracker {
         let data = cell.describe();
         self.cell = Some(cell);
         if self.announced.as_ref() == Some(&data) {
-            return Vec::new();
+            return out;
         }
         self.announced = Some(data.clone());
         self.dirty = true;
-        vec![Emit {
+        out.push(Emit {
             kind: "tetra.cell",
             data,
-        }]
+        });
+        out
     }
 
     fn neighbour(&mut self, info: NeighbourInfo, at: Stamp) -> Vec<Emit> {
@@ -1020,6 +1247,7 @@ impl Tracker {
                 out.extend(self.end_at(i, "new-call", None, now));
             } else {
                 self.refine(i, &news, now);
+                self.allocate(i, now);
                 self.count_parties(i, stamp);
                 return out;
             }
@@ -1037,6 +1265,7 @@ impl Tracker {
             talker: news.talker,
             encrypted: news.encrypted,
             detail: news.detail,
+            downlink: None,
             counted: Vec::new(),
             started_unix_ms: unix_ms,
             started: now,
@@ -1050,6 +1279,7 @@ impl Tracker {
             data: Value::Object(call.describe()),
         });
         self.active.push(call);
+        self.allocate(self.active.len() - 1, now);
         self.count_parties(self.active.len() - 1, stamp);
         out
     }
@@ -1598,5 +1828,246 @@ mod tests {
         assert_eq!(signal["sync_since_unix_ms"], 1_700_000_001_000u64);
         t.tick(5000 + SYNC_LOST_MS);
         assert!(status(&t)["signal"].get("sync_since_unix_ms").is_none());
+    }
+
+    fn traffic(t: &mut Tracker, slot: u8, now: u64) {
+        // One reader for both lines: the slot and its use are printed separately.
+        let mut reader = Console::default();
+        for now in [now, now + 10] {
+            for line in [
+                format!(
+                    "TMV-UNITDATA.ind 01/05/{}/000 AACH CRC=1 ACCESS-ASSIGN",
+                    slot - 1
+                ),
+                "ACCESS-ASSIGN PDU: DL_USAGE: Traffic UL_USAGE: Traffic".to_owned(),
+            ] {
+                for line in reader.line(&line) {
+                    t.console(line, now, UNIX + now);
+                }
+            }
+        }
+    }
+
+    fn allocation(dst: u32, usage: u32, slot: u8) -> String {
+        format!(
+            "RESOURCE Encr=0, Length=12 Addr=SSI + Usage Marker({dst}/U{usage}) \
+             ChanAlloc=Replace (TN{}/Uplink + Downlink/392012500Hz) ",
+            // The timeslot bitmap, slot 1 first.
+            8 >> (slot - 1)
+        )
+    }
+
+    fn timeline(t: &Tracker) -> Vec<Value> {
+        status(t)["timeline"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    const UNIX: u64 = 1_700_000_000_000;
+    const TUNED: u64 = 392_012_500;
+
+    #[test]
+    fn a_call_is_in_a_slot_only_when_it_was_allocated_it() {
+        let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        traffic(&mut t, 2, 1100);
+        // Traffic and one call, but nothing says the call is on this slot.
+        assert_eq!(timeline(&t).len(), 1);
+        assert!(timeline(&t)[0].get("call").is_none());
+        assert!(t.candidates()[0].slots.is_empty());
+        console(&mut t, &allocation(9001, 5, 2), 1200);
+        assert_eq!(t.candidates()[0].slots, [2]);
+        let d = timeline(&t);
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!(d[0]["to_unix_ms"], UNIX + 1200);
+        assert_eq!(d[1]["from_unix_ms"], UNIX + 1200);
+        assert_eq!(
+            (d[1]["slot"].as_u64(), d[1]["dst"].as_u64()),
+            (Some(2), Some(9001))
+        );
+        assert_eq!(d[1]["encrypted"], false);
+        assert!(d[1].get("to_unix_ms").is_none());
+        // The slot is given to another call: the first one is no longer on it.
+        feed(
+            &mut t,
+            "TETMON_begin FUNC:DSETUPDEC IDX:6 SSI:9002 SSI2:2630002 CID:78 NID:0 RX:0 TETMON_end",
+            1300,
+        );
+        console(&mut t, &allocation(9002, 6, 2), 1400);
+        assert!(t.candidate(5).expect("call").slots.is_empty());
+        assert_eq!(timeline(&t).last().expect("segment")["dst"], 9002);
+    }
+
+    #[test]
+    fn an_allocation_just_before_its_call_is_taken_over_but_not_an_old_one() {
+        for (gap, slots) in [(100, vec![3]), (5_000, Vec::new())] {
+            let mut t = Tracker::new(true);
+            t.set_tuned(Some(TUNED));
+            feed(&mut t, NETINFO, 900);
+            console(&mut t, &allocation(9001, 5, 3), 1000);
+            feed(&mut t, SETUP, 1000 + gap);
+            assert_eq!(t.candidates()[0].slots, slots);
+        }
+    }
+
+    #[test]
+    fn a_slot_that_is_not_read_or_a_lost_cell_leaves_a_gap() {
+        let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
+        feed(&mut t, NETINFO, 900);
+        traffic(&mut t, 1, 1000);
+        let burst = "TETMON_begin FUNC:BURST RX:0 TETMON_end";
+        // Bursts keep arriving but the slot is not read any more.
+        for now in (2000..14_000).step_by(1000) {
+            feed(&mut t, burst, now);
+            t.tick(now);
+        }
+        let d = timeline(&t);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0]["to_unix_ms"], UNIX + 1010);
+        traffic(&mut t, 1, 14_000);
+        // No burst: the segment ends where the slot was last read.
+        t.tick(14_010 + SYNC_LOST_MS);
+        let d = timeline(&t);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1]["from_unix_ms"], UNIX + 14_010);
+        assert_eq!(d[1]["to_unix_ms"], UNIX + 14_010);
+        // One reading after the gap confirms nothing.
+        feed(&mut t, burst, 30_000);
+        t.tick(30_000);
+        assert_eq!(timeline(&t).len(), 2);
+        // Everything ages out.
+        t.tick(30_000 + 200_000);
+        assert!(timeline(&t).is_empty());
+    }
+
+    #[test]
+    fn another_cell_ends_the_calls_and_drops_the_history() {
+        let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, &allocation(9001, 5, 2), 1050);
+        traffic(&mut t, 2, 1100);
+        assert_eq!(timeline(&t)[0]["dst"], 9001);
+        let out = feed(&mut t, &NETINFO.replace("MNC:002a", "MNC:0001"), 2000);
+        assert_eq!(out[0].kind, "tetra.call.end");
+        assert_eq!(out[0].data["reason"], "lost");
+        assert_eq!(out[1].kind, "tetra.cell");
+        assert!(timeline(&t).is_empty());
+        assert!(t.candidates().is_empty());
+    }
+
+    #[test]
+    fn an_allocation_to_a_call_that_is_not_known_frees_the_slot() {
+        let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, &allocation(9001, 5, 2), 1100);
+        traffic(&mut t, 2, 1200);
+        // The set-up of the call that gets the slot next is missed.
+        console(&mut t, &allocation(9002, 6, 2), 5000);
+        assert!(t.candidate(5).expect("call").slots.is_empty());
+        assert!(timeline(&t).last().expect("segment").get("call").is_none());
+        // Its voice starts it, and the repeated allocation puts it there.
+        t.voice(6, 5100, UNIX + 5100);
+        console(&mut t, &allocation(9002, 6, 2), 5200);
+        assert_eq!(t.candidate(6).expect("call").slots, [2]);
+    }
+
+    #[test]
+    fn slots_are_those_of_the_tuned_carrier_not_of_the_main_one() {
+        // Tuned 25 kHz above the main carrier, with a small offset of the receiver.
+        const TRAFFIC: u64 = 392_037_500;
+        for (tuned, expected) in [
+            (Some(TRAFFIC + 2_000), vec![3]),
+            (Some(TUNED), vec![2]),
+            (None, Vec::new()),
+        ] {
+            let mut t = Tracker::new(true);
+            t.set_tuned(tuned);
+            feed(&mut t, NETINFO, 900);
+            feed(&mut t, SETUP, 1000);
+            // First on the main carrier, then on the traffic carrier.
+            console(&mut t, &allocation(9001, 5, 2), 1100);
+            let first = t.candidates()[0].slots.clone();
+            console(
+                &mut t,
+                &allocation(9001, 5, 3).replace("392012500", "392037500"),
+                1200,
+            );
+            let last = t.candidates()[0].slots.clone();
+            match tuned {
+                Some(TUNED) => assert_eq!((first, last), (expected, Vec::new())),
+                _ => assert_eq!(last, expected),
+            }
+        }
+    }
+
+    /// Main carriers of the cell and of a neighbour, and a traffic carrier of the cell.
+    const NEIGHBOUR_HZ: u64 = 392_062_500;
+    const TRAFFIC_HZ: u64 = 392_037_500;
+
+    fn allocation_on(hz: u64, dst: u32, usage: u32, slot: u8) -> String {
+        allocation(dst, usage, slot).replace("392012500", &hz.to_string())
+    }
+
+    /// A call on slot 2 of the carrier `from`, in a tracker that was started on `start`.
+    fn on_a_call(start: Option<u64>, from: u64) -> Tracker {
+        let mut t = Tracker::new(true);
+        t.set_tuned(start);
+        assert!(t.retune(from, 800).is_none());
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, &allocation_on(from, 9001, 5, 2), 1100);
+        traffic(&mut t, 2, 1200);
+        assert_eq!(t.candidates()[0].slots, [2]);
+        assert!(timeline(&t).iter().any(|s| s["dst"] == 9001));
+        t
+    }
+
+    #[test]
+    fn a_retune_drops_the_old_carrier_and_attributes_the_new_one_at_once() {
+        let neighbour = NETINFO
+            .replace("LA:1", "LA:2")
+            .replace("DLF:392012500", "DLF:392062500");
+        for (from, to, netinfo) in [
+            // Main carrier to a neighbour's, to a traffic carrier of the cell, and back.
+            (TUNED, NEIGHBOUR_HZ, Some(neighbour.as_str())),
+            (TUNED, TRAFFIC_HZ, None),
+            (TRAFFIC_HZ, TUNED, None),
+        ] {
+            let mut t = on_a_call(Some(from), from);
+            let out = t.retune(to, 2000).expect("another carrier");
+            assert_eq!(out[0].kind, "tetra.call.end");
+            assert_eq!(out[0].data["reason"], "lost");
+            assert!(timeline(&t).is_empty());
+            assert!(t.candidates().is_empty());
+            assert_eq!(status(&t)["slots"], json!([]));
+            assert_eq!(status(&t)["channels"], json!([]));
+            if let Some(netinfo) = netinfo {
+                feed(&mut t, netinfo, 2100);
+            }
+            // The cell changing does not forget what the host said.
+            feed(&mut t, &SETUP.replace("CID:77", "CID:90"), 2200);
+            console(&mut t, &allocation_on(from, 9001, 5, 3), 2300);
+            assert!(t.candidates()[0].slots.is_empty(), "the old carrier's");
+            console(&mut t, &allocation_on(to, 9001, 5, 4), 2400);
+            assert_eq!(t.candidates()[0].slots, [4]);
+        }
+    }
+
+    #[test]
+    fn a_start_without_a_frequency_learns_it_from_the_host_and_fine_tuning_keeps_all() {
+        let mut t = on_a_call(None, TUNED);
+        assert!(t.retune(TUNED + 2_000, 2000).is_none());
+        assert_eq!(t.candidates()[0].slots, [2]);
+        // Small steps add up to another carrier.
+        assert!(t.retune(TUNED + 12_000, 2100).is_none());
+        assert!(t.retune(TUNED + 13_000, 2200).is_some());
     }
 }

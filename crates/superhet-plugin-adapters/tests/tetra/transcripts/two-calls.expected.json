@@ -1,0 +1,82 @@
+[
+  {
+    "data": {
+      "cc": 0,
+      "dl_hz": 392012500,
+      "encrypted_traffic_seen": false,
+      "encryption": "none",
+      "la": 1,
+      "mcc": 262,
+      "mnc": 42,
+      "ul_hz": 382012500
+    },
+    "type": "tetra.cell",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000001800-77",
+      "cid": 77,
+      "dst": 9001,
+      "encrypted": false,
+      "src": 2630001,
+      "usage": 5
+    },
+    "type": "tetra.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000002000-78",
+      "cid": 78,
+      "dst": 9002,
+      "encrypted": false,
+      "src": 2630002,
+      "usage": 6
+    },
+    "type": "tetra.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 720,
+      "call": "1700000001800-77",
+      "carrier_hz": 392012500,
+      "cid": 77,
+      "detail": "Call time-out",
+      "dst": 9001,
+      "duration_ms": 6100,
+      "encrypted": false,
+      "reason": "release",
+      "slots": [
+        2
+      ],
+      "src": 2630001,
+      "usage": 5,
+      "voice_ms": 720
+    },
+    "type": "tetra.call.end",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000002000-78",
+      "carrier_hz": 392012500,
+      "cid": 78,
+      "detail": "Call time-out",
+      "dst": 9002,
+      "duration_ms": 6000,
+      "encrypted": false,
+      "reason": "release",
+      "slots": [
+        3
+      ],
+      "src": 2630002,
+      "usage": 6,
+      "voice_ms": 720
+    },
+    "type": "tetra.call.end",
+    "v": 1
+  }
+]

@@ -45,3 +45,4 @@ Format: one file per decision, `NNNN-short-title.md`, sections *Status*, *Contex
 | [0039](0039-ais-vessel-panel.md) | AIS vessel panel: flag from the MMSI, hull to scale, speed-coloured track, local seen-before, filters; no online photo source | accepted |
 | [0041](0041-tetra-direct-mode.md) | TETRA direct mode: an own Rust receiver next to `tetra-rx` in the TETRA plugin | accepted |
 | [0042](0042-device-supervision.md) | The device daemon outlives its sample stream: reopen with backoff, honest signal state, liveness unchanged | accepted |
+| [0044](0044-retune-notice-to-plugins.md) | Telling a plugin that its receiver was retuned (`tuned` capability) | accepted |

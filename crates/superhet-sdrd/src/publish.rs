@@ -151,30 +151,42 @@ pub fn spawn_tap_publisher(
     superhet_bus::subjects::tap(device, "x")?;
     let device = device.to_owned();
     let status = client.clone();
-    let (tx, mut rx) = mpsc::channel::<(String, Vec<u8>)>(TAP_QUEUE_CHUNKS);
+    let (tx, mut rx) = mpsc::channel::<(String, Option<u64>, Vec<u8>)>(TAP_QUEUE_CHUNKS);
     tokio::spawn(async move {
-        while let Some((id, bytes)) = rx.recv().await {
+        while let Some((id, tuned_hz, bytes)) = rx.recv().await {
             let subject = format!("{}.dev.{device}.tap.{id}", superhet_bus::subjects::PREFIX);
-            if let Err(e) = client.publish(subject, bytes.into()).await {
+            let sent = match tuned_hz {
+                Some(hz) => {
+                    let mut headers = async_nats::HeaderMap::new();
+                    headers.insert(superhet_bus::tap::TUNED_HEADER, hz.to_string());
+                    client
+                        .publish_with_headers(subject, headers, bytes.into())
+                        .await
+                }
+                None => client.publish(subject, bytes.into()).await,
+            };
+            if let Err(e) = sent {
                 tracing::warn!(error = %e, "tap publish failed");
             }
         }
     });
-    Ok(Box::new(move |id: &str, bytes: Vec<u8>| {
-        let reason = if status.connection_state() != State::Connected {
-            "bus is disconnected"
-        } else {
-            match tx.try_send((id.to_owned(), bytes)) {
-                Ok(()) => return,
-                Err(TrySendError::Full(_)) => "bus is lagging",
-                Err(TrySendError::Closed(_)) => return,
+    Ok(Box::new(
+        move |id: &str, tuned_hz: Option<u64>, bytes: Vec<u8>| {
+            let reason = if status.connection_state() != State::Connected {
+                "bus is disconnected"
+            } else {
+                match tx.try_send((id.to_owned(), tuned_hz, bytes)) {
+                    Ok(()) => return,
+                    Err(TrySendError::Full(_)) => "bus is lagging",
+                    Err(TrySendError::Closed(_)) => return,
+                }
+            };
+            let n = crate::metrics::global().frame_dropped("tap");
+            if n == 1 || n.is_multiple_of(250) {
+                tracing::warn!(total = n, reason, "dropping plugin input chunks");
             }
-        };
-        let n = crate::metrics::global().frame_dropped("tap");
-        if n == 1 || n.is_multiple_of(250) {
-            tracing::warn!(total = n, reason, "dropping plugin input chunks");
-        }
-    }))
+        },
+    ))
 }
 
 /// Hits buffered between the scanner thread and the publisher task.

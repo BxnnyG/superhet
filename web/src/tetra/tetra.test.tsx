@@ -23,6 +23,7 @@ import {
   parseCall,
   parseCell,
   parseStatus,
+  voiceMessage,
   targetLabel,
   type TetraStatus,
 } from "./model";
@@ -85,6 +86,67 @@ const doc = (over: Record<string, unknown> = {}) =>
   });
 
 describe("TETRA model", () => {
+  it("parses the timeline, the voice selection and whether a call is heard", () => {
+    const status = parseStatus({
+      status: {
+        now: [
+          { call: "1-77", audio: "heard" },
+          { call: "1-78", audio: "maybe" },
+        ],
+        timeline: [
+          { slot: 2, use: "traffic", from_unix_ms: 10, to_unix_ms: 20 },
+          {
+            slot: 3,
+            use: "traffic",
+            from_unix_ms: 10,
+            call: "1-77",
+            dst: 9001,
+            talker: 5,
+            encrypted: false,
+          },
+          { slot: 4, use: "traffic" },
+        ],
+        audio: {
+          mode: "ssi",
+          selected_ssi: 9001,
+          blocked: [7],
+          preferred: [],
+          call: "1-77",
+          slot: 3,
+        },
+      },
+    });
+    expect(status.now.map((c) => c.audio)).toEqual(["heard", null]);
+    expect(status.timeline).toHaveLength(2);
+    expect(status.timeline[0]).toMatchObject({ slot: 2, toMs: 20, call: null, encrypted: null });
+    expect(status.timeline[1]).toMatchObject({ toMs: null, dst: 9001, talker: 5 });
+    expect(status.audio).toEqual({
+      selection: { mode: "ssi", slot: null, ssi: 9001, blocked: [7], preferred: [] },
+      call: "1-77",
+      slot: 3,
+      silent: null,
+    });
+    const audio = status.audio;
+    expect(audio && voiceMessage(audio.selection)).toEqual({
+      cmd: "voice",
+      mode: "ssi",
+      ssi: 9001,
+      blocked: [7],
+      preferred: [],
+    });
+  });
+
+  it("knows why nothing is heard and copes with a plugin that says nothing", () => {
+    const quiet = parseStatus({
+      status: { audio: { mode: "slot", selected_slot: 2, silent: "slot-unknown" } },
+    });
+    expect(quiet.audio?.silent).toBe("slot-unknown");
+    expect(quiet.audio?.selection).toMatchObject({ slot: 2, blocked: [], preferred: [] });
+    const old = parseStatus({ status: {} });
+    expect(old.audio).toBeNull();
+    expect(old.timeline).toEqual([]);
+  });
+
   it("reads a call and ignores documents that are none", () => {
     expect(parseCall(CALL)).toMatchObject({
       id: "1700000001000-77",
