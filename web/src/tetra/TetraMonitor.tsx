@@ -42,6 +42,7 @@ import {
   NeighboursTab,
   type TetraTuning,
 } from "./TetraViews";
+import { useRetunePhase } from "./useRetunePhase";
 import { useTetraStatus } from "./useTetraStatus";
 
 export type { TetraTuning } from "./TetraViews";
@@ -72,6 +73,8 @@ export interface TetraMonitorProps {
   events: readonly DecoderEvent[];
   /** Tuning to a neighbour cell; null when there is no receiver to tune. */
   tuning: TetraTuning | null;
+  /** Where the receiver is, for viewers who cannot tune; defaults to `tuning.freqHz`. */
+  tunedHz?: number | null;
   /** Take the height of the container; the tabs get what the lanes leave. */
   fill?: boolean;
   send?: SendControl;
@@ -102,6 +105,7 @@ export function TetraMonitorPanel({
   device,
   running,
   tuning,
+  tunedHz,
   fill = true,
   createEvents,
 }: {
@@ -109,6 +113,7 @@ export function TetraMonitorPanel({
   device: string;
   running: boolean;
   tuning: TetraTuning | null;
+  tunedHz?: number | null;
   fill?: boolean;
   createEvents?: (device: string) => DecoderEventStore;
 }) {
@@ -135,6 +140,7 @@ export function TetraMonitorPanel({
       running={running}
       events={events}
       tuning={tuning}
+      tunedHz={tunedHz}
       fill={fill}
     />
   );
@@ -182,6 +188,7 @@ export function TetraMonitor({
   running,
   events,
   tuning,
+  tunedHz,
   fill = false,
   send = sendTetraControl,
 }: TetraMonitorProps) {
@@ -192,7 +199,8 @@ export function TetraMonitor({
     readStored(WINDOW_KEY) === "120" ? "120" : "60",
   );
   const [noticeSeen, setNoticeSeen] = useState(() => readStored(CODEC_NOTICE_KEY) === "dismissed");
-  const codecNotice = !stale && !noticeSeen && status.codec.state === "missing";
+  const retuned = useRetunePhase(tunedHz ?? tuning?.freqHz ?? null, status, offsetMs);
+  const codecNotice = !stale && !retuned && !noticeSeen && status.codec.state === "missing";
   const audio = status.audio;
   const reported = audio?.selection ?? null;
   const selection = useSelection(instanceId, reported, send, refresh);
@@ -257,9 +265,11 @@ export function TetraMonitor({
             >
               {stale
                 ? "Status unavailable: this is the last picture received."
-                : audio === null
-                  ? "Which call is heard is not reported yet."
-                  : heardText(status, audio)}
+                : retuned
+                  ? "Retuned, waiting for the cell."
+                  : audio === null
+                    ? "Which call is heard is not reported yet."
+                    : heardText(status, audio)}
               {selection.pending && <span className="text-fg-muted"> Changing…</span>}
             </p>
             <span className="ml-auto flex items-center gap-2">

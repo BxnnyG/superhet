@@ -590,6 +590,7 @@ function Output({
           running={instance.state === "running"}
           events={rows}
           tuning={tetraTuning}
+          tunedHz={vfo?.freqHz ?? null}
         />
       )}
       {drm !== null && (

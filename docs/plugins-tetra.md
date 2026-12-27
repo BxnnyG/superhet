@@ -243,19 +243,22 @@ points below). The output dock shows:
 
 ### The TETRA monitor
 
-- **Cell line**: sync state, network (MCC/MNC), location area (LA), colour code (CC), downlink, cell
-  load, number of neighbour cells, reception and carrier offset, plus a badge when the cell announces
+- **Cell line**: sync state, network (MCC/MNC), location area (LA), colour code (CC), cell
+  load, number of neighbour cells and reception (frequency and carrier offset are in the **Cell**
+  tab and the tooltip), plus a badge when the cell announces
   air interface encryption or encrypted traffic was seen.
 - **What you hear**: one sentence names the call that is heard, or why nothing is (no call, call
   encrypted, held timeslot empty, no codec, ...). It shows what the decoder reports in `audio`; a
   change it does not take over within 4 s is reported as such.
+  After a retune it says "Retuned, waiting for the cell" until the new carrier has been read
+  (at most 8 s); the decoder needs no restart.
 - **Timeslots**: four lanes with the last 60 or 120 s, one colour per group, encrypted traffic
   hatched and labelled, a thin mark for control channel use. Click a timeslot to hold it (click
   again or **Auto** to follow the calls). Calls whose timeslot the cell did not announce are listed
   below the lanes. In direct mode there is one lane with the DM channels A and B.
 - **Calls**: calls on the air first, then finished ones; **More** shows every field of a call.
 - **Neighbours**: sortable, with load and last seen; **Tune** moves the selected receiver there.
-- **Groups & radios**: everybody heard, with **Prefer** and **Block** (the `preferred` and `blocked`
+- **Groups** (groups and radios): everybody heard, with **Prefer** and **Block** (the `preferred` and `blocked`
   lists of "Which call you hear").
 - **Cell**: everything about the serving cell and the signal with a short explanation each, the
   services, the codec and `tetra-rx` state, timeslot use, channel allocations and the signalling seen.

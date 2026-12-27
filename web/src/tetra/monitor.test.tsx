@@ -386,3 +386,43 @@ describe("TETRA monitor", () => {
     expect(isDirectMode(doc())).toBe(false);
   });
 });
+
+describe("retuning", () => {
+  const monitor = (status: TetraStatus, tunedHz: number) => (
+    <TetraMonitor
+      instanceId="i-1"
+      poll={{ status, stale: false }}
+      running
+      events={[]}
+      tuning={null}
+      tunedHz={tunedHz}
+    />
+  );
+  const heard = () => screen.getByTestId("tetra-heard");
+  const waiting = "Retuned, waiting for the cell.";
+
+  it("says it waits for the cell until the new carrier was read", () => {
+    const view = render(monitor(doc(), 439_987_500));
+    view.rerender(monitor(doc(), 439_988_000));
+    expect(heard()).not.toHaveTextContent(waiting);
+    view.rerender(monitor(doc(), 439_612_500));
+    expect(heard()).toHaveTextContent(waiting);
+    act(() => vi.advanceTimersByTime(10));
+    // What is left over from the old carrier does not end the wait.
+    view.rerender(monitor(doc(), 439_612_500));
+    expect(heard()).toHaveTextContent(waiting);
+    act(() => vi.advanceTimersByTime(3000));
+    const fresh = doc({ slots: [{ slot: 1, use: "control", last_seen_unix_ms: Date.now() }] });
+    view.rerender(monitor(fresh, 439_612_500));
+    expect(heard()).not.toHaveTextContent(waiting);
+  });
+
+  it("gives up waiting on a carrier that says nothing", () => {
+    const view = render(monitor(doc(), 439_987_500));
+    view.rerender(monitor(doc(), 439_612_500));
+    act(() => vi.advanceTimersByTime(10));
+    expect(heard()).toHaveTextContent(waiting);
+    act(() => vi.advanceTimersByTime(8000));
+    expect(heard()).not.toHaveTextContent(waiting);
+  });
+});
