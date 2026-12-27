@@ -1,0 +1,36 @@
+# Captured from dsd-fme (audio_work, 44422a1), one radio in direct mode: a group call, then a private call.
+# Input: scripts/gen-dmr-iq.py simplex. Colours removed, times replaced.
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=XX | CACH/Burst FEC ERR
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=XX | VLC
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | TLC
+ SLOT 1 TGT=9 SRC=1234567 Group Call
+Sync: no sync
+---
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | CACH/Burst FEC ERR
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VLC
+ SLOT 1 TGT=7654321 SRC=1234567 Private Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=7654321 SRC=1234567 Private Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=7654321 SRC=1234567 Private Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=7654321 SRC=1234567 Private Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC*
+ SLOT 1 TGT=7654321 SRC=1234567 Private Call
+12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | TLC
+ SLOT 1 TGT=7654321 SRC=1234567 Private Call
+Sync: no sync
+---
