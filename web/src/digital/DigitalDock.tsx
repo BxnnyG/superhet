@@ -298,7 +298,7 @@ function DockPanel({
           !tetra.stale &&
           !tetra.status.dmoSync &&
           tetra.status.tool.state === "missing" && <Badge tone="warn">needs tetra-rx</Badge>}
-        {mode.pluginId === TETRA_PLUGIN_ID && needsCodec && (
+        {mode.pluginId === TETRA_PLUGIN_ID && needsCodec && !open && (
           <Badge tone="neutral" title="Signalling works; install the ETSI codec to hear voice">
             voice needs the ETSI codec
           </Badge>

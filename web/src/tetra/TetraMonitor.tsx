@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePermissions } from "../auth/context";
 import { DEVICE_READ_ONLY, NEEDS_OPERATOR } from "../auth/permissions";
-import { formatMhz, type DecoderEvent } from "../decoders/events";
+import type { DecoderEvent } from "../decoders/events";
 import { DecoderEventStore } from "../decoders/store";
 import { describeHttpError } from "../http";
 import { Alert, Badge, Button, SegmentedControl, cn } from "../ui";
@@ -191,6 +191,8 @@ export function TetraMonitor({
   const [windowS, setWindowS] = useState<"60" | "120">(() =>
     readStored(WINDOW_KEY) === "120" ? "120" : "60",
   );
+  const [noticeSeen, setNoticeSeen] = useState(() => readStored(CODEC_NOTICE_KEY) === "dismissed");
+  const codecNotice = !stale && !noticeSeen && status.codec.state === "missing";
   const audio = status.audio;
   const reported = audio?.selection ?? null;
   const selection = useSelection(instanceId, reported, send, refresh);
@@ -229,12 +231,27 @@ export function TetraMonitor({
           <ToolProblem status={status} />
         </div>
       )}
-      {!stale && <CodecNotice status={status} />}
+      {!stale && status.codec.state === "failed" && (
+        <div className="px-3 pt-2" data-testid="tetra-needs-codec">
+          <Alert tone="danger">
+            The ETSI codec stopped: {status.codec.detail ?? "restart this decoder."}
+          </Alert>
+        </div>
+      )}
       {!toolProblem && (
         <div className="flex flex-col gap-1.5 px-3 py-2">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            {codecNotice && (
+              <CodecNotice
+                onDismiss={() => {
+                  store(CODEC_NOTICE_KEY, "dismissed");
+                  setNoticeSeen(true);
+                }}
+              />
+            )}
             <p
               role="status"
+              hidden={codecNotice}
               data-testid="tetra-heard"
               className="min-w-0 flex-1 basis-56 text-sm text-fg"
             >
@@ -313,7 +330,7 @@ export function TetraMonitor({
           options={[
             { value: "calls", label: "Calls" },
             { value: "neighbours", label: count("Neighbours", status.neighbours.length) },
-            { value: "groups", label: count("Groups & radios", status.ssis.length) },
+            { value: "groups", label: count("Groups", status.ssis.length) },
             { value: "cell", label: "Cell" },
             { value: "messages", label: "Messages" },
           ]}
@@ -415,11 +432,6 @@ function CellLine({
           <Item label="Colour code" term="Tells cells on one frequency apart (CC)">
             {cell.cc}
           </Item>
-          {cell.dlHz !== null && (
-            <Item label="Downlink" term="Carrier the cell transmits on">
-              {formatMhz(cell.dlHz)} MHz
-            </Item>
-          )}
           {load !== null && (
             <Item label="Load" term="How busy the cell says it is">
               {load}
@@ -428,17 +440,16 @@ function CellLine({
         </span>
       )}
       {!stale && status.neighbours.length > 0 && (
-        <Item label="Neighbour cells">{status.neighbours.length}</Item>
-      )}
-      {!stale && status.sync && signal.burstRate !== null && (
-        <Item label="Reception" term={`${signal.burstRate} bursts per second of about 71`}>
-          {reception(signal.burstRate)}
+        <Item label="Neighbours" term="Neighbour cells the cell announced">
+          {status.neighbours.length}
         </Item>
       )}
-      {!stale && status.sync && status.offsetHz !== null && (
-        <Item label="Offset" term="Carrier offset the demodulator measured">
-          {status.offsetHz >= 0 ? "+" : ""}
-          {status.offsetHz} Hz
+      {!stale && status.sync && signal.burstRate !== null && (
+        <Item
+          label="Signal"
+          term={`${signal.burstRate} bursts per second of about 71${status.offsetHz === null ? "" : `, carrier offset ${status.offsetHz} Hz`}`}
+        >
+          {reception(signal.burstRate)}
         </Item>
       )}
       {!stale && status.dmoSync && signal.levelDbfs !== null && (
@@ -453,26 +464,14 @@ function CellLine({
   );
 }
 
-/** Voice needs the user's ETSI codec: one line, gone for good once dismissed. */
-function CodecNotice({ status }: { status: TetraStatus }) {
-  const { codec } = status;
-  const [dismissed, setDismissed] = useState(() => readStored(CODEC_NOTICE_KEY) === "dismissed");
-  if (codec.state === "failed") {
-    return (
-      <div className="px-3 pt-2" data-testid="tetra-needs-codec">
-        <Alert tone="danger">
-          The ETSI codec stopped: {codec.detail ?? "restart this decoder."}
-        </Alert>
-      </div>
-    );
-  }
-  if (codec.state !== "missing" || dismissed) return null;
+/** Voice needs the user's ETSI codec: one line in the place of "what you hear", until dismissed. */
+function CodecNotice({ onDismiss }: { onDismiss: () => void }) {
   return (
     <p
-      className="flex flex-wrap items-center gap-x-2 px-3 pt-2 text-xs text-fg-muted"
+      className="flex min-w-0 flex-1 basis-56 flex-wrap items-center gap-x-2 text-sm text-fg"
       data-testid="tetra-needs-codec"
     >
-      <span>Voice needs the ETSI codec, which you install yourself.</span>
+      <span>Nothing heard: voice needs the ETSI codec, which you install yourself.</span>
       <a
         href={CODEC_STEPS_URL}
         target="_blank"
@@ -481,15 +480,7 @@ function CodecNotice({ status }: { status: TetraStatus }) {
       >
         Show the steps
       </a>
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label="Dismiss the codec notice"
-        onClick={() => {
-          store(CODEC_NOTICE_KEY, "dismissed");
-          setDismissed(true);
-        }}
-      >
+      <Button size="sm" variant="ghost" aria-label="Dismiss the codec notice" onClick={onDismiss}>
         Dismiss
       </Button>
     </p>

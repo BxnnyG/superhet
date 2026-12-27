@@ -36,7 +36,7 @@ interface Props {
 }
 
 const LANE =
-  "grid grid-cols-1 gap-1 @sm/tetra:grid-cols-[minmax(10rem,14rem)_minmax(0,1fr)] @sm/tetra:gap-2";
+  "grid grid-cols-1 gap-1 @sm/tetra:grid-cols-[11.5rem_minmax(0,1fr)] @sm/tetra:gap-2 @xl/tetra:grid-cols-[14rem_minmax(0,1fr)]";
 
 export function TetraLanes(props: Props) {
   const { direct, windowMs } = props;
@@ -137,7 +137,7 @@ function SlotLane({
         }
         onClick={() => onToggle(slot)}
         className={cn(
-          "grid h-11 min-w-0 grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2 rounded-md border px-2 text-left",
+          "grid h-11 min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-md border px-2 text-left",
           held || heard ? "border-accent bg-accent-soft" : "border-border bg-surface-1",
           blocked === null && "hover:border-border-strong",
           "disabled:cursor-default",
@@ -151,14 +151,18 @@ function SlotLane({
             {call !== null && dst !== null && <Dot ssi={dst} />}
             {title}
           </span>
-          <span className="num block truncate text-xs text-fg-muted">
-            {[held ? "Held" : null, detail].filter((p) => p !== null).join(" · ") || "—"}
+          {(held || detail !== null) && (
+            <span className="num block truncate text-xs text-fg-muted">
+              {[held ? "Held" : null, detail].filter((p) => p !== null).join(" · ")}
+            </span>
+          )}
+        </span>
+        {heard && (
+          <span className="text-accent">
+            <SpeakerIcon />
+            <span className="sr-only">You hear this timeslot</span>
           </span>
-        </span>
-        <span className={cn(heard ? "text-accent" : "invisible")}>
-          <SpeakerIcon />
-          {heard && <span className="sr-only">You hear this timeslot</span>}
-        </span>
+        )}
       </PlainButton>
       <Track
         status={status}
@@ -298,7 +302,7 @@ function Track({
             aria-label={text}
             style={style}
             className={cn(
-              "absolute flex items-center overflow-hidden text-xs font-medium whitespace-nowrap",
+              "@container/block absolute flex items-center overflow-hidden text-xs font-medium whitespace-nowrap",
               !split &&
                 (talk
                   ? "top-0.5 bottom-0.5 @sm/tetra:top-2 @sm/tetra:bottom-2"
@@ -308,13 +312,16 @@ function Track({
               open && talk && "rounded-r-none",
             )}
           >
-            {talk && width > 9 && (
+            {talk && (
               <span
                 aria-hidden="true"
+                // Only where it fits whole; the colour, the hatching and the tooltip remain.
                 className={cn(
-                  "truncate px-1.5",
-                  // Readable on the hatching.
-                  s.encrypted === true && "mx-1 rounded-sm bg-surface-1 px-1 text-fg",
+                  "hidden px-1.5",
+                  s.encrypted === true
+                    ? // Readable on the hatching.
+                      "mx-1 rounded-sm bg-surface-1 px-1 text-fg @min-[5.5rem]/block:inline"
+                    : "@min-[3.5rem]/block:inline",
                 )}
               >
                 {s.encrypted === true ? "encrypted" : (s.dst ?? "in use")}

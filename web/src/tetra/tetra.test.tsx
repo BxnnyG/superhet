@@ -340,10 +340,10 @@ describe("TETRA monitor: what the old panel said", () => {
     show(doc({ now: [{ ...CALL, ...live, talker: 2630002 }], neighbours: [{ dl_hz: 1 }] }));
     const line = screen.getByTestId("tetra-cell-line");
     expect(line).toHaveTextContent("Cell in sync");
-    for (const text of ["Network 262/42", "Area 1", "Colour code 0", "Offset -120 Hz"]) {
+    for (const text of ["Network 262/42", "Area 1", "Colour code 0"]) {
       expect(line).toHaveTextContent(text);
     }
-    expect(line).toHaveTextContent("Neighbour cells 1");
+    expect(line).toHaveTextContent("Neighbours 1");
     const call = screen.getByTestId("tetra-now-call");
     expect(within(call).getByTestId("tetra-talker")).toHaveTextContent("2630002");
     expect(call).toHaveTextContent("9001");
@@ -384,7 +384,7 @@ describe("TETRA monitor: what the old panel said", () => {
   it("says once that voice needs the codec, links the steps and stays dismissed", () => {
     const first = show(doc({ codec: CODEC_MISSING, now: [{ ...CALL, ...live }] }));
     const notice = screen.getByTestId("tetra-needs-codec");
-    expect(notice).toHaveTextContent("Voice needs the ETSI codec");
+    expect(notice).toHaveTextContent("voice needs the ETSI codec");
     expect(within(notice).getByRole("link", { name: "Show the steps" })).toHaveAttribute(
       "href",
       expect.stringContaining("docs/plugins-tetra.md"),
@@ -507,16 +507,18 @@ describe("TETRA in the output dock", () => {
     store.stop();
   });
 
-  it("tells that voice needs the ETSI codec in the header and the panel, and that tetra-rx is there", async () => {
+  it("tells once that voice needs the ETSI codec: in the panel, or in the header when collapsed", async () => {
     polled = { status: doc({ codec: CODEC_MISSING }), stale: false };
     const store = await setup([]);
     const dock = screen.getByTestId("digital-dock");
-    expect(within(dock).getByText("voice needs the ETSI codec")).toBeInTheDocument();
+    expect(within(dock).queryByText("voice needs the ETSI codec")).toBeNull();
     expect(within(dock).getByTestId("tetra-needs-codec")).toHaveTextContent(
-      "Voice needs the ETSI codec",
+      "voice needs the ETSI codec",
     );
     expect(within(dock).queryByText("needs tetra-rx")).toBeNull();
     expect(screen.getByTestId("tetra-empty")).toHaveTextContent("Listening");
+    act(() => within(dock).getByRole("button", { name: "Collapse decoder output" }).click());
+    expect(within(dock).getByText("voice needs the ETSI codec")).toBeInTheDocument();
     store.stop();
   });
 
