@@ -21,7 +21,7 @@ import { DSD_CALL_END, DSD_PLUGIN_ID, sourceLabel, type DsdStatus } from "../dsd
 import { useDsdStatus } from "../dsd/useDsdStatus";
 import { M17_CALL_END, M17_PLUGIN_ID, type M17Status } from "../m17/model";
 import { TetraMonitor, type TetraPollState, type TetraTuning } from "../tetra/TetraMonitor";
-import { tuneBlockReason } from "../tetra/tune";
+import { tuneBlockReason } from "../vfo/tuneBlock";
 import type { DeviceState } from "../spectrum/api";
 import {
   TETRA_CALL_END,

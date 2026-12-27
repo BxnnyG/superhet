@@ -6,7 +6,7 @@ import { vfo } from "../shell/fixtures";
 import { TetraMonitor, type TetraTab, type TetraTuning } from "./TetraMonitor";
 import { sortRows } from "./TetraViews";
 import { ago, callFacts, loadLabel, parseCall, parseStatus } from "./model";
-import { tuneBlockReason } from "./tune";
+import { tuneBlockReason } from "../vfo/tuneBlock";
 
 const NOW = Date.now();
 

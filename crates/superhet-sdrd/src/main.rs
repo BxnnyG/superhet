@@ -17,6 +17,7 @@ mod metrics;
 mod overload;
 mod pipeline;
 mod publish;
+mod rds_detail;
 mod rds_quality;
 mod scanner;
 mod service;

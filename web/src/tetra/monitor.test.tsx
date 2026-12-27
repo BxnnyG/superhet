@@ -349,7 +349,7 @@ describe("TETRA monitor", () => {
 
   it("freezes and claims nothing while the status is stale", () => {
     show(doc(), { stale: true });
-    expect(holdButton(2)).toHaveTextContent("Nothing known");
+    expect(holdButton(2)).toHaveTextContent("No information");
     expect(holdButton(2)).toBeDisabled();
     expect(screen.getByTestId("tetra-heard")).toHaveTextContent("Status unavailable");
   });

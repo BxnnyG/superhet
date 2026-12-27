@@ -1,6 +1,7 @@
 import { RecordReplay } from "../recordings/RecordReplay";
 import type { ReactNode } from "react";
 import { usePermissions } from "../auth/context";
+import type { DeviceState } from "../spectrum/api";
 import { canModifyVfo, notEditableReason } from "../auth/permissions";
 import type { AudioController, AudioSnapshot } from "../audio/controller";
 import { DigitalModeControl } from "../digital/DigitalModeControl";
@@ -19,6 +20,7 @@ import {
 import { ComfortPanel } from "./ComfortPanel";
 import { MODE_LABEL, VFO_PAUSED_FREE_HINT, VFO_PAUSED_HINT, vfoColor } from "./model";
 import { RdsPanel } from "./RdsPanel";
+import { tuneBlockReason } from "./tuneBlock";
 import { SMeter } from "./SMeter";
 import { StereoControl } from "./StereoControl";
 import { TonesPanel } from "./TonesPanel";
@@ -45,6 +47,8 @@ interface Props {
   digital?: { device: string; plugins: PluginStore };
   /** Device id; enables the record and instant replay block (accounts only). */
   device?: string;
+  /** Window and locks of the device, so that tune buttons know what is not possible. */
+  deviceState?: DeviceState | null;
   onUpdate: Update;
   onRemove: (id: number) => void;
 }
@@ -63,6 +67,7 @@ export function ReceiverPanel({
   sampleRateHz,
   digital,
   device,
+  deviceState = null,
   onUpdate,
   onRemove,
 }: Props) {
@@ -165,6 +170,7 @@ export function ReceiverPanel({
         audioSnap={audioSnap}
         onUpdate={onUpdate}
         readOnly={readOnly}
+        blocked={(freqHz) => tuneBlockReason(perms, vfo, deviceState, freqHz)}
       />
       <Block readOnly={readOnly}>
         <Button
@@ -187,6 +193,7 @@ export function Decoders({
   audioSnap,
   onUpdate,
   readOnly = false,
+  blocked,
 }: {
   vfo: Vfo;
   audio: AudioController;
@@ -194,11 +201,18 @@ export function Decoders({
   onUpdate: Update;
   /** The VFO belongs to somebody else: the tone switches stay visible but disabled. */
   readOnly?: boolean;
+  blocked?: (freqHz: number) => string | null;
 }) {
   if (vfo.mode === "wfm") {
     return (
       <Block flush>
-        <RdsPanel rds={audioSnap.rds[vfo.id]} deemphasis={vfo.deemphasis} />
+        <RdsPanel
+          rds={audioSnap.rds[vfo.id]}
+          deemphasis={vfo.deemphasis}
+          freqHz={vfo.freqHz}
+          onTune={readOnly ? undefined : (freqHz) => onUpdate(vfo.id, { freqHz })}
+          blocked={blocked}
+        />
       </Block>
     );
   }

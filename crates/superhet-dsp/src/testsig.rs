@@ -51,12 +51,14 @@ pub fn cycle(pi: u16, pty: u8, ps: &str, rt: &str) -> Vec<[u16; 4]> {
     groups
 }
 
-/// Bits of the groups (offset words A, B, C, D), not yet differentially encoded.
+/// Bits of the groups (offset words A, B, C or C', D), not yet differentially encoded. Version B
+/// groups (bit 11 of block B) use the offset word C' in the third block.
 pub fn group_bits(groups: &[[u16; 4]]) -> Vec<bool> {
     let mut bits = Vec::new();
     for g in groups {
         for (i, &info) in g.iter().enumerate() {
-            let offset = OFFSETS[[0, 1, 2, 4][i]];
+            let c = if g[1] & 0x0800 == 0 { 2 } else { 3 };
+            let offset = OFFSETS[[0, 1, c, 4][i]];
             let block = encode_block(info, offset);
             for k in (0..26).rev() {
                 bits.push(block >> k & 1 == 1);
