@@ -54,6 +54,14 @@ impl Incoming {
 /// # Errors
 /// Connection problems, a wrong first frame or a different protocol version.
 pub fn connect(path: &str) -> io::Result<(Link, Incoming, HostHello)> {
+    connect_with(path, &[])
+}
+
+/// [`connect`] announcing further capabilities.
+///
+/// # Errors
+/// The socket cannot be reached or the host's hello is not one.
+pub fn connect_with(path: &str, extra: &[&str]) -> io::Result<(Link, Incoming, HostHello)> {
     let stream = UnixStream::connect(path)?;
     let mut incoming = Incoming {
         stream: stream.try_clone()?,
@@ -84,7 +92,11 @@ pub fn connect(path: &str) -> io::Result<(Link, Incoming, HostHello)> {
         FrameKind::Hello,
         &PluginHello {
             protocol: PROTOCOL_VERSION,
-            capabilities: vec!["status".into(), "media".into(), "tune".into()],
+            capabilities: ["status", "media", "tune"]
+                .iter()
+                .chain(extra)
+                .map(|c| (*c).to_owned())
+                .collect(),
         },
     )?;
     Ok((link, incoming, hello))

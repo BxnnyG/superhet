@@ -717,6 +717,16 @@ impl Tracker {
         }
     }
 
+    /// The receiver is on another channel: the calls end and the history goes.
+    pub fn retune(&mut self, now: u64) -> Vec<Emit> {
+        let mut out = Vec::new();
+        while !self.active.is_empty() {
+            out.extend(self.end_at(0, "lost", None, now));
+        }
+        self.dirty |= self.timeline.clear();
+        out
+    }
+
     pub fn shutdown(&mut self, now: u64) -> Vec<Emit> {
         let mut out = Vec::new();
         while !self.active.is_empty() {
@@ -786,6 +796,7 @@ impl Tracker {
         } else {
             now
         };
+        self.timeline.advance(self.clock + now);
         self.timeline
             .close(usize::from(call.channel_b), self.clock + until);
         let mut data = call.describe();

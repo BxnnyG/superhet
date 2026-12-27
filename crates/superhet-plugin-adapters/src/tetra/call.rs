@@ -33,6 +33,9 @@ pub const LAST_CONTROL_USAGE: u32 = 3;
 const REPEAT_WINDOW_MS: u64 = 5_000;
 /// Set-up details waiting for their call (the console may be ahead of the datagram).
 const MAX_PENDING: usize = 16;
+/// An allocated carrier this close to the tuned frequency is the one received (half the carrier
+/// spacing).
+const CARRIER_TOLERANCE_HZ: u64 = 12_500;
 
 /// An event to publish.
 #[derive(Clone, Debug, PartialEq)]
@@ -223,6 +226,15 @@ impl Call {
         data
     }
 
+    /// These timeslots of that carrier were given away.
+    fn release(&mut self, dl_hz: u32, slots: &[u8]) {
+        if let Some((hz, held)) = self.downlink.as_mut()
+            && *hz == dl_hz
+        {
+            held.retain(|s| !slots.contains(s));
+        }
+    }
+
     fn muted(&self, mute_encrypted: bool) -> bool {
         mute_encrypted && self.encrypted
     }
@@ -251,6 +263,12 @@ pub struct Tracker {
     timeline: Timeline,
     /// Unix time minus the monotonic clock, ms, from the latest stamp.
     clock: Option<u64>,
+    /// The frequency received; allocations on this carrier are what our timeslots carry.
+    tuned_hz: Option<u64>,
+    /// Where the history began; a move of half a carrier spacing from here is another carrier.
+    anchor_hz: Option<u64>,
+    /// The host reports every retune, so nothing has to be concluded from the cell.
+    live_tuned: bool,
 }
 
 impl Tracker {
@@ -274,7 +292,42 @@ impl Tracker {
             dirty: false,
             timeline: Timeline::default(),
             clock: None,
+            tuned_hz: None,
+            anchor_hz: None,
+            live_tuned: false,
         }
+    }
+
+    /// The frequency the instance was started on. Without one no call is put into a timeslot.
+    /// Unless the host reports retunes (`retune`), it is forgotten when the cell changes.
+    pub fn set_tuned(&mut self, hz: Option<u64>) {
+        self.tuned_hz = hz;
+        self.anchor_hz = hz;
+    }
+
+    /// The host says where the receiver is now. When that is another carrier, everything read
+    /// from the old one goes: its calls end, the timeline, slot readings and allocations are
+    /// dropped. Returns the events then.
+    pub fn retune(&mut self, hz: u64, now: u64) -> Option<Vec<Emit>> {
+        self.live_tuned = true;
+        self.tuned_hz = Some(hz);
+        self.dirty = true;
+        let Some(anchor) = self.anchor_hz else {
+            self.anchor_hz = Some(hz);
+            return None;
+        };
+        if anchor.abs_diff(hz) < CARRIER_TOLERANCE_HZ {
+            return None;
+        }
+        self.anchor_hz = Some(hz);
+        let mut out = Vec::new();
+        while !self.active.is_empty() {
+            out.extend(self.end_at(0, "lost", None, now));
+        }
+        self.pending.clear();
+        self.timeline.clear();
+        self.survey.retuned();
+        Some(out)
     }
 
     /// Feed one parsed datagram. `now` is monotonic ms, `unix_ms` the wall clock. Voice goes
@@ -566,6 +619,23 @@ impl Tracker {
             ConsoleLine::Allocation(allocation) => {
                 let downlink =
                     allocation.direction != Some("uplink") && !allocation.slots.is_empty();
+                // Whoever was given these slots, the calls it is not for are no longer on them,
+                // also when its own call is not known (yet).
+                if downlink {
+                    let usage = allocation.usage.map(u32::from);
+                    let ssi = allocation.ssi;
+                    for call in &mut self.active {
+                        let other_channel =
+                            usage.is_some() && call.usage.is_some() && usage != call.usage;
+                        let ours = (usage.is_some() && usage == call.usage)
+                            || (!other_channel
+                                && ssi.is_some()
+                                && [call.dst, call.src, call.talker].contains(&ssi));
+                        if !ours {
+                            call.release(allocation.dl_hz, &allocation.slots);
+                        }
+                    }
+                }
                 for i in 0..self.active.len() {
                     let call = &mut self.active[i];
                     let usage = allocation.usage.map(u32::from);
@@ -889,9 +959,12 @@ impl Tracker {
 
     /// The timeslots of the serving carrier the call is known to be on.
     fn slots_here<'a>(&self, call: &'a Call) -> &'a [u8] {
-        let carrier = self.cell.as_ref().map_or(0, |c| c.dl_hz);
-        match &call.downlink {
-            Some((dl_hz, slots)) if carrier != 0 && *dl_hz == carrier => slots,
+        match (&call.downlink, self.tuned_hz) {
+            (Some((dl_hz, slots)), Some(tuned))
+                if u64::from(*dl_hz).abs_diff(tuned) < CARRIER_TOLERANCE_HZ =>
+            {
+                slots
+            }
             _ => &[],
         }
     }
@@ -899,11 +972,7 @@ impl Tracker {
     /// Call `i` was given these timeslots; no other call is on them any more.
     fn claim(&mut self, i: usize, dl_hz: u32, slots: &[u8]) {
         for call in &mut self.active {
-            if let Some((hz, held)) = call.downlink.as_mut()
-                && *hz == dl_hz
-            {
-                held.retain(|s| !slots.contains(s));
-            }
+            call.release(dl_hz, slots);
         }
         if let Some(call) = self.active.get_mut(i) {
             call.downlink = Some((dl_hz, slots.to_vec()));
@@ -1064,6 +1133,9 @@ impl Tracker {
             }
             self.pending.clear();
             self.timeline.clear();
+            if !self.live_tuned {
+                self.tuned_hz = None;
+            }
             self.survey.new_cell(new_network);
             self.load = None;
             // In sync since this cell was first heard.
@@ -1793,10 +1865,12 @@ mod tests {
     }
 
     const UNIX: u64 = 1_700_000_000_000;
+    const TUNED: u64 = 392_012_500;
 
     #[test]
     fn a_call_is_in_a_slot_only_when_it_was_allocated_it() {
         let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
         feed(&mut t, NETINFO, 900);
         feed(&mut t, SETUP, 1000);
         traffic(&mut t, 2, 1100);
@@ -1831,6 +1905,7 @@ mod tests {
     fn an_allocation_just_before_its_call_is_taken_over_but_not_an_old_one() {
         for (gap, slots) in [(100, vec![3]), (5_000, Vec::new())] {
             let mut t = Tracker::new(true);
+            t.set_tuned(Some(TUNED));
             feed(&mut t, NETINFO, 900);
             console(&mut t, &allocation(9001, 5, 3), 1000);
             feed(&mut t, SETUP, 1000 + gap);
@@ -1841,6 +1916,7 @@ mod tests {
     #[test]
     fn a_slot_that_is_not_read_or_a_lost_cell_leaves_a_gap() {
         let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
         feed(&mut t, NETINFO, 900);
         traffic(&mut t, 1, 1000);
         let burst = "TETMON_begin FUNC:BURST RX:0 TETMON_end";
@@ -1871,6 +1947,7 @@ mod tests {
     #[test]
     fn another_cell_ends_the_calls_and_drops_the_history() {
         let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
         feed(&mut t, NETINFO, 900);
         feed(&mut t, SETUP, 1000);
         console(&mut t, &allocation(9001, 5, 2), 1050);
@@ -1882,5 +1959,115 @@ mod tests {
         assert_eq!(out[1].kind, "tetra.cell");
         assert!(timeline(&t).is_empty());
         assert!(t.candidates().is_empty());
+    }
+
+    #[test]
+    fn an_allocation_to_a_call_that_is_not_known_frees_the_slot() {
+        let mut t = Tracker::new(true);
+        t.set_tuned(Some(TUNED));
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, &allocation(9001, 5, 2), 1100);
+        traffic(&mut t, 2, 1200);
+        // The set-up of the call that gets the slot next is missed.
+        console(&mut t, &allocation(9002, 6, 2), 5000);
+        assert!(t.candidate(5).expect("call").slots.is_empty());
+        assert!(timeline(&t).last().expect("segment").get("call").is_none());
+        // Its voice starts it, and the repeated allocation puts it there.
+        t.voice(6, 5100, UNIX + 5100);
+        console(&mut t, &allocation(9002, 6, 2), 5200);
+        assert_eq!(t.candidate(6).expect("call").slots, [2]);
+    }
+
+    #[test]
+    fn slots_are_those_of_the_tuned_carrier_not_of_the_main_one() {
+        // Tuned 25 kHz above the main carrier, with a small offset of the receiver.
+        const TRAFFIC: u64 = 392_037_500;
+        for (tuned, expected) in [
+            (Some(TRAFFIC + 2_000), vec![3]),
+            (Some(TUNED), vec![2]),
+            (None, Vec::new()),
+        ] {
+            let mut t = Tracker::new(true);
+            t.set_tuned(tuned);
+            feed(&mut t, NETINFO, 900);
+            feed(&mut t, SETUP, 1000);
+            // First on the main carrier, then on the traffic carrier.
+            console(&mut t, &allocation(9001, 5, 2), 1100);
+            let first = t.candidates()[0].slots.clone();
+            console(
+                &mut t,
+                &allocation(9001, 5, 3).replace("392012500", "392037500"),
+                1200,
+            );
+            let last = t.candidates()[0].slots.clone();
+            match tuned {
+                Some(TUNED) => assert_eq!((first, last), (expected, Vec::new())),
+                _ => assert_eq!(last, expected),
+            }
+        }
+    }
+
+    /// Main carriers of the cell and of a neighbour, and a traffic carrier of the cell.
+    const NEIGHBOUR_HZ: u64 = 392_062_500;
+    const TRAFFIC_HZ: u64 = 392_037_500;
+
+    fn allocation_on(hz: u64, dst: u32, usage: u32, slot: u8) -> String {
+        allocation(dst, usage, slot).replace("392012500", &hz.to_string())
+    }
+
+    /// A call on slot 2 of the carrier `from`, in a tracker that was started on `start`.
+    fn on_a_call(start: Option<u64>, from: u64) -> Tracker {
+        let mut t = Tracker::new(true);
+        t.set_tuned(start);
+        assert!(t.retune(from, 800).is_none());
+        feed(&mut t, NETINFO, 900);
+        feed(&mut t, SETUP, 1000);
+        console(&mut t, &allocation_on(from, 9001, 5, 2), 1100);
+        traffic(&mut t, 2, 1200);
+        assert_eq!(t.candidates()[0].slots, [2]);
+        assert!(timeline(&t).iter().any(|s| s["dst"] == 9001));
+        t
+    }
+
+    #[test]
+    fn a_retune_drops_the_old_carrier_and_attributes_the_new_one_at_once() {
+        let neighbour = NETINFO
+            .replace("LA:1", "LA:2")
+            .replace("DLF:392012500", "DLF:392062500");
+        for (from, to, netinfo) in [
+            // Main carrier to a neighbour's, to a traffic carrier of the cell, and back.
+            (TUNED, NEIGHBOUR_HZ, Some(neighbour.as_str())),
+            (TUNED, TRAFFIC_HZ, None),
+            (TRAFFIC_HZ, TUNED, None),
+        ] {
+            let mut t = on_a_call(Some(from), from);
+            let out = t.retune(to, 2000).expect("another carrier");
+            assert_eq!(out[0].kind, "tetra.call.end");
+            assert_eq!(out[0].data["reason"], "lost");
+            assert!(timeline(&t).is_empty());
+            assert!(t.candidates().is_empty());
+            assert_eq!(status(&t)["slots"], json!([]));
+            assert_eq!(status(&t)["channels"], json!([]));
+            if let Some(netinfo) = netinfo {
+                feed(&mut t, netinfo, 2100);
+            }
+            // The cell changing does not forget what the host said.
+            feed(&mut t, &SETUP.replace("CID:77", "CID:90"), 2200);
+            console(&mut t, &allocation_on(from, 9001, 5, 3), 2300);
+            assert!(t.candidates()[0].slots.is_empty(), "the old carrier's");
+            console(&mut t, &allocation_on(to, 9001, 5, 4), 2400);
+            assert_eq!(t.candidates()[0].slots, [4]);
+        }
+    }
+
+    #[test]
+    fn a_start_without_a_frequency_learns_it_from_the_host_and_fine_tuning_keeps_all() {
+        let mut t = on_a_call(None, TUNED);
+        assert!(t.retune(TUNED + 2_000, 2000).is_none());
+        assert_eq!(t.candidates()[0].slots, [2]);
+        // Small steps add up to another carrier.
+        assert!(t.retune(TUNED + 12_000, 2100).is_none());
+        assert!(t.retune(TUNED + 13_000, 2200).is_some());
     }
 }

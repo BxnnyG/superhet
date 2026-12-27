@@ -24,6 +24,7 @@ use serde_json::Value;
 use superhet_bus::tap::{ClaimAcquire, TapFormat, TapKind, TapOpen};
 use superhet_plugin_protocol::ctl::{InstanceInfo, InstanceState, MediaInfo, audio_vfo_of};
 use superhet_plugin_protocol::event::{HostEvent, Line, MAX_EVENT_LINE};
+use superhet_plugin_protocol::framed::TUNED_COMMAND;
 use superhet_plugin_protocol::manifest::{
     InputKind, PluginType, RuntimeKind, SampleFormat, Transport,
 };
@@ -131,11 +132,28 @@ pub struct InputHealth {
     pub status: watch::Sender<Option<String>>,
 }
 
+/// One chunk of input.
+pub struct Chunk {
+    /// Frequency of the VFO it was taken from; `None` when the daemon does not say.
+    pub tuned_hz: Option<u64>,
+    /// The sample bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl From<Vec<u8>> for Chunk {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            tuned_hz: None,
+            bytes,
+        }
+    }
+}
+
 /// A live input: chunks of sample bytes for `stdin`. Dropping the guard releases the tap and the
 /// claim.
 pub struct Attachment {
     /// Sample bytes in order.
-    pub chunks: mpsc::Receiver<Vec<u8>>,
+    pub chunks: mpsc::Receiver<Chunk>,
     /// Keeps the tap (and claim) alive.
     pub guard: Box<dyn Send>,
     /// Moves the centre frequency of an exclusive claim (the new value is applied at once and
@@ -669,6 +687,12 @@ impl Supervisor {
         if !message.is_object() {
             return Err(StartError::Invalid("message must be a JSON object".into()));
         }
+        // The host's own word to the plugin about its receiver.
+        if message.get("cmd").and_then(Value::as_str) == Some(TUNED_COMMAND) {
+            return Err(StartError::Invalid(
+                "cmd \"tuned\" is sent by the host only".into(),
+            ));
+        }
         let payload =
             serde_json::to_vec(message).map_err(|err| StartError::Invalid(err.to_string()))?;
         if payload.len() > MAX_CONTROL {
@@ -1128,7 +1152,7 @@ async fn feed_stdin(
     live: Arc<InputLive>,
     format: TapFormat,
 ) {
-    while let Some(chunk) = attachment.chunks.recv().await {
+    while let Some(Chunk { bytes: chunk, .. }) = attachment.chunks.recv().await {
         live.record(format, &chunk);
         if stdin.write_all(&chunk).await.is_err() {
             break;

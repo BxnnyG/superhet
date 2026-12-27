@@ -30,6 +30,18 @@
         "preferred": { "$ref": "#/$defs/ssis" }
       },
       "required": ["mode"],
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "const": "slot" } }, "required": ["mode"] },
+          "then": { "required": ["slot"] },
+          "else": { "properties": { "slot": false } }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "ssi" } }, "required": ["mode"] },
+          "then": { "required": ["ssi"] },
+          "else": { "properties": { "ssi": false } }
+        }
+      ],
       "additionalProperties": false
     }
   },

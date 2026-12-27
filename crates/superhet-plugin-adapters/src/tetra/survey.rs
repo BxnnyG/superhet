@@ -178,6 +178,12 @@ impl Survey {
         false
     }
 
+    /// The receiver is on another carrier: what was read from the old one goes.
+    pub fn retuned(&mut self) {
+        self.reset_slots();
+        self.channels.clear();
+    }
+
     /// The confirmed use of each timeslot and when it was last read.
     #[must_use]
     pub fn slot_uses(&self) -> [Option<(SlotUse, Stamp)>; 4] {

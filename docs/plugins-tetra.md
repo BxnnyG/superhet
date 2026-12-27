@@ -102,7 +102,16 @@ mobility PDU.
   last read, and the gap stays a gap. A talker change starts a new segment; details learnt later
   about the same call are filled into the running one.
 - A call is in a slot only when the cell **allocated** it that slot on this carrier (a channel
-  allocation naming the call's usage marker or called party). `tetra-rx` does not report the usage
+  allocation naming the call's usage marker or called party). "This carrier" is where the receiver
+  is, within 12.5 kHz; it may be the main carrier or a traffic carrier. The plugin host says where
+  that is, also after every retune of the VFO (`tuned`, `docs/plugin-contract.md`). An allocation
+  of a slot takes it away from every other call.
+- **Retuning** by half a carrier spacing or more (counted from where the history began): the calls
+  end (`lost`), timeline, slot readings and allocations are dropped, and reports of `tetra-rx` are
+  ignored for 500 ms while it works off the old samples. No restart is needed; calls on the new
+  carrier are attributed from their first allocation. With a device daemon that does not report the
+  frequency, the start `freq_hz` applies until the cell changes, after which no call is put into a
+  slot. `tetra-rx` does not report the usage
   marker per timeslot, so a call whose allocation was not received (late entry) is in no segment:
   the slot shows `traffic` without a call.
 - The timeline is dropped when the cell changes. Calls still open then end with reason `lost`.
@@ -117,12 +126,19 @@ heard at a time**; voice of other calls is never handed to it. The selection:
 
 | `mode` | Hears |
 |---|---|
-| `auto` (default) | the current call until it ends, then for 3 s only a follow-up call to the same group or subscriber (hang time), then the next clear call with voice: preferred SSIs first (in list order), then by call priority, then the one that was there first |
+| `auto` (default) | the current call until it ends, then for 3 s only a follow-up call to the same group or subscriber, or the answer of an individual call (hang time), then the next clear call with voice: preferred SSIs first (in list order), then by call priority, then the one that was there first |
 | `slot` with `slot: 1..4` | the call allocated that timeslot; calls with an unknown slot are not guessed |
 | `ssi` with `ssi` | calls that group or subscriber takes part in (as called party, caller or talker) |
 
 `blocked` (never heard) and `preferred` (go first) are lists of up to 64 SSIs and apply in every
-mode. Nothing interrupts a current call, not even a higher priority. Encrypted calls are withheld
+mode. A call whose parties are not known (the set-up was missed: late entry) cannot be matched
+against `blocked`: it is heard until signalling names them, and dropped then if one is blocked.
+Nothing interrupts a current call, not even a higher priority or a new selection that still allows
+it.
+
+The codec is not restarted between calls. The speech decoder therefore starts a new call with the
+state left by the previous one, and with a buffering codec build the tail of the previous call may
+come first. How audible the first frames are was **not measured**: there is no codec in the tests. Encrypted calls are withheld
 (with `mute_encrypted`, the default) and do not take part in the choice.
 
 The end of a call can be missed on the air. A call that sent no voice for 3 s (`auto`) or 1 s
@@ -137,7 +153,8 @@ records the message including its SSIs). The body is the complete selection; omi
 
 Receiver, cell, calls and timeline are untouched, unlike `reconfigure`, which restarts the process.
 The change is not stored: after a restart the config key `voice` (the same shape without `cmd`)
-applies again. An invalid message is logged by the plugin and changes nothing; read `audio` back.
+applies again. An invalid message is logged by the plugin and changes nothing; read `audio` back. An invalid
+config key `voice` is logged and `auto` applies.
 
 `audio` has `mode`, `selected_slot` / `selected_ssi`, `blocked`, `preferred`, then either `call` (the
 heard one) and its `slot` when known, or `silent`: `disabled`, `no-codec`, `no-call`, `no-voice` (a

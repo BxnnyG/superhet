@@ -175,6 +175,12 @@ pub struct HostHello {
     pub config: Value,
 }
 
+/// Capability in [`PluginHello`]: the plugin wants a `control` message
+/// `{"cmd": "tuned", "freq_hz": N}` whenever the VFO its input comes from is on a new frequency.
+pub const CAPABILITY_TUNED: &str = "tuned";
+/// The `cmd` of that message; only the host sends it.
+pub const TUNED_COMMAND: &str = "tuned";
+
 /// Plugin handshake (`hello` plugin to host).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
