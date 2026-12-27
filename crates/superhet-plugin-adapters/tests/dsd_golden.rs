@@ -2,8 +2,9 @@
 //! (`tests/dsd/transcripts/*.log`) must give exactly the events in the matching `*.expected.json`,
 //! and every event must satisfy the events schema of `plugins/dsd`.
 //!
-//! The transcripts are written by hand in the style of dsd-fme's log, not captured from a real
-//! receiver (dsd-fme cannot be part of this repository, `docs/plugins-dsd.md`). Regenerate the
+//! `dmr-simplex` and `dmr-repeater` are captured from a real dsd-fme that was fed with
+//! `scripts/gen-dmr-iq.py` (dsd-fme itself cannot be part of this repository,
+//! `docs/plugins-dsd.md`); the others are written by hand after its sources. Regenerate the
 //! expected files after an intended change with `UPDATE_GOLDEN=1 cargo test -p
 //! superhet-plugin-adapters --test dsd_golden` and read the diff.
 
@@ -74,6 +75,16 @@ fn check(name: &str, fixed: Option<Protocol>) {
 #[test]
 fn dmr_two_slots_with_a_group_and_a_private_call() {
     check("dmr-two-slots", Some(Protocol::Dmr));
+}
+
+#[test]
+fn a_simplex_channel_as_the_real_tool_reports_it() {
+    check("dmr-simplex", Some(Protocol::Dmr));
+}
+
+#[test]
+fn a_repeater_with_calls_in_both_slots_as_the_real_tool_reports_it() {
+    check("dmr-repeater", None);
 }
 
 #[test]

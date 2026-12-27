@@ -5,15 +5,17 @@
 //! matching one fixed layout, so small differences between releases do not break it:
 //!
 //! ```text
-//! Sync: +DMR  BS VOICE        | Color Code=01 | VC1
-//!  Slot 1 TGT=91 SRC=3101234 FLCO=0x00 FID=0x00 SVC=0x00 Group Voice
+//! Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+//!  SLOT 1 TGT=9001 SRC=1200001 Group Call
+//! Sync: +DMR  [slot1]  slot2  | Color Code=01 | TLC
+//!  SLOT 1 TGT=9001 SRC=1200001 Group Call
 //! Sync: +NXDN96 ... RAN=01
 //!  NXDN VCALL Group Source: 20017 Target: 100 RAN: 1
 //!  Slot 1 TLC
 //! ```
 //!
-//! Everything else (data bursts, other protocols, banners) is ignored. The layouts the tests use
-//! are transcripts written by hand in this style, not captures of a particular release; see
+//! Everything else (data bursts, other protocols, banners) is ignored. The DMR layout is taken
+//! from logs of a real `dsd-fme`; NXDN and dPMR are still written by hand after its sources, see
 //! `docs/plugins-dsd.md`, "Not verified".
 
 use serde_json::Value;
@@ -44,6 +46,11 @@ pub struct Sync {
     pub protocol: Protocol,
     /// The burst carries voice (as opposed to data or control).
     pub voice: bool,
+    /// The burst is a terminator: the transmission in this slot is over. The link control line
+    /// that follows repeats who it was.
+    pub terminator: bool,
+    /// DMR time slot of the burst, when the line marks one (`[SLOT1]`).
+    pub slot: Option<u8>,
     /// DMR / dPMR colour code.
     pub cc: Option<u8>,
     /// NXDN radio access number.
@@ -124,13 +131,29 @@ pub fn parse_line(raw: &str) -> Option<Line> {
 
 fn parse_sync(lower: &str) -> Option<Sync> {
     let protocol = protocol_of(lower)?;
-    let voice = lower.contains("voice") && !lower.contains("data");
+    let voice = !lower.contains("data")
+        && !lower.contains(" err")
+        && (lower.contains("voice") || lower.split('|').any(is_voice_burst));
     Some(Sync {
         protocol,
         voice,
+        terminator: protocol == Protocol::Dmr && word_at(lower, "tlc").is_some(),
+        slot: ["[slot1]", "[slot2]"]
+            .iter()
+            .zip(1..)
+            .find_map(|(mark, slot)| lower.contains(mark).then_some(slot)),
         cc: small(lower, &["color code", "colour code", "cc"], 15),
         ran: small(lower, &["ran"], 63),
     })
+}
+
+/// The burst column of a DMR voice burst: `VC1` to `VC6`, with `*` when it had the voice sync, or
+/// `VC*` on a simplex channel.
+fn is_voice_burst(column: &str) -> bool {
+    column
+        .trim()
+        .strip_prefix("vc")
+        .is_some_and(|rest| matches!(rest.as_bytes(), [b'1'..=b'6' | b'*'] | [b'1'..=b'6', b'*']))
 }
 
 /// The protocol a line talks about, from the first protocol name in it.
@@ -253,9 +276,10 @@ fn encryption(line: &str, lower: &str) -> (Option<bool>, Option<String>) {
                 .or_else(|| token.strip_prefix("0X"));
             let clear = match digits {
                 Some(hex) => u32::from_str_radix(hex, 16).is_ok_and(|v| v == 0x00 || v == 0x80),
+                // `dsd-fme` prints the identifier as two bare hex digits.
                 None => matches!(
                     token.to_ascii_lowercase().as_str(),
-                    "none" | "clear" | "off"
+                    "none" | "clear" | "off" | "00" | "80"
                 ),
             };
             encrypted = Some(!clear);
@@ -331,7 +355,8 @@ fn hex(lower: &str, keys: &[&str]) -> Option<u32> {
 pub fn describe(line: &Line) -> Value {
     match line {
         Line::Sync(s) => serde_json::json!({
-            "line": "sync", "protocol": s.protocol.name(), "voice": s.voice, "cc": s.cc, "ran": s.ran,
+            "line": "sync", "protocol": s.protocol.name(), "voice": s.voice,
+            "terminator": s.terminator, "slot": s.slot, "cc": s.cc, "ran": s.ran,
         }),
         Line::Call(c) => serde_json::json!({
             "line": "call", "protocol": c.protocol.map(Protocol::name), "slot": c.slot,
@@ -369,6 +394,8 @@ mod tests {
             Some(Line::Sync(Sync {
                 protocol: Protocol::Dmr,
                 voice: true,
+                terminator: false,
+                slot: None,
                 cc: Some(5),
                 ran: None
             }))
@@ -380,6 +407,48 @@ mod tests {
         };
         assert!(!data.voice);
         assert_eq!(data.protocol, Protocol::Dmr);
+    }
+
+    #[test]
+    fn the_real_dmr_sync_lines_name_burst_and_slot() {
+        let sync = |line: &str| match parse_line(line) {
+            Some(Line::Sync(s)) => (s.voice, s.terminator, s.slot, s.cc),
+            other => panic!("{line:?} -> {other:?}"),
+        };
+        let cases = [
+            (
+                "+DMR  [SLOT1]  slot2  | Color Code=01 | VC1*",
+                (true, false, Some(1), Some(1)),
+            ),
+            (
+                "+DMR   slot1  [SLOT2] | Color Code=12 | VC6 ",
+                (true, false, Some(2), Some(12)),
+            ),
+            (
+                "+DMR MS/DM MODE/MONO | Color Code=01 | VC* ",
+                (true, false, None, Some(1)),
+            ),
+            (
+                "+DMR MS/DM MODE/MONO | Color Code=XX | VLC  ",
+                (false, false, None, None),
+            ),
+            (
+                "+DMR   slot1  [slot2] | Color Code=01 | TLC  ",
+                (false, true, Some(2), Some(1)),
+            ),
+            (
+                "+DMR  [slot1]  slot2  | Color Code=01 | IDLE ",
+                (false, false, Some(1), Some(1)),
+            ),
+            (
+                " DMR                  | VOICE CACH/EMB ERR",
+                (false, false, None, None),
+            ),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(sync(&format!("12:00:00 Sync: {line}")), expected, "{line}");
+        }
+        assert_eq!(parse_line("Sync: no sync"), None);
     }
 
     #[test]
