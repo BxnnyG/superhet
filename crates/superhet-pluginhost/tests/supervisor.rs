@@ -486,7 +486,7 @@ impl Inputs for FakeInputs {
         self.requests.lock().expect("lock").push(request.clone());
         let (tx, rx) = mpsc::channel(16);
         for chunk in &self.chunks {
-            tx.try_send(chunk.clone()).expect("queue");
+            tx.try_send(chunk.clone().into()).expect("queue");
         }
         let _ = health.status.send(Some("daemon says hello".into()));
         // The sender stays alive in the guard: the input stays open until the guard is dropped.

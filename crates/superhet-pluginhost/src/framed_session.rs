@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::supervisor::Chunk;
 use serde_json::Value;
 use superhet_plugin_protocol::PROTOCOL_VERSION;
 use superhet_plugin_protocol::ctl::audio_vfo_of;
@@ -26,6 +27,7 @@ use superhet_plugin_protocol::framed::{
     self, Frame, FrameDecoder, FrameKind, HostHello, MAX_MEDIA, MAX_MEDIA_KEYS, MAX_STATUS,
     MediaHeader, PluginHello, SamplesHeader, TuneRequest,
 };
+use superhet_plugin_protocol::framed::{CAPABILITY_TUNED, TUNED_COMMAND};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -162,9 +164,15 @@ async fn serve(listener: UnixListener, session: Session) -> Result<(), String> {
     let _clear = ClearLive(Arc::clone(&shared));
     let epoch = Arc::new(AtomicU32::new(0));
 
+    let tuned = reply
+        .capabilities
+        .iter()
+        .any(|c| c == CAPABILITY_TUNED)
+        .then(Tuned::default);
     let writer = tokio::spawn(write_loop(
         write,
         chunks,
+        tuned,
         control_rx,
         Arc::clone(&shared),
         Arc::clone(&epoch),
@@ -408,7 +416,11 @@ impl Incoming {
 }
 
 /// Resolves with the next chunk; never completes once the queue is gone or absent.
-async fn next_chunk(chunks: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Vec<u8> {
+/// What a plugin with the capability `tuned` was last told.
+#[derive(Default)]
+struct Tuned(Option<u64>);
+
+async fn next_chunk(chunks: &mut Option<mpsc::Receiver<Chunk>>) -> Chunk {
     if let Some(rx) = chunks.as_mut() {
         if let Some(chunk) = rx.recv().await {
             return chunk;
@@ -420,7 +432,8 @@ async fn next_chunk(chunks: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Vec<u8> {
 
 async fn write_loop(
     mut write: OwnedWriteHalf,
-    mut chunks: Option<mpsc::Receiver<Vec<u8>>>,
+    mut chunks: Option<mpsc::Receiver<Chunk>>,
+    mut tuned: Option<Tuned>,
     mut control: mpsc::Receiver<Vec<u8>>,
     shared: Arc<Shared>,
     epoch: Arc<AtomicU32>,
@@ -429,9 +442,25 @@ async fn write_loop(
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut seq: u64 = 0;
     let mut seen_dropped: u64 = 0;
+    let mut tuned_hz = shared.freq_hz();
     loop {
         let sent = tokio::select! {
             chunk = next_chunk(&mut chunks) => {
+                let mut notice = Ok(());
+                if let Some(hz) = chunk.tuned_hz {
+                    // The receiver was moved: count it, and tell a plugin that wants to know
+                    // before it gets the first samples from there.
+                    if tuned_hz.is_some_and(|before| before != hz) {
+                        epoch.fetch_add(1, Ordering::Relaxed);
+                    }
+                    tuned_hz = Some(hz);
+                    if let Some(told) = tuned.as_mut().filter(|t| t.0 != Some(hz)) {
+                        told.0 = Some(hz);
+                        let message = serde_json::json!({"cmd": TUNED_COMMAND, "freq_hz": hz});
+                        notice = send_json(&mut write, FrameKind::Control, &message).await;
+                    }
+                }
+                let chunk = chunk.bytes;
                 // Chunks the host had to drop show up as a jump in `seq`.
                 let dropped = shared.input_dropped.load(Ordering::Relaxed);
                 seq += dropped.saturating_sub(seen_dropped);
@@ -443,7 +472,10 @@ async fn write_loop(
                 };
                 seq += 1;
                 shared.record_input(&chunk);
-                send(&mut write, FrameKind::Samples, &header.encode(&chunk)).await
+                match notice {
+                    Ok(()) => send(&mut write, FrameKind::Samples, &header.encode(&chunk)).await,
+                    Err(reason) => Err(reason),
+                }
             }
             Some(message) = control.recv() => send(&mut write, FrameKind::Control, &message).await,
             _ = beat.tick() => send(&mut write, FrameKind::Heartbeat, &[]).await,

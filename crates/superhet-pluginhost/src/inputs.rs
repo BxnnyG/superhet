@@ -14,11 +14,11 @@ use async_nats::Client;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use superhet_bus::subjects;
-use superhet_bus::tap::{LEASE_REFRESH, VERSION};
+use superhet_bus::tap::{LEASE_REFRESH, TUNED_HEADER, VERSION};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::supervisor::{Attachment, InputHealth, InputRequest, Inputs};
+use crate::supervisor::{Attachment, Chunk, InputHealth, InputRequest, Inputs};
 
 /// Chunks buffered between the bus subscription and the plugin's `stdin` (up to ~16 MiB).
 const CHUNK_QUEUE: usize = 256;
@@ -94,7 +94,7 @@ impl Drop for Guard {
 async fn receive(
     client: Client,
     subject: String,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::Sender<Chunk>,
     dropped: Arc<AtomicU64>,
 ) {
     let mut subscription = match client.subscribe(subject).await {
@@ -105,7 +105,15 @@ async fn receive(
         }
     };
     while let Some(message) = subscription.next().await {
-        match tx.try_send(message.payload.to_vec()) {
+        let tuned_hz = message
+            .headers
+            .as_ref()
+            .and_then(|h| h.get(TUNED_HEADER))
+            .and_then(|v| v.as_str().parse().ok());
+        match tx.try_send(Chunk {
+            tuned_hz,
+            bytes: message.payload.to_vec(),
+        }) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
                 let n = dropped.fetch_add(1, Ordering::Relaxed) + 1;

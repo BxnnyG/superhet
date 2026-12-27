@@ -116,8 +116,11 @@ impl TapShared {
     }
 }
 
-/// Where encoded chunks go: `(tap id, bytes)`. Runs on the VFO thread and must not block.
-pub type TapSink = Box<dyn FnMut(&str, Vec<u8>) + Send>;
+/// Where encoded chunks go: `(tap id, VFO frequency, bytes)`; window taps have no frequency.
+/// Runs on the VFO thread and must not block.
+pub type TapSink = Box<dyn FnMut(&str, Option<u64>, Vec<u8>) + Send>;
+/// What a [`TapSink`] points at.
+pub type TapSinkFn = dyn FnMut(&str, Option<u64>, Vec<u8>);
 
 /// What the VFO thread needs to serve taps.
 pub struct TapOutput {

@@ -66,7 +66,10 @@ fn hear(iq: &[num_complex::Complex32]) -> Heard {
             scanner.position(),
             now,
             1_700_000_000_000 + now,
-            &mut |b| {
+            &mut |call, b| {
+                if call.withheld {
+                    return false;
+                }
                 blocks.push(b);
                 true
             },
@@ -809,7 +812,13 @@ fn a_minute_of_pure_noise_gives_nothing() {
         bursts.clear();
         scanner.process(&chunk, &mut bursts);
         candidates += bursts.len();
-        let output = receiver.process(&bursts, scanner.position(), i * 20, i * 20, &mut |_| true);
+        let output = receiver.process(
+            &bursts,
+            scanner.position(),
+            i * 20,
+            i * 20,
+            &mut |call, _| !call.withheld,
+        );
         syncs += usize::from(output.synced);
         assert!(output.emits.is_empty(), "{:?}", output.emits);
     }
