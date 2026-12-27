@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
 import type { AudioController, AudioSnapshot } from "../audio/controller";
+import { usePermissions } from "../auth/context";
+import { canModifyVfo } from "../auth/permissions";
+import type { DeviceState } from "../spectrum/api";
+import { tuneBlockReason } from "../vfo/tuneBlock";
 import {
   ptyName,
   rdsQualityLevel,
@@ -11,6 +15,7 @@ import { formatCtcss, type ToneState } from "../audio/tones";
 import { Badge, Button, EmptyState, Select, Toggle, cn } from "../ui";
 import type { Vfo, VfoPatch } from "../vfo/api";
 import { MODE_LABEL, vfoColor } from "../vfo/model";
+import { RdsDetails } from "../vfo/RdsDetails";
 import { SQUELCH_OPTIONS, copyDigits } from "../vfo/TonesPanel";
 import { formatMhz } from "./events";
 
@@ -21,6 +26,7 @@ interface Props {
   selectedId: number | null;
   audio: AudioController;
   audioSnap: AudioSnapshot;
+  deviceState?: DeviceState | null | undefined;
   onUpdate: Update;
 }
 
@@ -43,7 +49,7 @@ export const hasDecoder = (v: Vfo): boolean => hasRds(v) || v.mode === "nfm" || 
  * Live state of the decoders, one card per VFO that has any: RDS for WFM, CTCSS and DTMF for
  * NFM and AM. The selected VFO comes first and is outlined.
  */
-export function LiveCards({ vfos, selectedId, audio, audioSnap, onUpdate }: Props) {
+export function LiveCards({ vfos, selectedId, audio, audioSnap, deviceState, onUpdate }: Props) {
   const cards = vfos
     .filter(hasDecoder)
     .sort((a, b) => Number(b.id === selectedId) - Number(a.id === selectedId) || a.id - b.id);
@@ -64,7 +70,14 @@ export function LiveCards({ vfos, selectedId, audio, audioSnap, onUpdate }: Prop
     <div className="flex flex-col gap-2 px-3 py-3" aria-label="Live decoders" role="group">
       {cards.map((v) =>
         hasRds(v) ? (
-          <RdsCard key={v.id} vfo={v} rds={audioSnap.rds[v.id]} selected={v.id === selectedId} />
+          <RdsCard
+            key={v.id}
+            vfo={v}
+            rds={audioSnap.rds[v.id]}
+            selected={v.id === selectedId}
+            onUpdate={onUpdate}
+            deviceState={deviceState}
+          />
         ) : (
           <TonesCard
             key={v.id}
@@ -124,11 +137,16 @@ export function RdsCard({
   vfo,
   rds,
   selected,
+  onUpdate,
+  deviceState = null,
 }: {
   vfo: Vfo;
   rds: RdsState | undefined;
   selected: boolean;
+  onUpdate: Update;
+  deviceState?: DeviceState | null | undefined;
 }) {
+  const perms = usePermissions();
   const synced = rds?.synced === true;
   const hasData = rds !== undefined;
   const status = synced ? (
@@ -193,6 +211,22 @@ export function RdsCard({
               </Badge>
             )}
           </div>
+          <details className="text-xs">
+            <summary className="focus-ring cursor-pointer text-fg-muted">
+              All RDS information
+            </summary>
+            <div className="pt-2">
+              <RdsDetails
+                rds={rds}
+                freqHz={vfo.freqHz}
+                deemphasis={vfo.deemphasis}
+                onTune={
+                  canModifyVfo(perms, vfo) ? (freqHz) => onUpdate(vfo.id, { freqHz }) : undefined
+                }
+                blocked={(freqHz) => tuneBlockReason(perms, vfo, deviceState, freqHz)}
+              />
+            </div>
+          </details>
         </>
       ) : (
         <p className="text-xs text-fg-subtle">

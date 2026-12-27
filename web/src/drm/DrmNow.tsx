@@ -1,3 +1,4 @@
+import { Facts } from "../broadcast/Facts";
 import { Alert, Badge, cn } from "../ui";
 import {
   formatDb,
@@ -40,11 +41,21 @@ const STAGE_TONE: Record<StageState, "success" | "warn" | "danger" | "neutral"> 
   none: "neutral",
 };
 const STAGE_TITLE: Record<keyof DrmStages, string> = {
+  io: "Input from the receiver",
   time: "Time synchronisation",
   frame: "Frame synchronisation",
   fac: "Fast access channel: the mode and the service list",
   sdc: "Service description channel: labels and coding",
   msc: "Main service channel: the audio itself",
+};
+
+const STAGE_LABEL: Record<keyof DrmStages, string> = {
+  io: "IO",
+  time: "Time",
+  frame: "Frame",
+  fac: "FAC",
+  sdc: "SDC",
+  msc: "MSC",
 };
 
 /** The explanation shown while Dream is not installed (or too old to run headless). */
@@ -127,7 +138,9 @@ export function DrmNow({ status, stale, running }: Props) {
           </span>
         )}
         {time !== null && <span className="num text-xs text-fg-subtle">{time}</span>}
-        {locked && status.stages !== null && <Stages stages={status.stages} />}
+        {!stale && (locked || running) && status.stages !== null && (
+          <Stages stages={status.stages} />
+        )}
       </div>
       {playing !== null && (
         <div className="flex flex-col gap-0.5" data-testid="drm-station">
@@ -168,20 +181,65 @@ export function DrmNow({ status, stale, running }: Props) {
           ))}
         </ul>
       )}
+      {locked && <Details status={status} />}
     </div>
+  );
+}
+
+const unit = (v: number | null, u: string, digits = 2): string | null =>
+  v === null ? null : `${v.toFixed(digits)} ${u}`;
+
+/** Everything Dream reports about the transmission and the reception. */
+function Details({ status }: { status: DrmStatus }) {
+  const { signal: s, mode: m, ifLevelDb } = status;
+  return (
+    <details className="text-xs" data-testid="drm-details">
+      <summary className="focus-ring cursor-pointer text-fg-muted">Transmission details</summary>
+      <div className="grid gap-x-6 gap-y-2 pt-1 sm:grid-cols-2">
+        {s && (
+          <Facts
+            rows={[
+              ["SNR", unit(s.snrDb, "dB", 1)],
+              ["MER (MSC cells)", unit(s.merDb, "dB", 1)],
+              ["WMER (MSC)", unit(s.wmerDb, "dB", 1)],
+              ["Doppler", unit(s.dopplerHz, "Hz")],
+              ["Delay spread", unit(s.delayMs, "ms")],
+              ["IF level", unit(ifLevelDb, "dB", 1)],
+              ["DC carrier at", unit(s.dcFreqHz, "Hz", 0)],
+              ["Sample rate offset", unit(s.sampleOffsetHz, "Hz")],
+            ]}
+          />
+        )}
+        {m && (
+          <Facts
+            rows={[
+              ["Robustness mode", m.robustness],
+              ["Bandwidth", m.bandwidthKhz === null ? null : `${m.bandwidthKhz} kHz`],
+              ["MSC modulation", m.mscMode],
+              ["SDC modulation", m.sdcMode],
+              ["Interleaver", m.interleaver],
+              ["Protection A / B", `${m.protectionA} / ${m.protectionB}`],
+              ["Audio services", String(m.audioServices)],
+              ["Data services", String(m.dataServices)],
+              ["Multiplex time", status.timeUtc?.replace("T", " ")],
+            ]}
+          />
+        )}
+      </div>
+    </details>
   );
 }
 
 function Stages({ stages }: { stages: DrmStages }) {
   return (
-    <span className="flex gap-1" role="group" aria-label="Receiver stages">
-      {(["fac", "sdc", "msc"] as const).map((key) => (
+    <span className="flex flex-wrap gap-1" role="group" aria-label="Receiver stages">
+      {(["io", "time", "frame", "fac", "sdc", "msc"] as const).map((key) => (
         <Badge
           key={key}
           tone={STAGE_TONE[stages[key]]}
           title={`${STAGE_TITLE[key]}: ${stages[key]}`}
         >
-          {key.toUpperCase()}
+          {STAGE_LABEL[key]}
         </Badge>
       ))}
     </span>

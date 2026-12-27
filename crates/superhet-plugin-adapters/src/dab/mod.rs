@@ -69,6 +69,7 @@ pub fn run(program: &str, config: &Value, socket: &str, freq_hz: Option<u64>) ->
         channel,
         current_freq_hz: freq_hz.or(hello.freq_hz),
         service,
+        tii: config["tii"].as_bool().unwrap_or(true),
         timing: timing_from(config),
         program: program.to_owned(),
         loopback_shim: loopback_shim(&link),

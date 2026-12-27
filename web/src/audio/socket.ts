@@ -4,6 +4,7 @@
 import { checkSessionAfterClose, isSessionLost } from "../auth/session";
 import { decodeAudioFrame, type AudioFrame } from "./frame";
 import { parseRds, type RdsState } from "./rds";
+import { parseRdsDetail, type RdsDetail } from "./rdsDetail";
 import { parseTones, type TonesMessage } from "./tones";
 import { backoffDelay, type SocketStatus } from "../spectrum/socket";
 
@@ -15,6 +16,7 @@ export interface AudioSocketOptions {
   onFrame: (frame: AudioFrame) => void;
   /** Complete RDS state of a VFO (an empty state clears the display). */
   onRds?: (vfo: number, state: RdsState) => void;
+  onRdsDetail?: (vfo: number, detail: RdsDetail) => void;
   /** Tone state of a VFO (CTCSS, DTMF); an empty one clears the display. */
   onTones?: (msg: TonesMessage) => void;
   onStatus?: (status: SocketStatus) => void;
@@ -144,6 +146,11 @@ export class AudioSocket {
       const rds = parseRds(msg);
       if (rds) {
         this.opts.onRds?.(rds.vfo, rds.state);
+        return;
+      }
+      const extended = parseRdsDetail(msg);
+      if (extended) {
+        this.opts.onRdsDetail?.(extended.vfo, extended.detail);
         return;
       }
       const tones = parseTones(msg);

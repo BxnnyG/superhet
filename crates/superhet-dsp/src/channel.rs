@@ -38,7 +38,7 @@ use crate::demod::{
 };
 use crate::fir::{DecimFir, design_lowpass};
 use crate::nco::Nco;
-use crate::rds::{RdsDecoder, RdsInfo};
+use crate::rds::{RdsDecoder, RdsDetails, RdsInfo};
 use crate::resample::Resampler;
 use crate::tones::{ToneDetector, canonical_ctcss};
 use crate::wfm::StereoMpx;
@@ -772,6 +772,21 @@ impl Channel {
     #[must_use]
     pub fn rds_revision(&self) -> u64 {
         self.chain.wfm.as_ref().map_or(0, |w| w.rds.revision())
+    }
+
+    /// The RDS data beyond [`Self::rds_info`] (WFM only); built anew on every call.
+    #[must_use]
+    pub fn rds_details(&self) -> Option<RdsDetails> {
+        self.chain.wfm.as_ref().map(|w| w.rds.details())
+    }
+
+    /// Counter that increases whenever [`Self::rds_details`] changes, apart from statistics.
+    #[must_use]
+    pub fn rds_details_revision(&self) -> u64 {
+        self.chain
+            .wfm
+            .as_ref()
+            .map_or(0, |w| w.rds.details_revision())
     }
 
     /// Valid and invalid RDS blocks seen while in block sync since the last reset (the ratio is

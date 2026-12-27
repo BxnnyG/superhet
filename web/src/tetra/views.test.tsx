@@ -5,7 +5,7 @@ import type { DeviceState } from "../spectrum/api";
 import { vfo } from "../shell/fixtures";
 import { TetraDetails, sortRows, type TetraTuning, type TetraView } from "./TetraViews";
 import { ago, callFacts, loadLabel, parseCall, parseStatus } from "./model";
-import { tuneBlockReason } from "./tune";
+import { tuneBlockReason } from "../vfo/tuneBlock";
 
 const NOW = Date.now();
 

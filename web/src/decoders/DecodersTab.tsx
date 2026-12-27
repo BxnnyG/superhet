@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { DeviceState } from "../spectrum/api";
 import type { AudioController, AudioSnapshot } from "../audio/controller";
 import { usePermissions } from "../auth/context";
 import { DecoderPicker } from "../plugins/DecoderPicker";
@@ -17,6 +18,7 @@ interface Props {
   events: DecoderEventStore;
   plugins: PluginStore;
   device: string;
+  deviceState?: DeviceState | null;
   onUpdate: (id: number, patch: VfoPatch) => void;
   onTune: (target: AnnotationTarget) => void;
 }
@@ -34,6 +36,7 @@ export function DecodersTab({
   events,
   plugins,
   device,
+  deviceState,
   onUpdate,
   onTune,
 }: Props) {
@@ -57,6 +60,7 @@ export function DecodersTab({
           selectedId={selectedId}
           audio={audio}
           audioSnap={audioSnap}
+          deviceState={deviceState}
           onUpdate={onUpdate}
         />
       </div>
