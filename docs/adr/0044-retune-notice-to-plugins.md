@@ -1,4 +1,4 @@
-# 0042: Telling a plugin that its receiver was retuned
+# 0044: Telling a plugin that its receiver was retuned
 
 Status: accepted
 

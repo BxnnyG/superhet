@@ -238,7 +238,7 @@ Session (ADR-0016):
   (`ctl.claim.acquire` with the new centre, which the daemon applies for the holder), updates
   `InstanceInfo.freq_hz` and stores it, so a host restart brings the instance back on that frequency.
   Anything else is logged and ignored.
-- `tuned` (ADR-0042): a plugin whose hello lists the capability `tuned` gets `control`
+- `tuned` (ADR-0044): a plugin whose hello lists the capability `tuned` gets `control`
   `{"cmd":"tuned","freq_hz":N}` before the first samples from a VFO frequency (the first one
   included). Only the host sends it; the control API refuses that `cmd`.
 - `status` and `media` are cleared when the session ends.
