@@ -82,6 +82,9 @@ pub struct Tracker {
     /// The last sync line was of a protocol the instance is not set to: call lines that do not
     /// name their protocol belong to it.
     foreign: bool,
+    /// The last sync line was a terminator: the link control that follows it belongs to the
+    /// call that just ended and must not start it again.
+    terminated: bool,
     active: Vec<Call>,
     calls: u64,
     last: Option<Value>,
@@ -99,6 +102,7 @@ impl Tracker {
             sync: None,
             voice_seen: None,
             foreign: false,
+            terminated: false,
             active: Vec::new(),
             calls: 0,
             last: None,
@@ -110,32 +114,38 @@ impl Tracker {
     /// Feed one parsed line. `now` is monotonic ms, `unix_ms` the wall clock.
     pub fn line(&mut self, line: Line, now: u64, unix_ms: u64) -> Vec<Emit> {
         match line {
-            Line::Sync(sync) => {
-                self.sync(sync, now);
-                Vec::new()
-            }
+            Line::Sync(sync) => self.sync(sync, now),
             Line::Call(info) => self.call_info(info, now, unix_ms),
             Line::End { slot } => self.terminator(slot, now),
         }
     }
 
-    fn sync(&mut self, sync: Sync, now: u64) {
+    fn sync(&mut self, sync: Sync, now: u64) -> Vec<Emit> {
         // A protocol the instance is not set to is not followed.
         self.foreign = self.fixed.is_some_and(|p| p != sync.protocol);
+        self.terminated = false;
         if self.foreign {
-            return;
+            return Vec::new();
         }
         self.sync = Some(sync);
+        if sync.terminator {
+            self.terminated = true;
+            return self.terminator(sync.slot, now);
+        }
         if sync.voice {
             self.voice_seen = Some(now);
             for call in &mut self.active {
-                call.last_activity = now;
+                // A repeater carries two calls; a burst speaks for its own slot only.
+                if sync.slot.is_none() || call.slot.is_none() || call.slot == sync.slot {
+                    call.last_activity = now;
+                }
             }
         }
+        Vec::new()
     }
 
     fn call_info(&mut self, info: CallInfo, now: u64, unix_ms: u64) -> Vec<Emit> {
-        if info.protocol.is_none() && self.foreign {
+        if (info.protocol.is_none() && self.foreign) || self.terminated {
             return Vec::new();
         }
         let protocol = info

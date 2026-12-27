@@ -6,6 +6,9 @@
 //! transcripts of `tests/dsd/transcripts` and writes a sine as "decoded voice". What is covered:
 //! calls announced, played and closed; encrypted calls withheld; the tool's command line; a dying
 //! tool; and the state without any tool installed (`tool.state = "missing"`, the plugin stays up).
+//!
+//! `the_real_tool_*` run your own `dsd-fme` on a synthetic DMR signal and are skipped unless
+//! `SUPERHET_TEST_DSD_FME` names it (needs `python3` with numpy, `scripts/gen-dmr-iq.py`).
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -206,6 +209,8 @@ enum Tool<'a> {
     OnPath(&'a str, &'a [(&'a str, &'a str)]),
     /// The stand-in somewhere else, named by `SUPERHET_DSD_FME_PATH` only.
     ByVariable(&'a str),
+    /// A real `dsd-fme`, fed with these samples (48 kHz s16le) in real time.
+    Real(&'a Path, Vec<u8>),
     /// Not installed anywhere; `Some` sets a (wrong) `SUPERHET_DSD_FME_PATH`.
     Missing(Option<&'a str>),
 }
@@ -231,6 +236,7 @@ fn start(tool: Tool, config: &str) -> Rig {
         .map(|d| d.display().to_string())
         .collect::<Vec<_>>()
         .join(":");
+    let mut signal: Option<Vec<u8>> = None;
     let mut command = Command::new(env!("CARGO_BIN_EXE_superhet-plugin-adapter"));
     // The host starts plugins in their directory; a temp directory without `bin/dsd-fme` here.
     command.arg("dsd").env_clear().current_dir(&dir);
@@ -255,6 +261,11 @@ fn start(tool: Tool, config: &str) -> Rig {
                 fixtures().join("transcripts").join(transcript),
             );
             command.env("SUPERHET_DSD_FME_PATH", elsewhere.join("my-dsd"));
+            clean_path
+        }
+        Tool::Real(path, samples) => {
+            signal = Some(samples);
+            command.env("SUPERHET_DSD_FME_PATH", path);
             clean_path
         }
         Tool::Missing(variable) => {
@@ -307,7 +318,9 @@ fn start(tool: Tool, config: &str) -> Rig {
         let mut writer = host.stream.try_clone().expect("clone");
         let feeding = Arc::clone(&feeding);
         std::thread::spawn(move || {
-            let chunk = vec![0u8; 1920];
+            let silence = [0u8; 1920];
+            let live = signal.is_some();
+            let mut signal = signal.iter().flat_map(|s| s.as_chunks::<1920>().0);
             let mut seq = 0u64;
             while feeding.load(Ordering::SeqCst) {
                 let header = SamplesHeader {
@@ -315,13 +328,20 @@ fn start(tool: Tool, config: &str) -> Rig {
                     timestamp_ns: 0,
                     tuning_epoch: 0,
                 };
-                let wire =
-                    framed::encode(FrameKind::Samples, &header.encode(&chunk)).expect("encode");
+                let wire = framed::encode(
+                    FrameKind::Samples,
+                    &header.encode(signal.next().unwrap_or(&silence)),
+                )
+                .expect("encode");
                 if writer.write_all(&wire).is_err() {
                     return;
                 }
                 seq += 1;
-                std::thread::sleep(Duration::from_millis(if seq < 80 { 5 } else { 20 }));
+                std::thread::sleep(Duration::from_millis(if seq < 80 && !live {
+                    5
+                } else {
+                    20
+                }));
             }
         });
     }
@@ -331,6 +351,42 @@ fn start(tool: Tool, config: &str) -> Rig {
         dir,
         feeding,
     }
+}
+
+/// The user's own `dsd-fme` and a synthetic signal, when `SUPERHET_TEST_DSD_FME` asks for it.
+fn real_tool(kind: &str) -> Option<(PathBuf, Vec<u8>)> {
+    let tool = PathBuf::from(std::env::var_os("SUPERHET_TEST_DSD_FME")?);
+    let out = std::env::temp_dir().join(format!("superhet-dmr-{kind}-{}", std::process::id()));
+    let done = Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gen-dmr-iq.py"))
+        .arg(kind)
+        .arg(&out)
+        .status()
+        .expect("python3");
+    assert!(done.success(), "gen-dmr-iq.py");
+    let samples = std::fs::read(&out).expect("samples");
+    let _ = std::fs::remove_file(&out);
+    Some((tool, samples))
+}
+
+/// What identifies each finished call, plus how much voice it had.
+fn finished(frames: &[Frame]) -> Vec<(u64, u64, u64, bool, String, u64)> {
+    events(frames)
+        .iter()
+        .filter(|e| e["type"] == "dsd.call.end")
+        .map(|e| {
+            let d = &e["data"];
+            let n = |key: &str| d[key].as_u64().unwrap_or_default();
+            (
+                n("slot"),
+                n("src"),
+                n("dst"),
+                d["encrypted"] == true,
+                d["reason"].as_str().unwrap_or_default().to_owned(),
+                n("duration_ms"),
+            )
+        })
+        .collect()
 }
 
 fn ended(frames: &[Frame], n: usize) -> bool {
@@ -429,6 +485,55 @@ fn dmr_calls_on_both_slots_are_announced_played_and_closed() {
     );
     let _ = std::fs::remove_file(&args);
     assert!(rig.stop().success());
+}
+
+#[test]
+fn the_real_tool_decodes_a_simplex_channel() {
+    let Some((tool, samples)) = real_tool("simplex") else {
+        return;
+    };
+    let mut rig = start(Tool::Real(&tool, samples), r#"{"protocol": "dmr"}"#);
+    rig.host.wait_for("both calls", 20, |f| ended(f, 2));
+    let calls = finished(&rig.host.frames);
+    let who: Vec<_> = calls
+        .iter()
+        .map(|c| (c.0, c.1, c.2, c.3, c.4.as_str()))
+        .collect();
+    assert_eq!(
+        who,
+        [
+            (1, 1_234_567, 9, false, "eos"),
+            (1, 1_234_567, 7_654_321, false, "eos")
+        ]
+    );
+    // 6 and 4 superframes of 360 ms, two headers and the terminator.
+    for (call, expected) in calls.iter().zip([2_300, 1_600]) {
+        assert!(call.5.abs_diff(expected) < 350, "{call:?}");
+    }
+    assert!(audio_rms(&rig.host.frames) > 0.01, "the voice is heard");
+    assert_events_match_the_manifest(&rig.host.frames);
+}
+
+#[test]
+fn the_real_tool_follows_both_slots_of_a_repeater() {
+    let Some((tool, samples)) = real_tool("repeater") else {
+        return;
+    };
+    let mut rig = start(Tool::Real(&tool, samples), r#"{"protocol": "dmr"}"#);
+    rig.host.wait_for("all calls", 20, |f| ended(f, 3));
+    let calls: Vec<_> = finished(&rig.host.frames)
+        .into_iter()
+        .map(|c| (c.0, c.1, c.2, c.3, c.4))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (1, 1_200_001, 9001, false, "eos".to_owned()),
+            (2, 1_200_002, 9002, false, "eos".to_owned()),
+            (1, 1_200_003, 9001, true, "eos".to_owned()),
+        ]
+    );
+    assert_events_match_the_manifest(&rig.host.frames);
 }
 
 #[test]

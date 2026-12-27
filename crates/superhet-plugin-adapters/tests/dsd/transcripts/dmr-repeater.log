@@ -1,0 +1,264 @@
+# Captured from dsd-fme (audio_work, 44422a1), a repeater with calls in both slots, the last one encrypted.
+# Input: scripts/gen-dmr-iq.py repeater. Colours removed, times replaced.
+12:00:00 Sync: +DMR  [slot1]  slot2  | CACH/Burst FEC ERR
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | VLC
+ SLOT 1 TGT=9001 SRC=1200001 Group Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | VLC
+ SLOT 1 TGT=9001 SRC=1200001 Group Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200001 Group Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200001 Group Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200001 Group Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | VLC
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | VLC
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync:  DMR  [SLOT1]  slot2  | Frame Sync Err: 7
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync:  DMR  [SLOT1]  slot2  | Frame Sync Err: 7
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync:  DMR  [SLOT1]  slot2  | Frame Sync Err: 7
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync:  DMR  [SLOT1]  slot2  | Frame Sync Err: 7
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync:  DMR  [SLOT1]  slot2  | Frame Sync Err: 7
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync:  DMR  [SLOT1]  slot2  | Frame Sync Err: 7
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | TLC
+ SLOT 1 TGT=9001 SRC=1200001 Group Call
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1*
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC2
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC3
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC4
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC5
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC6
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC2
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC3
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC4
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC5
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC6
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=07 | VC1
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC2
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC3
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC4
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC5
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC6
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC1
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC2
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC3
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC4
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | VLC
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC5
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | VLC
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=01 | VC6
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1*
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | TLC
+ SLOT 2 TGT=9002 SRC=1200002 Group Call
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=07 | VC1
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC1
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC2
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC3
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC4
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC5
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=01 | VC6
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | TLC
+ SLOT 1 TGT=9001 SRC=1200003 Group Encrypted Call
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync:  DMR                  | VOICE CACH/EMB ERR
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=01 | IDLE
+12:00:00 Sync: +DMR  [slot1]  slot2  | Color Code=01 | IDLE
+12:00:00 Sync: +DMR   slot1  [slot2]

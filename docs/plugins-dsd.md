@@ -53,7 +53,13 @@ executable, found in this order:
 
 With the container setup the binary has to be visible to the `superhet-pluginhost` container **and**
 runnable in it: the image is `debian:bookworm-slim`, and a dynamically linked `dsd-fme` brings its own
-library needs (PulseAudio, ITPP, mbelib, ...). Two practical ways:
+library needs (PulseAudio, mbelib, codec2, ...). The shortest way is
+
+    scripts/build-dsd-fme.sh ~/dsd-fme
+
+It fetches `dsd-fme` and `mbelib` from their authors (pinned commits), compiles them on your machine in
+a throwaway container, puts the program and its libraries into that directory and prints the
+`compose.override.yaml` to use. Read the legal notes below first. Two other ways:
 
 - A statically linked build (or one built against the image's glibc), mounted read-only, for
   example in a `compose.override.yaml`:
@@ -85,7 +91,7 @@ API: start with `POST /api/v1/plugin-instances` (`plugin_id`, `device`, `vfo`, `
 
 | Config key | Default | Effect |
 |---|---|---|
-| `protocol` | `auto` | `auto`, `dmr`, `dpmr` or `nxdn`: the frame-type switch passed to `dsd-fme` (`-fa`, `-fs`, `-fm`, `-fn`). Events of a protocol the instance is not set to are ignored. |
+| `protocol` | `auto` | `auto`, `dmr`, `dpmr` or `nxdn`: the frame-type switch passed to `dsd-fme` (`-fa`, `-fs`, `-fm`, `-fn`). Events of a protocol the instance is not set to are ignored. Set it whenever you know it: in `auto`, `dsd-fme` took a repeater with calls in both slots for P25 phase 2 (same symbol rate) and lost the calls. |
 | `audio` | `true` | `false` runs `dsd-fme` with `-o null`: no voice, call events only. |
 | `mute_encrypted` | `true` | do not play the audio of encrypted calls |
 | `frame_flag` | none | overrides the frame-type switch (`-f` plus one or two letters or digits) for `dsd-fme` builds that spell it differently |
@@ -123,7 +129,7 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 - **Tune accurately.** A 12.5 kHz channel with 4FSK leaves little margin. An RTL-SDR with an
   uncorrected clock is several kHz off at 430 MHz; click-tune onto the signal.
 - **One protocol per instance.** `auto` asks `dsd-fme` to detect; for a known channel set the
-  protocol, it locks faster and avoids false calls.
+  protocol, it locks faster and avoids false calls (the web UI always sets it).
 - **NXDN is the 12.5 kHz variant** (NXDN96, 9600 baud). NXDN48 (6.25 kHz) needs a narrower filter
   than the 12.5 kHz this plugin asks for and a different `frame_flag`; it is not a tested path.
 - **DMR Tier III / trunked systems:** only what the channel carries is decoded; there is no control
@@ -142,7 +148,9 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
 
 - `lines.rs` parses the log `dsd-fme` writes on stderr: ANSI colours are stripped, then keywords and
   `KEY=value` / `Key: value` pairs are looked for (`Sync: +DMR ... Color Code=01`, `Slot 1`,
-  `TGT=` / `Target:`, `SRC=` / `Source:`, `FLCO=`, `SVC=`, `ALG ID:`, terminators). The service
+  `TGT=` / `Target:`, `SRC=` / `Source:`, `FLCO=`, `SVC=`, `ALG ID:`, terminators). The last column
+  of a DMR sync line names the burst (`VC1` to `VC6` voice, `VLC` header, `TLC` terminator) and
+  `[SLOT1]` its slot; the link control printed after a terminator does not start the call again. The service
   options byte (bit 6, privacy) and the link control opcode (0 group, 3 unit to unit) are decoded
   per the DMR specification.
 - `call.rs` is the pure call state machine (one call per DMR slot, start, refine, end, mute).
@@ -157,34 +165,35 @@ itself does not touch the vocoder in any case: it passes `dsd-fme` samples and r
   group calls, privacy bit, algorithm, terminators, chatter), the call state machine, configuration
   and the search for the tool.
 - `tests/dsd_golden.rs`: **golden parser test.** Transcripts of the tool's log
-  (`tests/dsd/transcripts/*.log`: two DMR slots with a group and a private call, an encrypted DMR
-  call with ANSI colours, NXDN with a release and dPMR ending by silence) must give exactly the
-  events in `*.expected.json`, and every event must satisfy the events schema.
+  (`tests/dsd/transcripts/*.log`) must give exactly the events in `*.expected.json`, and every event
+  must satisfy the events schema. `dmr-simplex` and `dmr-repeater` are **captures of a real
+  `dsd-fme`** decoding the synthetic signals of `scripts/gen-dmr-iq.py`; the others (another DMR
+  layout, a privacy header with ANSI colours, NXDN with a release, dPMR ending by silence) are written
+  by hand.
 - `tests/dsd_plugin.rs` against a fake host with a **stand-in for dsd-fme** (`tests/dsd/fake-dsd-fme`,
   needs `python3`, replays the transcripts and writes a sine as "voice"): calls on both slots
   announced, played and closed, the tool's command line, an encrypted call withheld (and played
   with `mute_encrypted: false`), a vanished transmitter, `audio: false`, the tool named by
   `SUPERHET_DSD_FME_PATH` only, a dying tool, **the missing-tool state** (status `missing`, the
   places searched, the plugin stays up and ends cleanly), and the manifest.
+- `the_real_tool_*` in the same file run **your own `dsd-fme`** end to end on those signals (who, slot,
+  encryption, end of call, audible voice). They are skipped unless you name it:
+  `SUPERHET_TEST_DSD_FME=/path/to/dsd-fme cargo test -p superhet-plugin-adapters --test dsd_plugin`
+  (needs `python3` with numpy).
 - `plugins/dsd` schemas: `crates/superhet-plugin-protocol/tests/shipped_plugin_configs.rs`.
 - Web (vitest): model, event rendering, "now talking" with two slots, the missing-tool notice, the
   dock, the three picker modes of one plugin.
 
 ## Not verified
 
-No real `dsd-fme` was available when this was written, and no DMR / dPMR / NXDN transmission was
-received. Two things are therefore assumptions that need a first run with the real tool:
+Checked with a real `dsd-fme` (branch `audio_work`, commit 44422a1, built with
+`scripts/build-dsd-fme.sh`) on synthetic DMR signals: the command line (`-i - -o - -fs`), the log on
+stderr, the voice format (8 kHz s16le, two channels), simplex and repeater calls in both slots, group and
+private calls, the encryption flag and the terminator. Still assumptions:
 
-1. **The log layout.** The transcripts in `tests/dsd/transcripts` are written by hand in the style of
-   what `dsd-fme` is known to print (colour code on the `Sync:` line, `Slot n`, `TGT=` / `SRC=`,
-   `FLCO` / `FID` / `SVC`, `ALG ID`). They are **not captures** of a particular release. The parser is
-   keyword-based to tolerate differences, but a first run with a real recording should be turned into a
-   transcript and a test.
-2. **The command line and the audio format.** `-i -` (stdin), `-o -` (stdout) and the frame-type
-   switches `-fs` / `-fm` / `-fn` / `-fa` match the option list in the tool's `dsd_main.c`, not yet a running build; the
-   voice output is 8 kHz s16le, two channels (one per slot) for DMR and auto, mono for dPMR and NXDN (checked against `dsd_main.c`, not against a running build). Check `dsd-fme -h` of your build; `frame_flag`
-   overrides the switch if the spelling differs. If your build writes another rate, the audio will
-   sound wrong and the adapter needs a format option.
+1. **NXDN and dPMR.** Their log lines and mono voice output are taken from the sources of `dsd-fme`,
+   not from a running decode.
+2. **Privacy headers** (`ALG ID`), data, talker aliases and positions have not been seen in a real log.
 
 Open: a real DMR recording (an amateur repeater, DMR hotspot or a DMR-MARC / BrandMeister network
 channel on 70 cm) through an RTL-SDR, to confirm call start, slot, IDs, colour code and the audio.
