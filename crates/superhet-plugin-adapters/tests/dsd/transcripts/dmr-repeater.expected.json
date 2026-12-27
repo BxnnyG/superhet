@@ -1,0 +1,95 @@
+[
+  {
+    "data": {
+      "call": "1700000003200-s1",
+      "cc": 1,
+      "dst": 9001,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1200001
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000007800-s2",
+      "cc": 1,
+      "dst": 9002,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "slot": 2,
+      "src": 1200002
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000003200-s1",
+      "cc": 1,
+      "dst": 9001,
+      "duration_ms": 8000,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 1,
+      "src": 1200001
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000016300-s1",
+      "cc": 1,
+      "dst": 9001,
+      "encrypted": true,
+      "group": true,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1200003
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000007800-s2",
+      "cc": 1,
+      "dst": 9002,
+      "duration_ms": 9300,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 2,
+      "src": 1200002
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000016300-s1",
+      "cc": 1,
+      "dst": 9001,
+      "duration_ms": 6000,
+      "encrypted": true,
+      "group": true,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 1,
+      "src": 1200003
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  }
+]

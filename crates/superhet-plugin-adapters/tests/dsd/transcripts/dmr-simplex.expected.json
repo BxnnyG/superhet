@@ -1,0 +1,63 @@
+[
+  {
+    "data": {
+      "call": "1700000001300-s1",
+      "dst": 9,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1234567
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000001300-s1",
+      "cc": 1,
+      "dst": 9,
+      "duration_ms": 1300,
+      "encrypted": false,
+      "group": true,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 1,
+      "src": 1234567
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  },
+  {
+    "data": {
+      "call": "1700000003600-s1",
+      "cc": 1,
+      "dst": 7654321,
+      "encrypted": false,
+      "group": false,
+      "mode": "dmr",
+      "slot": 1,
+      "src": 1234567
+    },
+    "type": "dsd.call.start",
+    "v": 1
+  },
+  {
+    "data": {
+      "audio_ms": 0,
+      "call": "1700000003600-s1",
+      "cc": 1,
+      "dst": 7654321,
+      "duration_ms": 900,
+      "encrypted": false,
+      "group": false,
+      "mode": "dmr",
+      "reason": "eos",
+      "slot": 1,
+      "src": 1234567
+    },
+    "type": "dsd.call.end",
+    "v": 1
+  }
+]

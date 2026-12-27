@@ -215,6 +215,14 @@ executables into one directory. Superhet only needs that directory:
    `cdecoder /dev/stdin /dev/stdout | sdecoder /dev/stdin /dev/stdout`; wrap them in scripts of the same
    names if your builds take their arguments differently, or buffer too much (below).
 
+The shortest way is to let a script do the building, from the archive **you** downloaded:
+
+    scripts/build-tetra-codec.sh ~/Downloads/en_30039502v010301p0.zip ~/tetra-codec
+
+It checks that the archive is the published one, applies the build fixes of the osmo-tetra community,
+compiles in a throwaway container with the image's base, makes the programs write frame by frame, tests
+them with a tone and prints the `compose.override.yaml` to use. Keep the result to yourself.
+
 With the container setup the directory has to be visible to the `superhet-pluginhost` container and
 the programs runnable in it (`debian:bookworm-slim`; build them static or against bookworm's glibc), for
 example in a `compose.override.yaml`:
@@ -328,9 +336,9 @@ running decoder between Auto, TMO and DMO:
 - **A call is known by its set-up.** If the receiver tunes in during a call the call starts from its
   first voice block, without parties until a late-entry set-up or transmit grant names them.
 - **Voice latency and tails depend on your codec build.** The ETSI programs use C stdio on the files
-  they are given; on a pipe that is block buffered, so speech can arrive in bursts of up to a second and
-  the last words of a call can wait for the next call. If that bothers you, wrap the programs (a script
-  that runs them under `stdbuf` or on a pty, or a patched build that flushes after each frame). The
+  they are given; on a pipe that is block buffered, so speech arrives in bursts of a quarter of a second
+  and the last words of a call can wait for the next call. `stdbuf` does not help, because the programs
+  open `/dev/stdout` themselves. `scripts/build-tetra-codec.sh` makes them write frame by frame. The
   adapter drops voice blocks rather than lag when the codec is slow.
 - **Listeners can hear it.** The instance and its audio stream are announced to listeners (and guests
   while the guest policy shows decoder output) through the read-only `GET /api/v1/plugin-streams`; only
@@ -413,9 +421,9 @@ and was not checked:
   noise, fading, a base station that is not continuous), the capture range and sync time, `invert`
   against a real chain, and what the host's 25 kHz channel filter (the VFO bandwidth) does to the
   outer part of the signal's roll-off.
-- **The ETSI codec's command line and buffering** (`cdecoder in out`, `sdecoder in out`, two processes
-  on a pipe, 690 `int16` in, 8 kHz s16le out) are assumptions from how it is commonly used; the stand-ins
-  mirror the assumption. Voice quality and latency are unknown.
+- **The ETSI codec on received speech.** The command line (`cdecoder in out`, `sdecoder in out`, two
+  processes on a pipe), the block format (690 `int16` in, 8 kHz s16le out) and the frame-by-frame output
+  were checked with a real build and speech encoded by the same reference code; voice from the air was not.
 - **Encryption detection is best effort:** a clear call on a cell that encrypts others, a missed
   encrypted header, or encrypted voice before its first flagged PDU play as noise.
 - The ROADMAP P3 criterion 3 (PDUs match osmo-tetra/tetra-kit on reference recordings; DMO) is therefore
