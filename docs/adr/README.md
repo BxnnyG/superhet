@@ -44,3 +44,4 @@ Format: one file per decision, `NNNN-short-title.md`, sections *Status*, *Contex
 | [0038](0038-drm-plugin.md) | DRM receive as a decoder plugin around Dream (GPL, in the image; no fdk-aac, so no xHE-AAC) | accepted |
 | [0039](0039-ais-vessel-panel.md) | AIS vessel panel: flag from the MMSI, hull to scale, speed-coloured track, local seen-before, filters; no online photo source | accepted |
 | [0041](0041-tetra-direct-mode.md) | TETRA direct mode: an own Rust receiver next to `tetra-rx` in the TETRA plugin | accepted |
+| [0043](0043-workspace-panels.md) | Workspace panels: dock tabs, floating panels and own browser windows | accepted |

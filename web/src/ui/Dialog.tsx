@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, type ReactNode } from "react";
+import { HostDocumentContext } from "../workspace/hostDocument";
 import { createPortal } from "react-dom";
 import { cn } from "./cn";
 import { IconButton } from "./IconButton";
@@ -17,6 +18,8 @@ interface Props {
 
 /** Modal dialog: backdrop click and Esc close it, Tab is trapped, focus returns on close. */
 export function Dialog({ title, onClose, size = "sm", children }: Props) {
+  // A dialog opened from a panel in its own window belongs to that window.
+  const doc = useContext(HostDocumentContext) ?? document;
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -26,7 +29,7 @@ export function Dialog({ title, onClose, size = "sm", children }: Props) {
 
   useEffect(() => {
     const panel = panelRef.current;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previous = doc.activeElement as HTMLElement | null;
     const first = panel?.querySelector<HTMLElement>("input, textarea, select");
     (first ?? panel)?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -40,20 +43,20 @@ export function Dialog({ title, onClose, size = "sm", children }: Props) {
       const head = items[0];
       const tail = items[items.length - 1];
       if (!head || !tail) return;
-      if (e.shiftKey && document.activeElement === head) {
+      if (e.shiftKey && doc.activeElement === head) {
         e.preventDefault();
         tail.focus();
-      } else if (!e.shiftKey && document.activeElement === tail) {
+      } else if (!e.shiftKey && doc.activeElement === tail) {
         e.preventDefault();
         head.focus();
       }
     };
-    document.addEventListener("keydown", onKey);
+    doc.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("keydown", onKey);
+      doc.removeEventListener("keydown", onKey);
       previous?.focus();
     };
-  }, []);
+  }, [doc]);
 
   return createPortal(
     <div
@@ -84,6 +87,6 @@ export function Dialog({ title, onClose, size = "sm", children }: Props) {
         {children}
       </div>
     </div>,
-    document.body,
+    doc.body,
   );
 }

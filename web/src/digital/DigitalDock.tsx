@@ -45,7 +45,6 @@ import {
   Badge,
   Button,
   ChevronDownIcon,
-  Chip,
   PlainButton,
   RefreshIcon,
   SegmentedControl,
@@ -54,8 +53,17 @@ import {
   toasts,
 } from "../ui";
 import type { Vfo } from "../vfo/api";
+import {
+  DockArea,
+  WorkspacePanel,
+  usePanel,
+  usePanelCompact,
+  usePanelStatus,
+  useWorkspace,
+} from "../workspace";
+import type { PanelTone } from "../workspace/store";
 import { useLeaveDigitalOnAnalog } from "./actions";
-import { digitalModeOfInstance, digitalOnVfo, expectText, type DigitalMode } from "./modes";
+import { digitalModeOfInstance, expectText, type DigitalMode } from "./modes";
 import { Overview, OVERVIEWS } from "./Overview";
 
 const AprsMapView = lazy(() => import("./AprsMapView").then((m) => ({ default: m.AprsMapView })));
@@ -89,15 +97,16 @@ interface Props {
 }
 
 /**
- * Output panel of the digital modes, docked below the spectrum: for the selected receiver's
- * digital decoder it shows what the decoder says (a table of pages, packets or readings), whether
- * it gets input, and lets the user change its settings live. Renders nothing for an analog
- * receiver. It also stops a decoder whose receiver was switched back to an analog mode.
+ * The panels of the digital decoders: one per running decoder of the device, shown as tabs of the
+ * dock below (or beside) the spectrum, floating over it or in an own window (workspace/). Each one
+ * shows what its decoder says (a table of pages, packets or readings), whether it gets input, and
+ * lets the user change its settings live. Selecting a receiver brings its decoder to the front.
+ * It also stops a decoder whose receiver was switched back to an analog mode.
  *
  * Listeners and guests (who may see decoder output) get a read-only variant of the voice modes
- * (M17, DMR, dPMR, NXDN): the call log and who is on the air for a running instance on the
- * device, whichever receiver they have selected, with no start / stop / settings. The voice
- * itself plays through the normal audio mix.
+ * (M17, DMR, dPMR, NXDN, TETRA): the call log and who is on the air for a running instance on
+ * the device, with no start / stop / settings. The voice itself plays through the normal audio
+ * mix.
  */
 export function DigitalDock({
   plugins,
@@ -111,34 +120,103 @@ export function DigitalDock({
   const perms = usePermissions();
   const snap = useSyncExternalStore(plugins.subscribe, plugins.getSnapshot);
   useLeaveDigitalOnAnalog(plugins, device, vfos, perms.canUsePlugins ? snap.instances : []);
-  const vfo = vfos.find((v) => v.id === selectedId) ?? null;
+  const [workspace] = useWorkspace();
   const readOnly = !perms.canUsePlugins;
-  const here = readOnly
-    ? listenableVoice(snap.instances, device)
-    : vfo === null
-      ? []
-      : digitalOnVfo(snap.instances, device, vfo.id);
-  const [pick, setPick] = useState<string | null>(null);
-  if ((!readOnly && vfo === null) || here.length === 0) return null;
-  if (readOnly && !perms.canSeeDecoders) return null;
-  const current = here.find((h) => h.instance.id === pick) ?? here[0];
-  if (current === undefined) return null;
-  return (
-    <DockPanel
-      key={current.instance.id}
-      readOnly={readOnly}
-      vfo={vfo}
-      mode={current.mode}
-      instance={current.instance}
-      siblings={here.map((h) => ({ id: h.instance.id, label: h.mode.label }))}
-      onPick={setPick}
-      plugins={plugins}
-      device={device}
-      createEvents={createEvents}
-      adsb={adsb}
-      tune={tune}
-    />
+  const entries = decoderPanels(
+    !readOnly
+      ? runningDigital(snap.instances, device)
+      : perms.canSeeDecoders
+        ? listenableVoice(snap.instances, device)
+        : [],
   );
+
+  // The selected receiver's decoder comes to the front (also when it has just been started).
+  const onSelected = entries.filter((e) => e.instance.vfo === selectedId).map((e) => e.id);
+  const selectedKey = onSelected.join(" ");
+  useEffect(() => {
+    const ids = selectedKey === "" ? [] : selectedKey.split(" ");
+    const tab = workspace.getSnapshot().dockTab;
+    const first = ids[0];
+    if (first !== undefined && (tab === null || !ids.includes(tab))) workspace.raise(first);
+  }, [workspace, selectedKey]);
+
+  return (
+    <>
+      <DockArea />
+      {entries.map(({ id, mode, instance }) => {
+        const detail = instance.vfo === null ? undefined : `VFO ${instance.vfo}`;
+        return (
+          <WorkspacePanel
+            key={id}
+            id={id}
+            title={detail === undefined ? mode.label : `${mode.label} · ${detail}`}
+            order={instance.vfo ?? 0}
+            tab={{
+              label: mode.label,
+              detail,
+              tone: STATE_TONE[instance.state],
+              activity: instance.eventsOk,
+            }}
+            // Below 900 px the dock takes the height of its content. TETRA's tables and the
+            // dashboards need more room than a log; `overflow-hidden`: a tall banner must never
+            // paint over the bars below.
+            narrowClass={
+              mode.pluginId === TETRA_PLUGIN_ID
+                ? "max-h-[62%] overflow-hidden"
+                : OVERVIEWS[mode.id] === undefined
+                  ? "max-h-[46%]"
+                  : "max-h-[58%] max-phone:max-h-[78%]"
+            }
+          >
+            <DockPanel
+              key={instance.id}
+              readOnly={readOnly}
+              vfo={vfos.find((v) => v.id === instance.vfo) ?? null}
+              mode={mode}
+              instance={instance}
+              plugins={plugins}
+              device={device}
+              createEvents={createEvents}
+              adsb={adsb}
+              tune={tune}
+            />
+          </WorkspacePanel>
+        );
+      })}
+    </>
+  );
+}
+
+const STATE_TONE: Record<PluginInstance["state"], PanelTone> = {
+  starting: "warn",
+  running: "success",
+  backoff: "warn",
+  error: "danger",
+  stopped: "neutral",
+};
+
+type Decoder = { mode: DigitalMode; instance: PluginInstance };
+
+/** The digital decoders of the device that are bound to a receiver. */
+function runningDigital(instances: readonly PluginInstance[], device: string): Decoder[] {
+  const out: Decoder[] = [];
+  for (const instance of instances) {
+    if (instance.device !== device || instance.vfo === null) continue;
+    const mode = digitalModeOfInstance(instance);
+    if (mode !== null) out.push({ mode, instance });
+  }
+  return out;
+}
+
+/** Panel ids that survive a restart of the decoder: plugin and receiver, not the instance. */
+function decoderPanels(decoders: readonly Decoder[]): (Decoder & { id: string })[] {
+  const used = new Set<string>();
+  return decoders.map((d) => {
+    let id = `decoder:${d.instance.pluginId}:${d.instance.vfo ?? "device"}`;
+    if (used.has(id)) id = `${id}:${d.instance.id}`;
+    used.add(id);
+    return { ...d, id };
+  });
 }
 
 const LISTENABLE_VOICE: ReadonlySet<string> = new Set([
@@ -169,8 +247,6 @@ interface PanelProps {
   vfo: Vfo | null;
   mode: DigitalMode;
   instance: PluginInstance;
-  siblings: readonly { id: string; label: string }[];
-  onPick: (id: string) => void;
   plugins: PluginStore;
   device: string;
   createEvents: Props["createEvents"];
@@ -183,8 +259,6 @@ function DockPanel({
   vfo,
   mode,
   instance,
-  siblings,
-  onPick,
   plugins,
   device,
   createEvents,
@@ -192,7 +266,12 @@ function DockPanel({
   tune,
 }: PanelProps) {
   const perms = usePermissions();
-  const [open, setOpenState] = useState(readOpen);
+  const [workspace] = useWorkspace();
+  // Collapsing is a thing of the dock; a floating or popped-out panel is always open.
+  const docked = (usePanel()?.place ?? "dock") === "dock";
+  const [openState, setOpenState] = useState(readOpen);
+  const open = openState || !docked;
+  usePanelCompact(!open);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const flow = useFlow(instance);
@@ -228,10 +307,12 @@ function DockPanel({
   // Fresh counters while the panel is on screen.
   useEffect(() => {
     const t = setInterval(() => {
-      if (!document.hidden) void plugins.refreshInstances();
+      if (!document.hidden || workspace.hasVisibleWindow()) void plugins.refreshInstances();
     }, DOCK_POLL_MS);
     return () => clearInterval(t);
-  }, [plugins]);
+  }, [plugins, workspace]);
+
+  usePanelStatus(`${formatMhz(vfo?.freqHz ?? instance.freqHz ?? 0)} MHz · ${instance.state}`);
 
   const act = async (what: "stop" | "restart") => {
     setBusy(true);
@@ -254,31 +335,25 @@ function DockPanel({
     <section
       aria-label={`${mode.label} decoder output`}
       data-testid="digital-dock"
-      className={cn(
-        "flex min-h-0 shrink-0 flex-col border-t border-border bg-surface-1",
-        // TETRA's tables need the room. `overflow-hidden`: a tall banner must never paint over
-        // the bars below the dock. The other tables and dashboards need more room than a log,
-        // above all on a phone.
-        mode.pluginId === TETRA_PLUGIN_ID
-          ? "max-h-[62%] overflow-hidden"
-          : OVERVIEWS[mode.id] === undefined
-            ? "max-h-[46%]"
-            : "max-h-[58%] max-phone:max-h-[78%]",
-      )}
+      className="flex min-h-0 flex-1 flex-col bg-surface-1"
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
-        <PlainButton
-          aria-expanded={open}
-          aria-label={open ? "Collapse decoder output" : "Expand decoder output"}
-          onClick={() => setOpen(!open)}
-          className="focus-ring inline-flex items-center gap-1.5 rounded-md text-sm font-semibold text-fg"
-        >
-          <ChevronDownIcon
-            size={14}
-            className={cn("transition-transform duration-150", !open && "-rotate-90")}
-          />
-          {mode.label}
-        </PlainButton>
+        {docked ? (
+          <PlainButton
+            aria-expanded={open}
+            aria-label={open ? "Collapse decoder output" : "Expand decoder output"}
+            onClick={() => setOpen(!open)}
+            className="focus-ring inline-flex items-center gap-1.5 rounded-md text-sm font-semibold text-fg"
+          >
+            <ChevronDownIcon
+              size={14}
+              className={cn("transition-transform duration-150", !open && "-rotate-90")}
+            />
+            {mode.label}
+          </PlainButton>
+        ) : (
+          <span className="text-sm font-semibold text-fg">{mode.label}</span>
+        )}
         <span className="num text-xs text-fg-muted">
           {vfo !== null && `VFO ${vfo.id} · `}
           {formatMhz(vfo?.freqHz ?? instance.freqHz ?? 0)} MHz
@@ -316,15 +391,6 @@ function DockPanel({
           <Badge tone={dsdOnAir.encrypted ? "warn" : "success"} dot pulse>
             <span className="font-mono">{sourceLabel(dsdOnAir)}</span>
           </Badge>
-        )}
-        {siblings.length > 1 && (
-          <div role="group" aria-label="Decoders on this receiver" className="flex gap-1">
-            {siblings.map((s) => (
-              <Chip key={s.id} selected={s.id === instance.id} onClick={() => onPick(s.id)}>
-                {s.label}
-              </Chip>
-            ))}
-          </div>
         )}
         <span className="ml-auto flex items-center gap-1.5">
           {!readOnly && hasSettings(instance.pluginId) && (
@@ -371,11 +437,8 @@ function DockPanel({
       )}
       {open && (
         <div
-          className={cn(
-            "flex min-h-0 flex-1 flex-col",
-            // TETRA scrolls as a whole: on a phone the banners alone would fill the dock.
-            mode.pluginId === TETRA_PLUGIN_ID && "overflow-y-auto",
-          )}
+          // The dock has a fixed height: whatever does not fit scrolls (TETRA as a whole).
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto"
         >
           {!readOnly && settingsOpen && (
             <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-3">
@@ -500,6 +563,7 @@ function Output({
   const [h1, h2, h3] = COLUMNS[mode.id];
   const [view, setView] = useState<"list" | "map">("list");
   const [tetraView, setTetraView] = useState<TetraView>("log");
+  const docked = (usePanel()?.place ?? "dock") === "dock";
   const hasMap = mode.id === "aprs" || mode.id === "ais";
   // Datalink messages that name an aircraft the ADS-B decoder currently sees get a button.
   const linkable = mode.id === "acars" || mode.id === "vdl2";
@@ -645,7 +709,7 @@ function Output({
           {mode.id === "ais" ? (
             // The vessel panel needs room: it opens full screen like the ADS-B view; closing it
             // leaves the small map in the dock.
-            <AisMapView events={mapEvents} startExpanded adsb={adsb} />
+            <AisMapView events={mapEvents} startExpanded={docked} adsb={adsb} />
           ) : (
             <AprsMapView events={mapEvents} adsb={adsb} />
           )}

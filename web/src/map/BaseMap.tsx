@@ -47,7 +47,12 @@ export function useBaseMap(tiles: MapConfig, onBackgroundClick?: () => void): Ba
     const m = L.map(el, { center: [50, 10], zoom: 5, worldCopyJump: true });
     m.on("click", () => clickRef.current?.());
     mapRef.current = m;
+    // The map follows its container: a panel is resized, floated or gets its own window.
+    const watch =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => m.invalidateSize());
+    watch?.observe(el);
     return () => {
+      watch?.disconnect();
       m.remove();
       mapRef.current = null;
     };

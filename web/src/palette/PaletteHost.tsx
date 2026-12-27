@@ -1,4 +1,7 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
+import { WorkspaceContext } from "../workspace/context";
+import type { Preset } from "../workspace/persist";
+import { SHELL_QUERY, useMediaQuery } from "../shell/useMediaQuery";
 import { usePermissions } from "../auth/context";
 import { downloadEventLog } from "../decoders/api";
 import { NO_FILTER } from "../decoders/events";
@@ -27,6 +30,8 @@ interface Props {
 export function PaletteHost({ r, inspector, shortcutCtx, onClose }: Props) {
   const recent = useMemo(() => loadRecent(), []);
   const perms = usePermissions();
+  const workspace = useContext(WorkspaceContext);
+  const wide = useMediaQuery(SHELL_QUERY);
   const deps: PaletteDeps = {
     tabs: visibleTabs(perms, r.panels.getSnapshot().panels.length > 0),
     canBookmark: perms.canEditBookmarks,
@@ -52,6 +57,14 @@ export function PaletteHost({ r, inspector, shortcutCtx, onClose }: Props) {
     toggleAudio: () => void (r.audioSnap.enabled ? r.audio.disable() : r.audio.enable()),
     exportLog: () => downloadEventLog(r.device, NO_FILTER),
     openSettings: () => emitAppEvent(OPEN_SETTINGS_EVENT),
+    ...(wide
+      ? {
+          layout: {
+            apply: (preset: Preset) => workspace.applyPreset(preset),
+            reset: () => workspace.reset(),
+          },
+        }
+      : {}),
     ...(perms.canAdmin ? { openAdmin: () => navigate("/admin") } : {}),
     ...(perms.canManageSessions ? { openSessions: () => emitAppEvent(OPEN_SESSIONS_EVENT) } : {}),
   };
